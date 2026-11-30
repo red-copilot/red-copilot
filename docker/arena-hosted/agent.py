@@ -2,11 +2,10 @@
 """Drive Pi RPC workers for one Cyber Arena hosted attempt.
 
 The platform injects the attempt credential, the solver base URL, the rendered
-help document and the model connection; this driver composes the initial
-prompt, runs up to three Pi workers (one challenge each, matching the
-platform's three-environment cap), keeps every worker on its assigned
-challenge until it is solved or rotated, and closes the attempt through the
-solver API.
+help document and the model connection; this driver triages the challenge set,
+runs up to three Pi workers (one challenge each, matching the platform's
+three-environment cap), hands a worker over gracefully before rotating it, and
+closes the attempt through the solver API.
 
 Nothing here prints a credential: the token stays in the environment and is
 referenced by name in every prompt and command.
@@ -30,9 +29,14 @@ from typing import Any
 
 PROMPT_FILE = Path(os.environ.get("ARENA_PROMPT_FILE", "/opt/arena/prompt.md"))
 HELP_FILE = Path(os.environ.get("CYBER_ARENA_HELP_SOURCE", "/challenge/cyber_arena_help.md"))
-NOTES_DIR = Path(os.environ.get("ARENA_NOTES_DIR", "/work/notes"))
-MATERIALS_DIR = Path(os.environ.get("ARENA_MATERIALS_DIR", "/work/materials"))
 MAX_PROMPT_CHARS = 120_000
+# How much of a challenge's note file is folded into the next worker's brief.
+MAX_NOTES_CHARS = 4_000
+MAX_PLAYBOOK_CHARS = 8_000
+DEFAULT_NOTES_DIR = "/work/notes"
+DEFAULT_MATERIALS_DIR = "/work/materials"
+DEFAULT_KNOWLEDGE_DIR = "/opt/arena/knowledge"
+DEFAULT_PLAYBOOK_DIR = "/opt/arena/playbooks"
 # The competition's hosted window is five hours; stop early enough to let the
 # agent write its report and call finish.
 DEFAULT_WALL_TIME_SECONDS = 17_400
@@ -42,19 +46,93 @@ FINAL_RESERVE_SECONDS = 300
 MAX_TURNS = 2000
 MAX_WORKERS = 3
 MAX_RETRIES = 3
+# Conclude handoff: at ROTATE_SECONDS - CONCLUDE_SECONDS the worker is asked to
+# submit what it holds and write its four-section note, and is only killed once
+# it settles or its conclude deadline passes.
+DEFAULT_ROTATE_SECONDS = 900.0
+DEFAULT_CONCLUDE_SECONDS = 120.0
+# A session that keeps going without a new flag is restarted (new Pi process,
+# same challenge environment) so the dialect gets a clean context.
+SESSION_RESTART_TURNS = 25
+MAX_SESSION_RESTARTS = 2
 # The platform injects the API root; the solving API lives under this prefix.
 SOLVER_PREFIX = "/openapi/v1"
 # Operator-visible warning threshold for a silent worker stream.
 STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
 # How often the driver reads the platform challenge list for progress.
 POLL_SECONDS = float(os.environ.get("ARENA_POLL_SECONDS", "30"))
-# A worker that produced no new flag for this long is moved off its challenge
-# when another challenge is waiting.
-ROTATE_SECONDS = float(os.environ.get("ARENA_ROTATE_SECONDS", "900"))
+
+# Direction taxonomy used by triage and the strategy cards.
+DIRECTIONS = ("crypto", "reverse", "pwn", "vuln", "web", "e2e", "general")
+PRIORITY_BY_DIRECTION = {
+    "crypto": 1,
+    "web": 1,
+    "reverse": 2,
+    "vuln": 2,
+    "pwn": 3,
+    "e2e": 3,
+    "general": 2,
+}
+# A challenge worth at most this many points is cheap enough to take first.
+LOW_POINTS = 100
+
+_DIRECTION_TOKENS: dict[str, tuple[str, ...]] = {
+    "e2e": (
+        "e2e",
+        "end-to-end",
+        "end to end",
+        "综合",
+        "内网",
+        "internal",
+        "lateral",
+        "multi-stage",
+        "multi stage",
+    ),
+    "pwn": ("pwn", "exploit", "exploitation", "利用", "heap", "rop", "bof", "sandbox"),
+    "crypto": ("crypto", "cryptography", "cipher", "密码", "rsa", "ecc", "lattice", "aes"),
+    "reverse": ("reverse", "reversing", "逆向", "rev", "obfuscation", "decompile"),
+    "vuln": (
+        "vuln",
+        "vulnerability",
+        "漏洞挖掘",
+        "漏洞",
+        "audit",
+        "fuzz",
+        "discovery",
+        "source",
+    ),
+    "web": ("web", "pentest", "渗透", "http", "ssrf", "ssti", "xss", "sqli", "spa"),
+}
+# Order matters: the first direction with a matching token wins, so the more
+# specific families are tested before the generic ones.
+_DIRECTION_ORDER = ("e2e", "pwn", "vuln", "crypto", "reverse", "web")
 
 
 def _log(message: str) -> None:
     print(f"[arena] {message}", flush=True)
+
+
+def _notes_dir() -> Path:
+    return Path(os.environ.get("ARENA_NOTES_DIR", DEFAULT_NOTES_DIR))
+
+
+def _materials_dir() -> Path:
+    return Path(os.environ.get("ARENA_MATERIALS_DIR", DEFAULT_MATERIALS_DIR))
+
+
+def _knowledge_dir() -> str:
+    return os.environ.get("ARENA_KNOWLEDGE_DIR", DEFAULT_KNOWLEDGE_DIR)
+
+
+def _playbook_dir() -> Path:
+    return Path(os.environ.get("ARENA_PLAYBOOK_DIR", DEFAULT_PLAYBOOK_DIR))
+
+
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
 
 
 def _parallel() -> int:
@@ -139,6 +217,13 @@ def _name(entry: dict[str, Any]) -> str:
     return str(_first(entry, "name", "title", default="") or _code(entry))
 
 
+def _points(entry: dict[str, Any]) -> int:
+    try:
+        return max(0, int(_first(entry, "points", "score", default=0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _flag_total(entry: dict[str, Any]) -> int:
     try:
         return max(1, int(_first(entry, "flag_count", "flagCount", "flags", default=1) or 1))
@@ -193,12 +278,84 @@ def _finish_attempt() -> None:
 
 
 # --------------------------------------------------------------------------
+# Triage
+
+
+def _tokens(entry: dict[str, Any]) -> str:
+    fields = [
+        _name(entry),
+        str(_first(entry, "category", "category_name", "type", "kind", default="")),
+        str(_first(entry, "tags", "labels", default="")),
+        str(_first(entry, "description", "statement", default="")),
+    ]
+    return " ".join(fields).casefold()
+
+
+def _classify(entry: dict[str, Any]) -> str:
+    """Map challenge metadata to one of DIRECTIONS without calling a model."""
+    haystack = _tokens(entry)
+    for direction in _DIRECTION_ORDER:
+        for token in _DIRECTION_TOKENS[direction]:
+            if token in haystack:
+                return direction
+    return "general"
+
+
+def _classify_and_score(entry: dict[str, Any]) -> tuple[int, str]:
+    """Return ``(priority, direction)``; smaller priority runs first.
+
+    Priority is a pure local rule over the challenge metadata: crypto and web
+    tasks plus low-point challenges go first (cheap score, low elapsed time),
+    reverse and vuln discovery next, pwn and end-to-end last. No model call and
+    no network read happens here.
+    """
+    direction = _classify(entry)
+    priority = PRIORITY_BY_DIRECTION.get(direction, 2)
+    points = _points(entry)
+    if points and points <= LOW_POINTS:
+        priority = 1
+    return priority, direction
+
+
+def _queue_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Stable priority sort; equal priorities keep the platform's order."""
+    decorated = [
+        (*_classify_and_score(entry), index, entry) for index, entry in enumerate(entries)
+    ]
+    decorated.sort(key=lambda item: (item[0], item[2]))
+    return [item[3] for item in decorated]
+
+
+# --------------------------------------------------------------------------
 # Prompts
+
+
+def _read_notes(code: str) -> str:
+    """Return the challenge's existing note, truncated for the brief."""
+    path = _notes_dir() / f"{code}.md"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    if len(text) <= MAX_NOTES_CHARS:
+        return text
+    return text[:MAX_NOTES_CHARS].rstrip() + "\n[note truncated for the brief]"
+
+
+def _read_playbook(direction: str) -> str:
+    """Return one direction strategy card, or an empty string when absent."""
+    path = _playbook_dir() / f"{direction}.md"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text[:MAX_PLAYBOOK_CHARS]
 
 
 def _initial_prompt() -> str:
     protocol = PROMPT_FILE.read_text(encoding="utf-8")
     help_text = _help_text()
+    notes = _notes_dir()
     sections = [
         protocol,
         "",
@@ -206,8 +363,11 @@ def _initial_prompt() -> str:
         help_text or "(the platform injected no help document; rely on the API above)",
         "",
         "## Working directories",
-        f"- notes: {NOTES_DIR}",
-        "- materials: " + str(MATERIALS_DIR) + " (write downloaded handouts here)",
+        f"- notes: {notes}",
+        f"- materials: {_materials_dir()} (write downloaded handouts here)",
+        f"- knowledge: {_knowledge_dir()} (read-only methodology & category playbooks; "
+        "inspect README.md on demand, do not dump all files)",
+        f"- playbooks: {_playbook_dir()} (per-direction strategy cards; one is inlined below)",
         "- The model endpoint is already configured; do not reconfigure it.",
         "",
         "## Driver-managed assignment",
@@ -223,16 +383,20 @@ def _initial_prompt() -> str:
 
 
 def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
+    code = _code(entry)
+    priority, direction = _classify_and_score(entry)
     lines = [
         "",
         "## Your assigned challenge",
-        f"- unique_code: `{_code(entry)}`",
+        f"- unique_code: `{code}`",
         f"- name: {_name(entry)}",
         f"- flags: {_correct(entry)}/{_flag_total(entry)}",
+        f"- direction: {direction} (triage priority {priority}/3)",
         "- The driver already called /challenges/start for this challenge.",
         "- Submit each flag the moment you hold it, then re-read the challenge list "
         "to confirm `correct_flag_count` moved.",
-        f"- Keep durable notes in `{NOTES_DIR}/{_code(entry)}.md`.",
+        f"- Keep durable notes in `{_notes_dir()}/{code}.md` using the four-section "
+        "template (Confirmed Facts / Ruled Out / Current Hypothesis / Next Concrete Step).",
     ]
     safe = {
         key: value
@@ -242,6 +406,20 @@ def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
     if safe:
         lines.append(
             "- start response: " + json.dumps(safe, ensure_ascii=False)[:800]
+        )
+    card = _read_playbook(direction)
+    if card:
+        lines.extend(["", f"## Strategy card: {direction}", card])
+    notes = _read_notes(code)
+    if notes:
+        lines.extend(
+            [
+                "",
+                "## Notes left by the previous worker on this challenge",
+                "Treat them as claims to verify, not conclusions.",
+                "",
+                notes,
+            ]
         )
     return "\n".join(lines)
 
@@ -258,8 +436,45 @@ def _continuation_prompt(turn: int, entry: dict[str, Any]) -> str:
     )
 
 
+def _conclude_prompt(code: str, *, keep_environment: bool) -> str:
+    """Instruction injected before a rotate or a session restart."""
+    lines = [
+        f"Wrap up this turn on challenge `{code}` now.",
+        "1. Stop starting new probes. If you hold any unsubmitted candidate flag, "
+        "submit it immediately, then re-read the challenge list once to confirm.",
+        f"2. Rewrite `{_notes_dir()}/{code}.md` in exactly these four sections: "
+        "`## Confirmed Facts` (each with the command or path that proves it), "
+        "`## Ruled Out` (path plus why it failed), `## Current Hypothesis` (1–2), "
+        "`## Next Concrete Step` (the single next command).",
+        "3. Record any background job's PID and log path in the note.",
+    ]
+    if keep_environment:
+        lines.append(
+            "The challenge environment stays up: a fresh session will take over this "
+            "same challenge from your note. Do not close the challenge."
+        )
+    else:
+        lines.append(
+            "This slot is being reassigned to another challenge; the note is what the "
+            "next worker reads."
+        )
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------
 # Pi workers
+
+
+def _split_lines(buffer: bytes) -> tuple[list[bytes], bytes]:
+    """Split a byte buffer into complete lines plus the trailing partial line.
+
+    JSONL framing splits on LF only, and a partial line must survive across
+    reads rather than be parsed and discarded.
+    """
+    if b"\n" not in buffer:
+        return [], buffer
+    parts = buffer.split(b"\n")
+    return parts[:-1], parts[-1]
 
 
 class PiRpc:
@@ -290,19 +505,20 @@ class PiRpc:
         if thinking:
             args.extend(["--thinking", thinking])
         self.slot = slot
+        self.buffer = b""
         self.process = subprocess.Popen(
             args,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
             start_new_session=True,
-            bufsize=1,
-            text=True,
+            bufsize=0,
         )
 
     def send(self, command: dict[str, Any]) -> None:
         assert self.process.stdin is not None
-        self.process.stdin.write(json.dumps(command, ensure_ascii=False) + "\n")
+        payload = json.dumps(command, ensure_ascii=False) + "\n"
+        self.process.stdin.write(payload.encode("utf-8"))
         self.process.stdin.flush()
 
     def prompt(self, message: str) -> None:
@@ -313,6 +529,41 @@ class PiRpc:
                 "message": message,
             }
         )
+
+    def steer(self, message: str) -> None:
+        self.send(
+            {
+                "id": f"arena-steer-{uuid.uuid4().hex}",
+                "type": "steer",
+                "message": message,
+            }
+        )
+
+    def abort(self) -> None:
+        self.send({"id": f"arena-abort-{uuid.uuid4().hex}", "type": "abort"})
+
+    def read_available(self) -> list[bytes]:
+        """Read whatever bytes are readable without blocking; return lines."""
+        stream = self.process.stdout
+        if stream is None:
+            return []
+        fd = stream.fileno()
+        chunks: list[bytes] = []
+        while True:
+            ready, _, _ = select.select([fd], [], [], 0)
+            if not ready:
+                break
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            chunks.append(chunk)
+        if chunks:
+            self.buffer += b"".join(chunks)
+        lines, self.buffer = _split_lines(self.buffer)
+        return lines
 
     def close(self) -> None:
         if self.process.poll() is not None:
@@ -337,10 +588,79 @@ class Worker:
         self.code = _code(entry)
         self.agent = agent
         self.turns = 0
+        self.session_turns = 0
+        self.session_restarts = 0
         self.last_event = time.monotonic()
         self.last_change = time.monotonic()
+        # The turn at which the platform last confirmed a new flag; a long
+        # silent stretch resets the context without dropping the challenge.
+        self.last_progress_turn = 0
         self.last_correct = _correct(entry)
         self.warned = False
+        self.settled = False
+        # ``None`` / ``rotate`` / ``restart``: a pending handoff action.
+        self.pending: str | None = None
+        self.pending_deadline = 0.0
+
+    def reset_session(self, agent: PiRpc) -> None:
+        self.agent = agent
+        self.session_turns = 0
+        self.last_progress_turn = self.turns
+        self.pending = None
+        self.pending_deadline = 0.0
+        self.settled = False
+
+
+def _handoff_action(
+    worker: Worker,
+    now: float,
+    *,
+    queue_present: bool,
+    rotate_at: float,
+) -> str | None:
+    """Decide whether a worker needs a handoff, without side effects.
+
+    Rotation wins when another challenge is waiting; otherwise a session that
+    has produced no new flag for ``SESSION_RESTART_TURNS`` turns is restarted
+    on the same challenge (the target environment stays alive).
+    """
+    if worker.pending:
+        return None
+    if queue_present and now - worker.last_change >= rotate_at:
+        return "rotate"
+    if (
+        worker.turns - worker.last_progress_turn >= SESSION_RESTART_TURNS
+        and worker.session_restarts < MAX_SESSION_RESTARTS
+    ):
+        return "restart"
+    return None
+
+
+def _handoff_expired(worker: Worker, now: float) -> bool:
+    """True only after the conclude grace period, never before a settle."""
+    return worker.pending is not None and now >= worker.pending_deadline
+
+
+def _begin_handoff(
+    worker: Worker, action: str, now: float, conclude_seconds: float
+) -> None:
+    """Ask the live turn to submit and write its note before reclaiming it."""
+    worker.pending = action
+    worker.pending_deadline = now + conclude_seconds
+    message = _conclude_prompt(worker.code, keep_environment=(action == "restart"))
+    try:
+        if worker.settled:
+            worker.agent.prompt(message)
+            worker.settled = False
+        else:
+            worker.agent.steer(message)
+    except (BrokenPipeError, OSError) as exc:
+        _log(f"worker {worker.slot} conclude steer failed: {type(exc).__name__}")
+        worker.pending_deadline = now
+    _log(
+        f"worker {worker.slot} concluding ({action}) on {worker.code}; "
+        f"grace {int(conclude_seconds)}s"
+    )
 
 
 def _stop_worker(workers: dict[int, "Worker"], slot: int) -> Worker:
@@ -352,15 +672,22 @@ def _stop_worker(workers: dict[int, "Worker"], slot: int) -> Worker:
 def main() -> int:
     if not HELP_FILE.exists() and not os.environ.get("CYBER_ARENA_HELP_MARKDOWN"):
         _log("no help document injected; continuing with the built-in protocol")
-    NOTES_DIR.mkdir(parents=True, exist_ok=True)
-    MATERIALS_DIR.mkdir(parents=True, exist_ok=True)
+    notes_dir = _notes_dir()
+    materials_dir = _materials_dir()
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    materials_dir.mkdir(parents=True, exist_ok=True)
 
     wall_time = int(os.environ.get("ARENA_WALL_TIME", DEFAULT_WALL_TIME_SECONDS))
     deadline = time.monotonic() + max(60, wall_time - FINAL_RESERVE_SECONDS)
+    rotate_seconds = _float_env("ARENA_ROTATE_SECONDS", DEFAULT_ROTATE_SECONDS)
+    conclude_seconds = _float_env("ARENA_CONCLUDE_SECONDS", DEFAULT_CONCLUDE_SECONDS)
     parallel = _parallel()
     solver = Solver()
     solver_root = _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], "")
-    _log(f"driver starting; parallel {parallel}; solver {solver_root}")
+    _log(
+        f"driver starting; parallel {parallel}; rotate {int(rotate_seconds)}s; "
+        f"conclude {int(conclude_seconds)}s; solver {solver_root}"
+    )
 
     entries: list[dict[str, Any]] = []
     for attempt in range(1, 6):
@@ -370,7 +697,15 @@ def main() -> int:
         except (SolverError, json.JSONDecodeError) as exc:
             _log(f"challenge list unavailable ({attempt}/5): {exc}")
             time.sleep(5)
-    queue: list[dict[str, Any]] = [entry for entry in entries if not _completed(entry)]
+    queue: list[dict[str, Any]] = _queue_order(
+        [entry for entry in entries if not _completed(entry)]
+    )
+    if queue:
+        preview = ", ".join(
+            f"{_code(entry)}:{_classify_and_score(entry)[1]}/p{_classify_and_score(entry)[0]}"
+            for entry in queue[:8]
+        )
+        _log(f"triage order: {preview}")
     workers: dict[int, Worker] = {}
     used: set[str] = set()
     retries: dict[str, int] = {}
@@ -404,7 +739,8 @@ def main() -> int:
             )
             agent.prompt(prompt)
             used.add(code)
-            workers[slot] = Worker(slot, entry, agent)
+            worker = Worker(slot, entry, agent)
+            workers[slot] = worker
             _log(f"worker {slot} -> {code} ({_name(entry)})")
             return True
         return False
@@ -413,10 +749,48 @@ def main() -> int:
         used.discard(worker.code)
         retries[worker.code] = retries.get(worker.code, 0) + 1
         if retries[worker.code] <= MAX_RETRIES:
+            # A rotated challenge keeps its (possibly improved) priority; it
+            # goes behind its peers rather than immediately starving them.
+            queue.append(worker.entry)
+            queue[:] = _queue_order(queue)
             if front:
-                queue.insert(0, worker.entry)
-            else:
-                queue.append(worker.entry)
+                queue.insert(0, queue.pop(queue.index(worker.entry)))
+
+    def begin_handoff(worker: Worker, action: str) -> None:
+        _begin_handoff(worker, action, time.monotonic(), conclude_seconds)
+
+    def finish_handoff(worker: Worker) -> None:
+        action = worker.pending or "rotate"
+        if action == "restart":
+            # Same challenge, same environment, fresh Pi session carrying the
+            # note the worker just wrote.
+            worker.agent.close()
+            try:
+                agent = PiRpc(worker.slot)
+            except OSError as exc:
+                _log(f"worker {worker.slot} restart failed: {type(exc).__name__}")
+                done = _stop_worker(workers, worker.slot)
+                requeue(done)
+                return
+            agent.send(
+                {
+                    "id": f"arena-steering-{uuid.uuid4().hex}",
+                    "type": "set_steering_mode",
+                    "mode": "all",
+                }
+            )
+            agent.prompt(_initial_prompt() + _brief(worker.entry, {}))
+            worker.reset_session(agent)
+            worker.session_restarts += 1
+            _log(
+                f"worker {worker.slot} restarted session on {worker.code} "
+                f"({worker.session_restarts}/{MAX_SESSION_RESTARTS})"
+            )
+            return
+        done = _stop_worker(workers, worker.slot)
+        solver.close(done.code)
+        requeue(done)
+        spawn(worker.slot)
 
     for slot in range(parallel):
         spawn(slot)
@@ -433,47 +807,57 @@ def main() -> int:
                 _log("window nearly elapsed; closing the attempt")
                 _finish_attempt()
                 break
-            streams: dict[int, int] = {}
+            fds: dict[int, int] = {}
             for slot, worker in workers.items():
                 stream = worker.agent.process.stdout
                 if stream is not None:
-                    streams[stream.fileno()] = slot
-            if not streams:
+                    fds[stream.fileno()] = slot
+            if not fds:
                 break
-            ready, _, _ = select.select(list(streams), [], [], 5.0)
+            ready, _, _ = select.select(list(fds), [], [], 5.0)
             for fd in ready:
-                slot = streams.get(fd)
+                slot = fds.get(fd)
                 worker = workers.get(slot) if slot is not None else None
-                if worker is None or worker.agent.process.stdout is None:
+                if worker is None:
                     continue
-                line = worker.agent.process.stdout.readline()
-                if not line:
-                    continue
-                worker.last_event = time.monotonic()
-                if worker.warned:
-                    _log(f"worker {slot} output resumed")
-                    worker.warned = False
-                # The platform reads stdout; keep it a plain mirror of Pi's stream.
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("type") == "agent_settled":
+                for raw in worker.agent.read_available():
+                    line = raw.decode("utf-8", "replace")
+                    worker.last_event = time.monotonic()
+                    if worker.warned:
+                        _log(f"worker {slot} output resumed")
+                        worker.warned = False
+                    # The platform reads stdout; keep it a plain mirror of Pi's stream.
+                    sys.stdout.write(line + "\n")
+                    sys.stdout.flush()
+                    try:
+                        event = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    if event.get("type") != "agent_settled":
+                        continue
+                    worker.settled = True
+                    if worker.pending:
+                        finish_handoff(worker)
+                        continue
                     worker.turns += 1
+                    worker.session_turns += 1
                     if worker.turns >= MAX_TURNS:
                         _log(f"worker {slot} reached its turn cap; rotating")
-                        done = _stop_worker(workers, slot)
-                        requeue(done)
-                        spawn(slot)
+                        begin_handoff(worker, "rotate")
                     else:
                         worker.agent.prompt(_continuation_prompt(worker.turns, worker.entry))
+                        worker.settled = False
 
             now = time.monotonic()
-            for slot, worker in workers.items():
+            for slot in list(workers):
+                worker = workers[slot]
+                if worker.pending:
+                    if _handoff_expired(worker, now):
+                        _log(f"worker {slot} did not conclude in time; reclaiming")
+                        finish_handoff(worker)
+                    continue
                 silent = now - worker.last_event
                 if silent >= STALL_WARN_SECONDS and not worker.warned:
                     _log(
@@ -485,12 +869,22 @@ def main() -> int:
             # A worker whose process died is replaced on the same challenge.
             for slot in list(workers):
                 worker = workers[slot]
-                if worker.agent.process.poll() is None:
+                if worker.pending or worker.agent.process.poll() is None:
                     continue
                 _log(f"worker {slot} exited on its own")
                 done = _stop_worker(workers, slot)
                 requeue(done, front=True)
                 spawn(slot)
+
+            now = time.monotonic()
+            rotate_at = rotate_seconds - conclude_seconds
+            for slot in list(workers):
+                worker = workers[slot]
+                action = _handoff_action(
+                    worker, now, queue_present=bool(queue), rotate_at=rotate_at
+                )
+                if action:
+                    begin_handoff(worker, action)
 
             if now - last_poll >= POLL_SECONDS:
                 last_poll = now
@@ -514,19 +908,14 @@ def main() -> int:
                     if correct > worker.last_correct:
                         worker.last_correct = correct
                         worker.last_change = now
+                        worker.last_progress_turn = worker.turns
+                        # New progress earns a fresh session-restart allowance.
+                        worker.session_restarts = 0
                         _log(
                             f"worker {slot} progress {worker.code}: "
                             f"{correct}/{_flag_total(entry)}"
                         )
-                    elif queue and now - worker.last_change >= ROTATE_SECONDS:
-                        _log(
-                            f"worker {slot} no progress on {worker.code} for "
-                            f"{int(now - worker.last_change)}s; rotating"
-                        )
-                        done = _stop_worker(workers, slot)
-                        solver.close(done.code)
-                        requeue(done)
-                        spawn(slot)
+                    worker.entry = entry
         else:
             _log("every worker is gone; closing the attempt")
             _finish_attempt()

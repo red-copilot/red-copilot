@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""One bounded TCP conversation with an unknown service.
+
+Usage: net_interact <host> <port> [--send LINE]... [--recv-until MARKER]
+                   [--timeout SEC] [--hex]
+
+Connects once, sends each ``--send`` line in order, and prints whatever comes
+back until the service closes, the marker appears, or the timeout expires. This
+replaces opening an interactive `nc`: a service that never answers costs one
+bounded call, not the rest of the window.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import sys
+
+
+def _format(data: bytes, as_hex: bool) -> str:
+    if as_hex:
+        return data.hex(" ", 1)
+    return data.decode("utf-8", "replace")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="net_interact", add_help=True)
+    parser.add_argument("host")
+    parser.add_argument("port", type=int)
+    parser.add_argument("--send", action="append", default=[])
+    parser.add_argument("--recv-until", default="")
+    parser.add_argument("--timeout", type=float, default=10.0)
+    parser.add_argument("--hex", action="store_true")
+    parser.add_argument("--max-bytes", type=int, default=65536)
+    args = parser.parse_args(argv[1:])
+    if args.timeout <= 0:
+        sys.stderr.write("net_interact: timeout must be positive\n")
+        return 2
+
+    marker = args.recv_until.encode("utf-8")
+    received = bytearray()
+    try:
+        with socket.create_connection(
+            (args.host, args.port), timeout=args.timeout
+        ) as sock:
+            sock.settimeout(args.timeout)
+            for line in args.send:
+                sock.sendall(line.encode("utf-8") + b"\n")
+                try:
+                    chunk = sock.recv(args.max_bytes - len(received))
+                except socket.timeout:
+                    sys.stderr.write(
+                        f"net_interact: no reply within {args.timeout:g}s after send\n"
+                    )
+                    break
+                if not chunk:
+                    break
+                received.extend(chunk)
+                if marker and marker in received:
+                    break
+            while len(received) < args.max_bytes:
+                try:
+                    chunk = sock.recv(args.max_bytes - len(received))
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                received.extend(chunk)
+                if marker and marker in received:
+                    break
+    except (socket.timeout, TimeoutError):
+        sys.stderr.write(f"net_interact: connect timed out after {args.timeout:g}s\n")
+        return 124
+    except OSError as exc:
+        sys.stderr.write(f"net_interact: {type(exc).__name__}: {exc}\n")
+        return 1
+
+    sys.stdout.write(_format(bytes(received), args.hex))
+    if received and not received.endswith(b"\n"):
+        sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

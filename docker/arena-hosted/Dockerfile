@@ -68,9 +68,15 @@ RUN curl -fsSL "${NODE_MIRROR}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.
 COPY entrypoint.sh /opt/arena/entrypoint.sh
 COPY agent.py /opt/arena/agent.py
 COPY prompt.md /opt/arena/prompt.md
+COPY selfcheck.py /opt/arena/selfcheck.py
+COPY playbooks /opt/arena/playbooks
+COPY bin /opt/arena/bin
 COPY knowledge /opt/arena/knowledge
 
-RUN chmod +x /opt/arena/entrypoint.sh \
+RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
+    && ln -sf /opt/arena/bin/run_bounded /usr/local/bin/run_bounded \
+    && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
+    && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
     && mkdir -p /work /challenge \
     && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())"
 
