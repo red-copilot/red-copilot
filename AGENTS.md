@@ -2,10 +2,14 @@
 
 ## Project Structure & Module Organization
 `src/harness/` is the Python package (a modular monolith). Subpackages: `benchmark/`
-(adapter contracts plus the TSec SDK integration), `world/` (event-sourced state), `runtime/`
-(lifecycle, checkpoints, evidence). Top-level modules include `cli.py`, `orchestrator.py`,
-`agent.py`, `solver_loop.py`, and `gateway.py` (the FastAPI host tool/model proxy — there is no
-`harness/api/` package; it was deliberately deleted). Cognition belongs to the Agent, not the
+(adapter contracts plus the TSec SDK and Cyber Arena adapters — `tsec_*.py`, `arena_*.py`),
+`world/` (event-sourced state), `runtime/` (lifecycle, checkpoints, evidence), `kernel/` (narrow
+causal write ports). Top-level modules include `cli.py`, `orchestrator.py`, `agent.py`,
+`solver_loop.py`, and `gateway.py` (the FastAPI host tool/model proxy — there is no
+`harness/api/` package; it was deliberately deleted). `src/spike_swarm/` plus `spike/` are a
+deliberately disconnected, disposable experiment (three challenges × three Pi solvers with a
+shared blackboard); they import nothing from `harness`, are unreachable from the CLI, are not in
+CI, and must not be coupled to the production package. Cognition belongs to the Agent, not the
 Harness: the runtime only keeps deterministic infrastructure and the bounded stop law
 (`solver_policy.py`, `budget.py`, `extract.py`, `progress.py`), all of which must stay testable
 without model credentials. Tests live in `tests/` as `test_<module>.py`, kept to the
@@ -14,10 +18,16 @@ trust-boundary, recovery, isolation, verification and control-law paths. Fixture
 under `skills/examples/` and `skills/offensive/` (each skill is `<skill-id>/SKILL.md`, read by
 the Agent, never parsed by the Harness), aimed by `agents/examples/zc-offensive.yaml` +
 `prompts/zc-solver.md`; other solver prompts under
-`prompts/`; JSON Schema contracts in `schemas/` (trace-event only; pydantic models are the
-source of truth for task, agent and policy contracts); Dockerfiles in `docker/`. `docs/`
+`prompts/`; the Agent-read knowledge catalogue under `knowledge/` (methodology + category pages,
+`knowledge/README.md` is the index; bulk corpora are fetched to gitignored
+`.harness/knowledge-cache/` by `scripts/fetch-knowledge.sh` and mounted with `--knowledge-root`);
+JSON Schema contracts in `schemas/` (trace-event only; pydantic models are the
+source of truth for task, agent and policy contracts); Dockerfiles in `docker/` (`pi-kali/` for
+the Pi agent, `arena-hosted/` for the platform-hosted Arena image); operator scripts in
+`scripts/`. `docs/`
 holds `agent-architecture-v2.md` (the current Chinese design document), architecture,
-world-state, Pi, TSec, security notes and the subsystem roadmaps (item definitions, status and
+world-state, Pi, TSec, Arena, security notes, `adr/` (accepted decisions),
+`superpowers/{plans,specs}` and the subsystem roadmaps (item definitions, status and
 acceptance only). Run artifacts land in `.harness/`.
 
 ## Architecture Boundaries
@@ -46,6 +56,8 @@ module:
   (Python 3.11+); add `.[tsec]` for the optional TSec SDK.
 - `ruff check .` - lint. `pytest -q` - full test suite; add
   `pytest tests/test_architecture.py -q` whenever you add, move, or delete a module.
+  The blocking typecheck gate is
+  `mypy --check-untyped-defs src/harness/runtime/lifecycle.py src/harness/solver_policy.py src/harness/secureio.py`.
 - `harness run benchmarks/examples/hello/task.yaml --agent agents/examples/pi.yaml
   --seed 42` - run one task in the container Pi RPC path.
 - `harness validate`, `harness preflight` - check task and agent contracts.
@@ -58,6 +70,13 @@ module:
   itself on the platform before creating run directories and exits 3 when the VPN or control
   plane is unusable (fix the platform; never wrap the sweep in a retry loop), 4 when some case
   produced no run; `gc-runs` reports artifact-free run directories (dry run unless `--apply`).
+- `harness arena ...` - Cyber Arena (夺旗猫) adapter for one competition attempt; read
+  [docs/arena.md](docs/arena.md) first. `--plan-only` previews selection; `--gateway` routes a
+  domestic-only model upstream (`HARNESS_MODEL_API_KEY`, `--model-upstream`); the adapter
+  refuses foreign provider domains. Runs land in `.harness/arena-runs`, handouts in
+  `.harness/arena-materials`.
+- `python -m spike_swarm sweep` - the disconnected experiment only; it is not part of
+  `harness` and needs the TSec VPN plus the Kali image. Never wire it into the package or CI.
 
 Prerequisites: Docker for the Pi RPC Agent and Docker verifiers;
 `sudo apt-get install -y bubblewrap` for the verifier sandbox; gVisor only when a run sets
@@ -102,6 +121,19 @@ actually has before assuming a run will work.
 - CI builds a lightweight fake Pi RPC image for the end-to-end `harness run` and `harness
   subagent` checks; `docker/pi-kali/` remains guarded by `tests/test_pi_kali_image.py` as a
   static contract check.
+- Cyber Arena has two execution modes. Interactive/local (implemented) needs the PAT
+  (`ARENA_TOKEN`) and reuses one running attempt; hosted (`docker/arena-hosted/`, the mode the
+  official competition admits) is a credential-free image that self-drives Pi workers and reads
+  the platform-injected env. Read [docs/arena.md](docs/arena.md) before changing either — it
+  records the platform limits (one running attempt, three live environments, start-before-submit,
+  duplicate flags) and the reserved-env-var gotcha. Attempt-scoped tokens reach the Agent inside
+  the objective by design; the PAT must never leave the Harness.
+- `knowledge/` is read-only Agent material the Harness never parses or indexes; bulk corpora live
+  only in the gitignored `.harness/knowledge-cache/`, fetched by `scripts/fetch-knowledge.sh` at
+  pinned revisions. Never add a runtime download or a retrieval service.
+- `docs/adr/0001-causal-ledger.md` is contract-checked by `tests/test_architecture.py`
+  (specific phrases must stay present), and `tests/test_docs_consistency.py` guards doc/code
+  agreement. Edit those docs deliberately, not as drive-by cleanup.
 
 ## Coding Style & Naming Conventions
 Python 3.11+, 4-space indentation, `from __future__ import annotations`, and type hints on
@@ -140,15 +172,22 @@ review is still outstanding, or branch protection rejects the update; keep the l
 report the exact blocker instead of claiming delivery. Report the commit SHA plus the true remote
 feature-branch and `main` SHAs.
 
+**Automatic branch cleanup.** After a successful push to `main`, delete the merged feature branch
+locally (`git branch -d <branch>`) and on the remote (`git push origin --delete <branch>`). Only
+delete branches whose commits are already contained in `main`; skip the default branch and any
+branch with unmerged or unpushed commits, and say so rather than deleting it.
+
 ## Agent Operating Contract
 Start with [docs/roadmap/README.md](docs/roadmap/README.md), then read the subsystem roadmap relevant to the requested task, docs/architecture.md, and existing tests. Before touching isolation, egress, or the gateway, also read
 [docs/security/execution-boundary.md](docs/security/execution-boundary.md) and
 [docs/security/gateway-tools.md](docs/security/gateway-tools.md). Also relevant when the
 task concerns them: [docs/world-state.md](docs/world-state.md), [docs/pi.md](docs/pi.md),
-[docs/tsec.md](docs/tsec.md) and
+[docs/tsec.md](docs/tsec.md), [docs/arena.md](docs/arena.md) and
 [docs/agent-architecture-v2.md](docs/agent-architecture-v2.md). Repository docs mix languages —
-`docs/agent-architecture-v2.md` is Chinese, while README, AGENTS.md and the rest are English — so
-write in the language of the file you edit. This document is guidance, not permission to act
+`docs/agent-architecture-v2.md`, `docs/agent-engineering.md`, `docs/architecture-map.md`,
+`docs/first-principles.md` and `docs/cybernetics.md` are Chinese (as are the Chinese sections of
+README), while the rest are English — so write in the language of the file you edit. This
+document is guidance, not permission to act
 autonomously outside a requested task; the automatic delivery and merge rule above authorizes
 merging completed requested work unless a required review or branch protection blocks it.
 
