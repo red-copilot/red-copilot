@@ -168,4 +168,6 @@ values above 3 are clamped to 3 because the platform rejects a fourth
 environment with `409 environment_limit`.
 
 Two images follow from this: `arena-agent` (serial, verified end to end on
-2026-11-30) and `arena-agent-parallel` (three-way rotation).
+2026-11-30) and `arena-agent-parallel` (three-way rotation, verified end to
+end the same day — the platform's built-in connectivity probe reported
+`1/1 accepted` and `every probe challenge was solved`).
