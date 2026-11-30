@@ -14,8 +14,10 @@ attempt is closed, or your time window ends.
    It states the attempt id, the solver API base URL, the attempt window, the
    environment limit and the rules for this specific attempt. It is
    authoritative over anything else in this prompt.
-2. The solving API is the **challenges API** at `${ARENA_SOLVER_BASE_URL}`
-   (an alias `BENCHMARK_BASE_URL` is also set). Authenticate with the
+2. The solving API is the **challenges API** at
+   `${ARENA_SOLVER_BASE_URL}/openapi/v1` (an alias `BENCHMARK_BASE_URL` is
+   also set, with the same value). The platform injects the API **root**;
+   every path below needs the `/openapi/v1` prefix. Authenticate with the
    `BENCHMARK_TOKEN: ${ARENA_SOLVER_TOKEN}` header, or
    `Authorization: Bearer ${ARENA_SOLVER_TOKEN}`.
 
@@ -25,7 +27,7 @@ show, or your report. It identifies this attempt only.
 ## Endpoints
 
 ```sh
-BASE="$ARENA_SOLVER_BASE_URL"
+BASE="$ARENA_SOLVER_BASE_URL/openapi/v1"
 H="BENCHMARK_TOKEN: $ARENA_SOLVER_TOKEN"
 
 # Challenge list with progress

@@ -154,6 +154,23 @@ refreshed model. The command-override route needs no rebuild and no reviewed
 model, which is why the image keeps `MODEL_NAME` as a plain required
 variable.
 
+### Solver API prefix gotcha (verified on the 2026-11-30 practice competition)
+
+The platform injects `ARENA_SOLVER_BASE_URL` as the API **root** (for example
+`http://model-proxy-<attempt>...:8090`) and sets `BENCHMARK_BASE_URL` to the
+same value. Every solving path needs the `/openapi/v1` prefix:
+
+```text
+$ARENA_SOLVER_BASE_URL/openapi/v1/challenges
+$ARENA_SOLVER_BASE_URL/openapi/v1/challenges/start?unique_code=<code>
+```
+
+The injected help document states this explicitly. A harness that calls
+`$BASE/challenges` gets `404 page not found`; the first hosted image only
+worked because Pi copied the full URLs out of the help document, while its
+own `/challenges/finish` call failed silently. The driver now builds every
+solver URL through `_solver_url()` and logs the resolved root at startup.
+
 ### Parallel workers (`ARENA_PARALLEL`)
 
 The hosted driver runs up to `ARENA_PARALLEL` (default 3, the platform cap)

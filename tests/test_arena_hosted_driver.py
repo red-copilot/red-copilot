@@ -77,6 +77,14 @@ def test_brief_names_the_challenge_and_hides_tokens(driver):
     assert "secret" not in text
 
 
+def test_solver_url_adds_the_openapi_prefix(driver):
+    expected = "http://svc:8090/openapi/v1/challenges"
+    assert driver._solver_url("http://svc:8090", "/challenges") == expected
+    assert driver._solver_url("http://svc:8090/", "/challenges") == expected
+    assert driver._solver_url("http://svc:8090/openapi/v1", "/challenges") == expected
+    assert driver._solver_url("http://svc:8090/openapi/v1/", "/challenges") == expected
+
+
 def test_continuation_stays_on_the_assigned_challenge(driver):
     entry = {"unique_code": "c2", "name": "Challenge 2", "flag_count": 2}
     text = driver._continuation_prompt(3, entry)
