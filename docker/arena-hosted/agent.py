@@ -31,7 +31,12 @@ MAX_PROMPT_CHARS = 120_000
 # agent write its report and call finish.
 DEFAULT_WALL_TIME_SECONDS = 17_400
 FINAL_RESERVE_SECONDS = 300
-MAX_TURNS = 400
+# The wall-clock deadline is the real stop condition; the turn cap only
+# guards against a pathological settle loop. Keep it high enough that a fast
+# model cannot burn it inside a five-hour window: 400 settled turns took
+# under a minute against a local stub, and finishing early would forfeit the
+# remaining window.
+MAX_TURNS = 2000
 
 
 def _log(message: str) -> None:
