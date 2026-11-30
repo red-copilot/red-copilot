@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -37,6 +38,9 @@ FINAL_RESERVE_SECONDS = 300
 # under a minute against a local stub, and finishing early would forfeit the
 # remaining window.
 MAX_TURNS = 2000
+# Operator-visible warning threshold for a silent agent stream. Overridable
+# for smoke tests and for a tighter watch on a noisy run.
+STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
 
 
 def _log(message: str) -> None:
@@ -201,17 +205,37 @@ def main() -> int:
     agent.prompt(_initial_prompt())
 
     assert agent.process.stdout is not None
+    stream = agent.process.stdout
+    fd = stream.fileno()
     turns = 0
     finished = False
+    last_event_at = time.monotonic()
+    stall_warned = False
     while agent.process.poll() is None:
         if time.monotonic() >= deadline:
             _log("window nearly elapsed; closing the attempt")
             _finish_attempt()
             finished = True
             break
-        line = agent.process.stdout.readline()
+        # Poll rather than block: a silent stream (or a tool that stopped
+        # printing) must not stop the deadline from being enforced.
+        ready, _, _ = select.select([fd], [], [], 5.0)
+        if not ready:
+            silent = time.monotonic() - last_event_at
+            if silent >= STALL_WARN_SECONDS and not stall_warned:
+                _log(
+                    f"no agent output for {int(silent)}s; a blocking command is "
+                    "likely holding the window"
+                )
+                stall_warned = True
+            continue
+        line = stream.readline()
         if not line:
             break
+        last_event_at = time.monotonic()
+        if stall_warned:
+            _log("agent output resumed")
+            stall_warned = False
         # The platform reads stdout; keep it a plain mirror of Pi's stream.
         sys.stdout.write(line)
         sys.stdout.flush()
