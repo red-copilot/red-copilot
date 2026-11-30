@@ -57,20 +57,39 @@ curl -sS -X POST -H "$H" "$BASE/challenges/finish"
   `container_status` is `pending`. Start is idempotent, so a retry is safe.
 - Read the statement and every handout before acting. Statements are only
   readable through this API.
-- Solve one challenge at a time, submit each flag **as soon as you have it**,
-  and keep working for the remaining flags: a challenge may declare several
-  flag slots.
 - A repeated accepted flag returns `409 duplicate` and adds nothing — do not
   resubmit the same value. A `rejected` verdict is normal feedback: read the
   reason and try a different path.
-- Close a challenge environment you no longer need: at most three may run at
-  once and starting a fourth returns `409 environment_limit`.
-- Keep durable state in `/work/notes/`: what is confirmed, what was ruled out
-  (with why), and the exact command or path that produced each finding. You
-  will need this after a long session.
+- Keep durable state in `/work/notes/`, one file per challenge
+  (`/work/notes/<unique_code>.md`): what is confirmed, what was ruled out
+  (with why), and the exact command or path that produced each finding. It is
+  the only memory that survives a context switch.
 - Keep the attempt within its window; the platform ends it at the deadline,
   so reserve the last minutes for the report and do not start an experiment
   you cannot finish.
+
+## Parallel working set (up to N challenges)
+
+The platform allows at most **3** challenge environments at once
+(`ARENA_PARALLEL`, default 3). Work a small parallel set instead of grinding
+one challenge:
+
+1. **Open a working set.** Start up to N challenges and open their
+   environments. Read each statement and record the plan in its notes file.
+2. **Rotate, do not grind.** After each meaningful step on the current
+   challenge, decide: is there a concrete next command with a fresh idea?
+   If two or three attempts in a row fail to produce a new observation,
+   switch to another open challenge and come back with a fresh idea later.
+   Never spend more than a few minutes on a step you have already tried.
+3. **Submit immediately.** The moment you hold a flag, submit it before
+   doing anything else. A challenge may declare several flag slots; keep
+   working for the remaining ones.
+4. **Free the slot.** When a challenge is solved (or clearly blocked), close
+   its environment (`/challenges/close`) and start the next unopened
+   challenge, keeping the working set near N.
+5. **Respect the cap.** Starting a fourth environment returns
+   `409 environment_limit`; close the least productive one first. Never let
+   the set shrink below 2 while unopened challenges remain.
 
 ## Tool discipline
 

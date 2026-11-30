@@ -153,3 +153,19 @@ A model added by typing into the provider form is not "已审核", so the
 refreshed model. The command-override route needs no rebuild and no reviewed
 model, which is why the image keeps `MODEL_NAME` as a plain required
 variable.
+
+### Parallel working set (`ARENA_PARALLEL`)
+
+The hosted prompt drives a parallel working set: the driver keeps up to
+`ARENA_PARALLEL` (default 3, the platform cap) challenge environments open,
+rotates away from a challenge that stopped producing new observations,
+submits each flag immediately, and closes solved or blocked environments so
+a new challenge can take the slot. Per-challenge notes under
+`/work/notes/<unique_code>.md` are the memory that survives a switch.
+
+`ARENA_PARALLEL=1` restores the serial behaviour (one challenge at a time);
+values above 3 are clamped to 3 because the platform rejects a fourth
+environment with `409 environment_limit`.
+
+Two images follow from this: `arena-agent` (serial, verified end to end on
+2026-11-30) and `arena-agent-parallel` (three-way rotation).
