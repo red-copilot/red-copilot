@@ -112,8 +112,17 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # connect-phase upstream failures once in `gateway.py` (+35) - no bytes
 # exchanged means no double-billed request; everything after the request
 # was sent stays non-retryable. Re-measured.
-MAX_MODULES = 61
-MAX_SRC_LINES = 18_734
+#
+# Cyber Arena benchmark adapter (2026-11-30): +3 modules, +1,609 source lines
+# - `benchmark/arena_client.py` (product API + attempt-scoped solver API,
+# typed error classification, no token in errors), `benchmark/arena_adapter.py`
+# (BenchmarkAdapter: one shared attempt across per-challenge cases, start
+# before submit, statement/handout retrieval, environment-only teardown) and
+# `benchmark/arena_runner.py` (model-provider guard, flag extractor, sweep).
+# This is a new external benchmark contract, not cognition in the Harness:
+# the adapter owns provisioning and verdict translation only.
+MAX_MODULES = 64
+MAX_SRC_LINES = 20_343
 
 
 def _module_names() -> set[str]:
