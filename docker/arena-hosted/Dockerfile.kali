@@ -2,29 +2,101 @@
 #
 # The base (harness/pi-kali:local equivalent, built as harness-hosted:test)
 # already carries Kali tooling, Pi 1.0.4, wordlists, nuclei templates and a
-# Java toolset. This layer adds only the Arena bootstrap so the image stays a
-# small delta and the saved archive stays under the platform's 3 GB limit.
+# Java toolset. This layer adds the six-direction toolchain the competition
+# actually needs, the Arena bootstrap, and a build-time self-check so a broken
+# image never reaches the platform.
 #
 #   docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
 #   docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
+#
+# The platform's upload cap is 3 GB and the hosted runtime has no package
+# installation window, so every tool below is installed at build time and
+# pruned straight after.
 ARG BASE_IMAGE=harness-hosted:test
 FROM ${BASE_IMAGE}
 
+# Keep the browser outside /root/.cache so the cache cleanup below cannot
+# delete it, and so it survives the entrypoint's HOME=/work/home change.
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/arena/ms-playwright
 
-RUN mkdir -p /opt/arena /work /challenge
-# Build from the repository root so the project knowledge bundle is included:
+# Six-direction toolchain. Kept in one layer so cache churn and layer count do
+# not inflate the saved archive. Rizin/rizin-cutter and full Chromium are
+# deliberately avoided (size); semgrep ships a curated rule subset.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        rizin \
+        patchelf \
+        upx-ucl \
+        qemu-user \
+        qemu-user-binfmt \
+        gdb \
+        ripgrep \
+        universal-ctags \
+        proxychains4 \
+        python3-pip \
+        python3-dev \
+        python3-gmpy2 \
+        python3-sympy \
+        python3-pyelftools \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
+        z3-solver \
+        pwntools \
+        ROPgadget \
+        capstone \
+        keystone-engine \
+        unicorn \
+        lief \
+        r2pipe \
+        httpx \
+        semgrep \
+        impacket \
+    && python3 -m pip install --no-cache-dir --break-system-packages \
+        playwright \
+    && python3 -m playwright install --with-deps chromium-headless-shell \
+    && curl -fsSL -o /usr/local/bin/chisel.gz \
+        https://github.com/jpillora/chisel/releases/download/v1.10.1/chisel_1.10.1_linux_amd64.gz \
+    && gunzip -f /usr/local/bin/chisel.gz \
+    && chmod +x /usr/local/bin/chisel \
+    && chisel --version \
+    && semgrep --version \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* /root/.cache /root/.npm /root/.local/share/playwright
+
+RUN test -x /opt/arena/ms-playwright/chromium_headless_shell-*/chrome-linux/headless_shell \
+    || test -x /opt/arena/ms-playwright/chromium_headless_shell-*/chrome-linux/chrome-headless-shell
+
+# Trim documentation and language support the competition never reaches for.
+RUN rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
+    && find /usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' ! -name 'zh*' \
+        -exec rm -rf {} + ; \
+    test -d /usr/share/locale
+
+ENV PIP_NO_CACHE_DIR=1 \
+    ARENA_ARTIFACT_DIR=/work/artifacts
+
+RUN mkdir -p /opt/arena /work /challenge /work/artifacts
+# Build from the repository root so the knowledge bundle and driver sources are
+# included:
 #   docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
 COPY docker/arena-hosted/entrypoint.sh /opt/arena/entrypoint.sh
 COPY docker/arena-hosted/agent.py /opt/arena/agent.py
 COPY docker/arena-hosted/prompt.md /opt/arena/prompt.md
+COPY docker/arena-hosted/selfcheck.py /opt/arena/selfcheck.py
+COPY docker/arena-hosted/playbooks /opt/arena/playbooks
+COPY docker/arena-hosted/semgrep /opt/arena/semgrep
+COPY docker/arena-hosted/bin /opt/arena/bin
 COPY knowledge /opt/arena/knowledge
 
-RUN chmod +x /opt/arena/entrypoint.sh \
+RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
+    && ln -sf /opt/arena/bin/run_bounded /usr/local/bin/run_bounded \
+    && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
+    && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
     && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())" \
-    && command -v pi && pi --version
+    && command -v pi && pi --version \
+    && python3 /opt/arena/selfcheck.py
 
 WORKDIR /work
 ENTRYPOINT ["/opt/arena/entrypoint.sh"]

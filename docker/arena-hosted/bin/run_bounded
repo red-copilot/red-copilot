@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Run a command with a hard timeout and bounded output.
+
+Usage: run_bounded <timeout_sec> -- <command...>
+
+Output up to INLINE_LIMIT bytes is printed unchanged. Anything longer is written
+in full to /work/artifacts/<sha256[:12]>.log and only a head/tail preview plus
+the log path reaches stdout, so a noisy tool cannot flood the model context.
+
+Standard library only: the same file must run in the slim and Kali images.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+INLINE_LIMIT = 8192
+PREVIEW_LINES = 40
+# A single enormous line (one 20 KB line from a compiler dump) has no line
+# boundary to cut at, so the preview is also capped in bytes. Head and tail
+# together stay under 2 KB so the whole reply is bounded, headers included.
+PREVIEW_BYTES = 1024
+ARTIFACT_DIR = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts"))
+EXIT_TIMEOUT = 124
+
+
+def _head(output: bytes) -> bytes:
+    head = b"".join(output.splitlines(keepends=True)[:PREVIEW_LINES])
+    return head[:PREVIEW_BYTES]
+
+
+def _tail(output: bytes) -> bytes:
+    tail = b"".join(output.splitlines(keepends=True)[-PREVIEW_LINES:])
+    return tail[-PREVIEW_BYTES:]
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3 or "--" not in argv:
+        sys.stderr.write("usage: run_bounded <timeout_sec> -- <command...>\n")
+        return 2
+    separator = argv.index("--")
+    timeout_arg, command = argv[1:separator], argv[separator + 1 :]
+    if not command or len(timeout_arg) != 1:
+        sys.stderr.write("usage: run_bounded <timeout_sec> -- <command...>\n")
+        return 2
+    try:
+        timeout = float(timeout_arg[0])
+    except ValueError:
+        sys.stderr.write("run_bounded: timeout must be a number of seconds\n")
+        return 2
+    if timeout <= 0:
+        sys.stderr.write("run_bounded: timeout must be positive\n")
+        return 2
+
+    try:
+        completed = subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            check=False,
+        )
+        output, code = completed.stdout, completed.returncode
+    except subprocess.TimeoutExpired as exc:
+        output = exc.stdout or b""
+        code = EXIT_TIMEOUT
+        sys.stderr.write(f"run_bounded: timed out after {timeout:g}s\n")
+    except FileNotFoundError:
+        sys.stderr.write(f"run_bounded: command not found: {command[0]}\n")
+        return 127
+
+    if len(output) <= INLINE_LIMIT:
+        sys.stdout.buffer.write(output)
+        sys.stdout.buffer.flush()
+        return code
+
+    digest = hashlib.sha256(output).hexdigest()[:12]
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = ARTIFACT_DIR / f"{digest}.log"
+    log_path.write_bytes(output)
+
+    head, tail = _head(output), _tail(output)
+    sys.stdout.write(
+        f"[truncated: total {len(output)} bytes, full log: {log_path}]\n"
+        f"--- first {PREVIEW_LINES} lines ---\n"
+    )
+    sys.stdout.buffer.write(head)
+    sys.stdout.write(f"\n--- last {PREVIEW_LINES} lines ---\n")
+    sys.stdout.buffer.write(tail)
+    if not tail.endswith(b"\n"):
+        sys.stdout.write("\n")
+    sys.stdout.write(f"[truncated: full log: {log_path}]\n")
+    sys.stdout.flush()
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

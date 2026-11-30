@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Non-interactive gdb driver for a single bounded debugging pass.
+
+Usage: gdb_batch <binary> "<gdb commands separated by ;>" [stdin_file]
+
+The commands run under ``gdb -batch`` with pagination off, so the agent never
+sits at a prompt. Output is passed through the same 8 KB inline limit as
+run_bounded: the full transcript lands in /work/artifacts/ and stdout keeps a
+head/tail preview.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+INLINE_LIMIT = 8192
+PREVIEW_LINES = 40
+ARTIFACT_DIR = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts"))
+DEFAULT_TIMEOUT = 60.0
+EXIT_TIMEOUT = 124
+
+
+def _bounded(out: bytes) -> str:
+    if len(out) <= INLINE_LIMIT:
+        return out.decode("utf-8", "replace")
+    digest = hashlib.sha256(out).hexdigest()[:12]
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = ARTIFACT_DIR / f"gdb-{digest}.log"
+    log_path.write_bytes(out)
+    parts = out.splitlines(keepends=True)
+    head = b"".join(parts[:PREVIEW_LINES]).decode("utf-8", "replace")
+    tail = b"".join(parts[-PREVIEW_LINES:]).decode("utf-8", "replace")
+    return (
+        f"[truncated: total {len(out)} bytes, full log: {log_path}]\n"
+        f"--- first {PREVIEW_LINES} lines ---\n{head}"
+        f"\n--- last {PREVIEW_LINES} lines ---\n{tail}"
+        f"\n[truncated: full log: {log_path}]\n"
+    )
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3:
+        sys.stderr.write('usage: gdb_batch <binary> "<cmd;cmd>" [stdin_file]\n')
+        return 2
+    binary = argv[1]
+    commands = [part.strip() for part in argv[2].split(";") if part.strip()]
+    if not commands:
+        sys.stderr.write("gdb_batch: no gdb commands given\n")
+        return 2
+    stdin_path = Path(argv[3]) if len(argv) > 3 else None
+    if stdin_path is not None and not stdin_path.is_file():
+        sys.stderr.write(f"gdb_batch: stdin file not found: {stdin_path}\n")
+        return 2
+
+    args = ["gdb", "-q", "-nx", "-batch", "-ex", "set pagination off"]
+    for command in commands:
+        args.extend(["-ex", command])
+    args.append(binary)
+
+    stdin_bytes = stdin_path.read_bytes() if stdin_path is not None else b""
+    try:
+        completed = subprocess.run(
+            args,
+            input=stdin_bytes,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=DEFAULT_TIMEOUT,
+            check=False,
+        )
+    except FileNotFoundError:
+        sys.stderr.write("gdb_batch: gdb is not installed in this image\n")
+        return 127
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or b""
+        sys.stdout.write(_bounded(out))
+        sys.stderr.write(f"gdb_batch: timed out after {DEFAULT_TIMEOUT:g}s\n")
+        return EXIT_TIMEOUT
+
+    sys.stdout.write(_bounded(completed.stdout))
+    return completed.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

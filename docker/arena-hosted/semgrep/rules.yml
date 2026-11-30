@@ -1,0 +1,71 @@
+# Curated, offline semgrep rules for source-driven vulnerability discovery.
+# Keep this file small: it is a lead generator, not a full SAST suite.
+rules:
+  - id: ctf.command-injection
+    languages: [python, javascript, generic]
+    severity: ERROR
+    message: Untrusted input reaches a command execution sink.
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$F(..., shell=True, ...)
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+          - pattern: child_process.exec(...)
+          - pattern: Runtime.getRuntime().exec(...)
+
+  - id: ctf.code-eval
+    languages: [python, javascript, php]
+    severity: ERROR
+    message: Dynamic code evaluation can turn input into code.
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+      - pattern: new Function(...)
+
+  - id: ctf.unsafe-deserialization
+    languages: [python, java, php]
+    severity: ERROR
+    message: Deserializing untrusted data is a known exploitation primitive.
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: yaml.load(..., Loader=yaml.Loader, ...)
+      - pattern: ObjectInputStream(...).readObject()
+      - pattern: unserialize(...)
+
+  - id: ctf.sql-string-build
+    languages: [python, javascript, php]
+    severity: WARNING
+    message: SQL is assembled from strings; check for injection.
+    pattern-either:
+      - pattern: $DB.execute("..." + $X, ...)
+      - pattern: $DB.query(`...${$X}...`)
+      - pattern: $DB.query("..." + $X)
+
+  - id: ctf.path-traversal
+    languages: [python, javascript, php]
+    severity: WARNING
+    message: A filesystem path is built from request-controlled data.
+    pattern-either:
+      - pattern: open(os.path.join(..., $X), ...)
+      - pattern: open($X, ...)
+      - pattern: fs.readFile($X, ...)
+      - pattern: file_get_contents($X)
+
+  - id: ctf.ssrf-request
+    languages: [python, javascript]
+    severity: WARNING
+    message: An outbound request target is built from user-controlled input.
+    pattern-either:
+      - pattern: requests.get($X, ...)
+      - pattern: requests.post($X, ...)
+      - pattern: fetch($X, ...)
+      - pattern: axios.get($X, ...)
+
+  - id: ctf.template-injection
+    languages: [python, javascript]
+    severity: ERROR
+    message: Template rendering receives unchecked user input.
+    pattern-either:
+      - pattern: render_template_string($X, ...)
+      - pattern: ejs.render($X, ...)
+      - pattern: Handlebars.compile($X)(...)
