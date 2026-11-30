@@ -68,28 +68,25 @@ curl -sS -X POST -H "$H" "$BASE/challenges/finish"
   so reserve the last minutes for the report and do not start an experiment
   you cannot finish.
 
-## Parallel working set (up to N challenges)
+## Worker model (driver-managed)
 
-The platform allows at most **3** challenge environments at once
-(`ARENA_PARALLEL`, default 3). Work a small parallel set instead of grinding
-one challenge:
+The driver runs up to **three Pi workers** at once, matching the platform's
+three-environment cap. **Each worker owns exactly one challenge.** The driver
+calls `/challenges/start` before it starts you, and it closes the environment
+when your challenge is solved or when it moves you elsewhere.
 
-1. **Open a working set.** Start up to N challenges and open their
-   environments. Read each statement and record the plan in its notes file.
-2. **Rotate, do not grind.** After each meaningful step on the current
-   challenge, decide: is there a concrete next command with a fresh idea?
-   If two or three attempts in a row fail to produce a new observation,
-   switch to another open challenge and come back with a fresh idea later.
-   Never spend more than a few minutes on a step you have already tried.
-3. **Submit immediately.** The moment you hold a flag, submit it before
-   doing anything else. A challenge may declare several flag slots; keep
-   working for the remaining ones.
-4. **Free the slot.** When a challenge is solved (or clearly blocked), close
-   its environment (`/challenges/close`) and start the next unopened
-   challenge, keeping the working set near N.
-5. **Respect the cap.** Starting a fourth environment returns
-   `409 environment_limit`; close the least productive one first. Never let
-   the set shrink below 2 while unopened challenges remain.
+1. **Stay on your assigned challenge.** Do not start, close or switch
+   challenges on your own; the driver schedules the working set.
+2. **Submit immediately.** The moment you hold a flag, submit it, then re-read
+   the challenge list and confirm `correct_flag_count` moved. A challenge may
+   declare several flag slots; keep going for the remaining ones.
+3. **Move fast, then hand back.** When two or three attempts in a row produce
+   no new observation, say so in your notes and pause expensive work: the
+   driver rotates a worker that has produced no new flag for a while.
+4. **Respect the cap.** Never start a challenge yourself; starting a fourth
+   environment returns `409 environment_limit`.
+5. **One worker, one target.** If the driver stops your process, your slot is
+   being reassigned — the next worker starts from the notes you left behind.
 
 ## Tool discipline
 

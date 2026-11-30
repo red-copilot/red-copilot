@@ -154,20 +154,29 @@ refreshed model. The command-override route needs no rebuild and no reviewed
 model, which is why the image keeps `MODEL_NAME` as a plain required
 variable.
 
-### Parallel working set (`ARENA_PARALLEL`)
+### Parallel workers (`ARENA_PARALLEL`)
 
-The hosted prompt drives a parallel working set: the driver keeps up to
-`ARENA_PARALLEL` (default 3, the platform cap) challenge environments open,
-rotates away from a challenge that stopped producing new observations,
-submits each flag immediately, and closes solved or blocked environments so
-a new challenge can take the slot. Per-challenge notes under
-`/work/notes/<unique_code>.md` are the memory that survives a switch.
+The hosted driver runs up to `ARENA_PARALLEL` (default 3, the platform cap)
+**independent Pi workers, one challenge each** — matching the platform's
+three-environment limit. Per challenge the driver calls
+`/challenges/start` before spawning the worker, polls `/challenges` every
+`ARENA_POLL_SECONDS` (default 30) for `correct_flag_count`, and:
 
-`ARENA_PARALLEL=1` restores the serial behaviour (one challenge at a time);
-values above 3 are clamped to 3 because the platform rejects a fourth
-environment with `409 environment_limit`.
+- closes the environment and assigns the next challenge when the challenge is
+  solved;
+- rotates a worker that produced no new flag for `ARENA_ROTATE_SECONDS`
+  (default 900) while another challenge is waiting, so one stalled brute force
+  cannot hold the whole window;
+- restarts a worker that exits on its own, up to three attempts per challenge.
 
-Two images follow from this: `arena-agent` (serial, verified end to end on
-2026-11-30) and `arena-agent-parallel` (three-way rotation, verified end to
-end the same day — the platform's built-in connectivity probe reported
+Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
+progress, the `start` response); per-challenge notes under
+`/work/notes/<unique_code>.md` are the memory that survives a rotation.
+`ARENA_PARALLEL=1` restores a single worker; values above 3 are clamped
+because the platform rejects a fourth environment with
+`409 environment_limit`.
+
+Images: `arena-agent` (serial prompt-driven rotation, verified end to end on
+2026-11-30) and `arena-agent-parallel` (three driver-managed workers, verified
+end to end the same day — the platform's built-in connectivity probe reported
 `1/1 accepted` and `every probe challenge was solved`).
