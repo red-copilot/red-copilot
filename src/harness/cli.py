@@ -839,6 +839,10 @@ def _format_metrics(metrics: dict) -> str:
         ),
         f"- final prompt size: {metrics.get('context_tokens_final', 0)} tokens",
     ]
+    refusals = metrics.get("refusal_count")
+    if refusals:
+        reason = metrics.get("last_refusal_reason") or "unknown"
+        lines.append(f"- provider refusals: {refusals} (last: {reason})")
     slow = metrics.get("slow_tool_calls")
     if isinstance(slow, list) and slow:
         lines.append("- slowest calls:")

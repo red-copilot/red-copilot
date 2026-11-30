@@ -78,6 +78,7 @@ class TypedACI:
                     statement=payload.statement,
                     confidence=payload.confidence,
                     status=payload.status,
+                    blocked_by=payload.blocked_by,
                     attributes=payload.attributes,
                 ),
                 actor=actor,

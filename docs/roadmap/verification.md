@@ -48,5 +48,19 @@ phase one) and the live re-run. Evidence: 656 of 656 verdicts were `pending` wit
 `world_revision_changed` / `expected_observation_missing`, i.e. the Harness compared an Agent
 string against a world it could not see.
 
+### VER-06 [ ] P2 — Independent reproduction verifier for non-CTF targets
+Deliver: a Repro-Verifier contract for targets without a platform flag oracle. A submitted
+candidate (target URL, minimal reproduction script or cURL, expected side-effect assertion) is
+replayed in a fresh isolated container with no run history; only a reproduction that passes the
+scope and duplicate checks becomes `verified`, and the verdict carries the causal chain
+(`ledger_seq`, artifact refs, reproduction output hash).
+Accept: a false candidate is rejected with structured feedback; a reproduced one is signed
+`verified`; replaying the same candidate twice is idempotent; the verifier container cannot read
+the run directory or the Agent workspace.
+State: pending. `verification.py` today verifies submitted candidates through the benchmark or a
+task-declared verifier; there is no independent reproduction stage, and CTF runs rely on the
+platform oracle. Source: [the 2026-11 research comparison](../frontier-audit-2026-10.md#2026-11-研究对标追加)
+(item P2-2), which cites ARTEMIS triage and XBOW's finding/verification separation.
+
 **Not in scope:** LLM self-confidence as proof, automatically elevating World claims, benchmark-specific shortcuts in core.
 

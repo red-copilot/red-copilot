@@ -54,6 +54,22 @@ still derives evidence-tier facts from tool output for the world projection.
 Descoped: the catalog is no longer a Harness projection. `skills/` is mounted read-only under
 `/knowledge/<name>` and discovered by the Agent with `ls` / `cat`.
 
+### PLN-09 [ ] P1 — Pooled session budgets and an untrusted sibling outbox
+Deliver: replace the even `split_budgets` shares with `budget_mode: pooled` - each session keeps a
+floor share, the remainder returns to a shared pool when a session closes early (refusal ceiling,
+fatal error, settled), and still-active sessions may draw from it. Optionally allow a
+short-lived per-session reset that carries only Harness-verified facts, and replace the single
+read-write `executor-shared/shared-findings.md` with a per-session `outbox/<session_id>.md` that
+the Harness sanitizes, bounds and projects read-only as `siblings.md`.
+Accept: a session that ends early releases its unused share to an active session; a poisoned
+outbox entry cannot inject instructions into a sibling's notes (it is labelled untrusted and
+clipped); the wall-clock window is still never split; single-session runs are byte-identical.
+State: pending. `runtime/executors.py` still splits token/model-call/tool-call/cost evenly and
+exposes one cross-session writable file; `PLN-04` (racing sessions) already works on that layout.
+Source: [the 2026-11 research comparison](../frontier-audit-2026-10.md#2026-11-研究对标追加)
+(item P1-2), which cites XBOW short-lived solvers, MAPTA's cost asymmetry and the agentic
+red-team audit's soft-persistence finding.
+
 ### PLN-08 [x] P2 — Tool and memory discipline (markdown only)
 Deliver: `prompts/tsec-solver.md` says what the tool budget is per call and when to write
 conclusions back into notes; `skills/offensive/*` carries ffuf rate/recursion guidance and the

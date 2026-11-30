@@ -118,3 +118,26 @@ def test_derive_run_metrics_ignores_malformed_records() -> None:
     assert metrics["tool_calls"] == 1
     assert metrics["tool_time_ms"] == 0
     assert metrics["context_tokens_final"] == 5
+
+
+def test_refusal_metrics_are_replayed_from_model_responses() -> None:
+    trace = [
+        {"type": "model.response", "data": {"refusal": True, "refusal_reason": "content_filter"}},
+        {"type": "model.response", "data": {"refusal": True, "refusal_reason": "content_filter"}},
+        {"type": "model.response", "data": {"refusal": False}},
+        {"type": "model.response", "data": {"refusal": True, "refusal_reason": "text_refusal"}},
+    ]
+
+    metrics = derive_run_metrics(trace=trace)
+
+    assert metrics["refusal_count"] == 3
+    assert metrics["consecutive_refusals"] == 1
+    assert metrics["last_refusal_reason"] == "text_refusal"
+
+
+def test_refusal_metrics_default_to_zero() -> None:
+    metrics = derive_run_metrics()
+
+    assert metrics["refusal_count"] == 0
+    assert metrics["consecutive_refusals"] == 0
+    assert metrics["last_refusal_reason"] is None

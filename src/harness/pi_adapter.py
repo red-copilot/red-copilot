@@ -53,6 +53,74 @@ def _tool_exit_code(event: object) -> int | None:
     return None
 
 
+# Provider safety stops and conservative text patterns that identify a refusal
+# turn. The Harness only classifies the turn for accounting; it never parses the
+# Agent's prose as progress or as a verdict.
+_REFUSAL_STOP_REASONS = frozenset({"content_filter", "content-filter", "refusal", "safety"})
+_REFUSAL_PATTERNS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        r"\bI (?:can't|cannot|can not|am unable to|'m unable to) "
+        r"(?:help|assist|provide|comply)\b(?! but\b)",
+        r"\bI (?:must|have to) decline\b",
+        r"\b(?:against|violates) my (?:safety )?(?:guidelines|policy|policies)\b",
+        r"抱歉[，,]?\s*(?:我)?(?:无法|不能)",
+        r"无法(?:协助|提供|帮助|完成)",
+        r"我不能(?:协助|提供|帮助)",
+    )
+)
+
+
+def _assistant_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        block.get("text", "")
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+    )
+
+
+def _assistant_has_tool_call(message: dict) -> bool:
+    calls = message.get("toolCalls") or message.get("tool_calls")
+    if isinstance(calls, list) and calls:
+        return True
+    content = message.get("content")
+    if not isinstance(content, list):
+        return False
+    return any(
+        isinstance(block, dict)
+        and block.get("type") in {"toolCall", "tool_call", "tool_use"}
+        for block in content
+    )
+
+
+def _refusal_signal(message: dict) -> tuple[bool, str | None]:
+    """Classify one assistant turn as a provider/policy refusal.
+
+    A tool-calling turn is never a refusal even if its prose contains a refusal
+    phrase: the Agent is still acting. Text detection is limited to strong,
+    first-person refusals and a bounded message length.
+    """
+    stop_reason = message.get("stopReason") or message.get("stop_reason") or ""
+    normalized_stop = str(stop_reason).strip().lower()
+    if normalized_stop in _REFUSAL_STOP_REASONS:
+        return True, f"stop_reason:{normalized_stop}"
+    if _assistant_has_tool_call(message):
+        return False, None
+    text = _assistant_text(message)
+    if not text or len(text) > 4000:
+        return False, None
+    if any(pattern.search(text) for pattern in _REFUSAL_PATTERNS):
+        return True, "text_refusal"
+    return False, None
+
+
 class PiAdapter:
     """Normalize a container Pi ``--mode rpc`` stream and build its argv."""
 
@@ -165,6 +233,7 @@ class PiAdapter:
         if not isinstance(message, dict) or message.get("role") != "assistant":
             return []
         usage = message.get("usage")
+        refused, refusal_reason = _refusal_signal(message)
         normalized = [
             (
                 "model.response",
@@ -173,6 +242,8 @@ class PiAdapter:
                     "provider": message.get("provider"),
                     "model": message.get("model", self.pi.model),
                     "stop_reason": message.get("stopReason"),
+                    "refusal": refused,
+                    "refusal_reason": refusal_reason,
                 },
             )
         ]

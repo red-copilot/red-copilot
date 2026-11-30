@@ -40,3 +40,6 @@ pi:
   # Prompt pressure is measured against the declared model window: 40%
   # renders a compaction advisory, 70% triggers the carry-forward restart.
   context_window_tokens: 200000
+  # Two consecutive provider/policy refusals end this session instead of
+  # burning the remaining competition window; 0 would keep budget-only.
+  max_consecutive_refusals: 2

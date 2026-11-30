@@ -39,6 +39,7 @@ def test_competition_agents_opt_into_the_harness_context_extension() -> None:
         assert agent.pi is not None
         assert agent.pi.harness_extension is True, name
         assert agent.pi.context_window_tokens == 200_000, name
+        assert agent.pi.max_consecutive_refusals == 2, name
 
     for name in ("pi.yaml",):
         path = Path("agents/examples") / name
@@ -46,6 +47,7 @@ def test_competition_agents_opt_into_the_harness_context_extension() -> None:
         assert agent.pi is not None
         assert agent.pi.harness_extension is False, name
         assert agent.pi.context_window_tokens is None, name
+        assert agent.pi.max_consecutive_refusals == 0, name
 
 
 def test_pi_agent_requires_pi_config_and_image() -> None:

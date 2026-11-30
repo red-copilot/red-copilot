@@ -137,6 +137,13 @@ class ProgressLedger(BaseModel):
     # used by the stop law and never converted into a Harness-authored pivot.
     consecutive_tool_failures: int = 0
     last_failed_tool: str | None = None
+    # Provider/policy refusals are an external disturbance, not a progress
+    # judgement. The ceiling is opt-in (``pi.max_consecutive_refusals``); zero
+    # keeps the historical budget-only stop law.
+    refusal_count: int = 0
+    consecutive_refusals: int = 0
+    last_refusal_reason: str | None = None
+    max_consecutive_refusals: int = Field(default=0, ge=0)
     # Correlates legacy events that predate tool_call_id, so replay uses the
     # same generated action identity after a checkpoint reload.
     tool_event_correlations: dict[str, str] = Field(default_factory=dict)
@@ -176,6 +183,8 @@ class ProgressLedger(BaseModel):
         if event.type == "tool.call":
             self.tool_calls += 1
             self.actual_observation = None
+            self.consecutive_refusals = 0
+            self.last_refusal_reason = None
             action = {
                 "tool": event.data.get("tool"),
                 "tool_call_id": event.data.get("tool_call_id"),
@@ -230,6 +239,18 @@ class ProgressLedger(BaseModel):
             claim = event.data.get("goal_id") or self.active_goal or "objective"
             if isinstance(claim, str) and claim not in self.completion_claims:
                 self.completion_claims.append(claim)
+        elif event.type == "model.response":
+            refused = event.data.get("refusal") is True
+            if refused:
+                reason = event.data.get("refusal_reason")
+                self.refusal_count += 1
+                self.consecutive_refusals += 1
+                self.last_refusal_reason = (
+                    reason if isinstance(reason, str) and reason else "refusal"
+                )
+            else:
+                self.consecutive_refusals = 0
+                self.last_refusal_reason = None
         elif event.type == "model.request":
             count = event.data.get("count", 1)
             if isinstance(count, int) and count > 0:

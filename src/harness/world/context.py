@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .focus import DEFAULT_FOCUS_CLAIM_THRESHOLD, FocusBuilder, FocusItem, FocusRequest, FocusSet
-from .models import WorldSnapshot, is_bookkeeping_record
+from .models import TRUST_RANK, WorldSnapshot, is_bookkeeping_record
 from .retrieval import WorldRetriever
 
 # Offline token estimate: deterministic ASCII-equivalent heuristic with no
@@ -21,6 +21,30 @@ CHARS_PER_TOKEN = 4
 # bookkeeping that crowded out the findings. Semantic observations are listed in
 # full (bounded by ``max_observations``); Harness bookkeeping is summarised.
 RECENT_ACTION_LINES = 8
+
+# A hypothesis can record the condition that made it look dead. These are the
+# Harness-observed facts that make such a condition stale: a credential, a
+# session, a privilege, or a newly reachable scope. The mapping is deliberately
+# small and deterministic - it is an observation trigger, never a planner.
+REACTIVATION_SIGNALS: dict[str, str] = {
+    "credential": "missing_credential",
+    "credential.access": "missing_credential",
+    "session": "missing_session",
+    "session.access": "missing_session",
+    "privilege": "missing_privilege",
+    "privilege.escalation": "missing_privilege",
+    "network.access": "target_scope",
+    "target.scope": "target_scope",
+}
+# Readable strength labels for observations. ``verified`` is reserved for the
+# verification authority; extracted scanner facts never claim it.
+EVIDENCE_LABELS: dict[str, str] = {
+    "network.service": "surface",
+    "web.endpoint": "surface",
+    "web.technology": "version-match",
+    "web.vulnerability": "confirmed-vuln",
+    "credential.access": "credential",
+}
 
 
 def estimate_tokens(text: str) -> int:
@@ -133,9 +157,56 @@ class WorldContextBuilder:
         return metadata
 
     @staticmethod
-    def _line(prefix: str, object_id: str, type_name: str, payload: dict) -> str:
+    def _line(
+        prefix: str,
+        object_id: str,
+        type_name: str,
+        payload: dict,
+        *,
+        label: str | None = None,
+    ) -> str:
         compact = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        return f"- {prefix} {object_id} [{type_name}] {compact}"
+        tag = f" [{label}]" if label else ""
+        return f"- {prefix} {object_id} [{type_name}]{tag} {compact}"
+
+    @staticmethod
+    def _evidence_label(item: Any) -> str:
+        trust = getattr(getattr(item, "provenance", None), "epistemic_status", "unclassified")
+        if trust == "verified":
+            return "verified"
+        return EVIDENCE_LABELS.get(str(getattr(item, "type", "")), "observed")
+
+    @staticmethod
+    def _reactivation_signals(snapshot: WorldSnapshot) -> set[str]:
+        """Conditions that are now satisfied by a trusted observation/capability."""
+        available: set[str] = set()
+        for collection in (snapshot.observations, snapshot.capabilities):
+            for item in collection.values():
+                if not item.is_valid_at():
+                    continue
+                trust = getattr(
+                    getattr(item, "provenance", None), "epistemic_status", "unclassified"
+                )
+                if TRUST_RANK.get(trust, 0) < TRUST_RANK["evidence"]:
+                    continue
+                condition = REACTIVATION_SIGNALS.get(str(getattr(item, "type", "")))
+                if condition is not None:
+                    available.add(condition)
+        return available
+
+    def _reactivated_hypotheses(self, snapshot: WorldSnapshot) -> list[Any]:
+        available = self._reactivation_signals(snapshot)
+        if not available:
+            return []
+        reactivated = [
+            item
+            for item in snapshot.hypotheses.values()
+            if item.status in {"refuted", "superseded"}
+            and item.is_valid_at()
+            and set(item.blocked_by) & available
+        ]
+        reactivated.sort(key=lambda item: item.id)
+        return reactivated
 
     def render(
         self,
@@ -223,12 +294,46 @@ class WorldContextBuilder:
 
     def _render_body(self, snapshot: WorldSnapshot, *, query: str | None = None) -> str:
         selected = self.retriever.retrieve(snapshot, query=query)
+        reactivated = self._reactivated_hypotheses(snapshot)
+        reactivated_ids = {item.id for item in reactivated}
         lines = [
             "# Red Harness World Context",
             f"revision: {snapshot.revision}",
             "",
-            "## Goals",
         ]
+        # Re-opened paths stay at the top: they are the one piece of state that
+        # changed meaning since the Agent last looked, and the Agent still owns
+        # the decision to re-test them.
+        if reactivated:
+            lines.extend(
+                [
+                    "## Re-opened hypotheses",
+                    (
+                        "- (blocked earlier; a matching capability or observation is now"
+                        " present - re-test only if it still applies)"
+                    ),
+                ]
+            )
+            for hypothesis in reactivated[: self.max_ruled_out]:
+                lines.append(
+                    self._line(
+                        "re-opened",
+                        hypothesis.id,
+                        "hypothesis",
+                        {
+                            "statement": hypothesis.statement,
+                            "blocked_by": hypothesis.blocked_by,
+                            "confidence": hypothesis.confidence,
+                            **hypothesis.attributes,
+                            **self._state_meta(hypothesis),
+                        },
+                    )
+                )
+            omitted = len(reactivated) - self.max_ruled_out
+            if omitted > 0:
+                lines.append(f"- ({omitted} more re-opened hypotheses omitted)")
+            lines.append("")
+        lines.append("## Goals")
 
         goals = sorted(
             selected["goals"],
@@ -322,7 +427,9 @@ class WorldContextBuilder:
         ruled_out = [
             item
             for item in snapshot.hypotheses.values()
-            if item.status in {"refuted", "superseded"} and item.is_valid_at()
+            if item.status in {"refuted", "superseded"}
+            and item.is_valid_at()
+            and item.id not in reactivated_ids
         ]
         unconfirmed_negatives = [
             item
@@ -421,6 +528,7 @@ class WorldContextBuilder:
                             **observation.content,
                             **self._state_meta(observation),
                         },
+                        label=self._evidence_label(observation),
                     )
                 )
         else:

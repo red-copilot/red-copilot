@@ -315,6 +315,26 @@ class SolverLoop:
                 "context.compacted", actor=self.actor, data=event.data
             )
 
+        if event.type == "model.response":
+            response = {
+                "provider": event.data.get("provider"),
+                "model": event.data.get("model"),
+                "stop_reason": event.data.get("stop_reason"),
+                "refusal": event.data.get("refusal") is True,
+                "refusal_reason": event.data.get("refusal_reason"),
+            }
+            self.trace.emit("model.response", actor=self.actor, data=response)
+            if response["refusal"]:
+                self.trace.emit(
+                    "model.refusal",
+                    actor=self.actor,
+                    data={
+                        "provider": response["provider"],
+                        "model": response["model"],
+                        "reason": response["refusal_reason"],
+                    },
+                )
+
         if event.type == "model.usage":
             self._record_context_metrics(event)
 
@@ -602,6 +622,9 @@ class SolverLoop:
             "tool_time_ms": self.stats.tool_time_ms,
             "slow_tool_calls": [dict(item) for item in self.stats.slow_tool_calls],
             "context_tokens_final": self.stats.context_tokens_final,
+            "refusal_count": self.progress.refusal_count,
+            "consecutive_refusals": self.progress.consecutive_refusals,
+            "last_refusal_reason": self.progress.last_refusal_reason,
         }
 
     def _emit_decision(
@@ -793,7 +816,9 @@ class SolverLoop:
         # it deliberately does not affect the stop law.
         del event_type
         return decide_solver_action(
-            remaining_budget_fraction=self.progress.remaining_budget_fraction
+            remaining_budget_fraction=self.progress.remaining_budget_fraction,
+            consecutive_refusals=self.progress.consecutive_refusals,
+            max_consecutive_refusals=self.progress.max_consecutive_refusals,
         )
 
     def _absorb_operator_hint(self, hint: HintRecord, *, late: bool = False) -> bool:

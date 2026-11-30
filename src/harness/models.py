@@ -94,6 +94,10 @@ class PiSpec(BaseModel):
     # Provider/model context window the Harness measures prompt pressure
     # against. ``None`` keeps the legacy absolute-token restart trigger only.
     context_window_tokens: int | None = Field(default=None, gt=0)
+    # Opt-in external stop ceiling: N consecutive provider/policy refusals end
+    # this session instead of burning the remaining window. Zero keeps the
+    # historical budget-only stop law.
+    max_consecutive_refusals: int = Field(default=0, ge=0, le=100)
     skills: bool = False
     prompt_templates: bool = False
     themes: bool = False

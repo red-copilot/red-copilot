@@ -39,6 +39,7 @@ pi:
   extensions: false
   harness_extension: false # opt-in Harness context hooks (output spill + compaction retention)
   context_window_tokens: 200000 # optional; enables fraction-based context pressure
+  max_consecutive_refusals: 0 # optional; 0 keeps the budget-only stop law
   skills: false
   prompt_templates: false
   themes: false
@@ -70,6 +71,17 @@ existing carry-forward restart. It adds no new steering channel: the telemetry b
 facts about the run (load, consecutive tool failures, last verification), and the Agent decides
 whether to pivot. Without the field the historical absolute triggers (300 tool calls, 60% of
 the tool-call budget, 150k prompt growth) still apply.
+
+`agents/examples/zc-offensive.yaml` also documents (commented) a heterogeneous executor pair
+instead of two copies of one model: a refusal or a single reasoning style then costs one session
+rather than the whole challenge. The challenger entry is only valid with a gateway/upstream that
+actually serves that model.
+
+`pi.max_consecutive_refusals` is an opt-in external stop ceiling. A provider
+`content_filter`/`safety` stop, or a turn with no tool call and a strong first-person refusal,
+is counted as one refusal; `N` consecutive refusals stop the session as `provider_refusal`
+instead of spending the remaining window. `0` keeps the historical budget-only stop law, and
+the refusal count is always recorded in `trace.jsonl` (`model.refusal`) and the run metrics.
 
 ## Direct-provider mode
 

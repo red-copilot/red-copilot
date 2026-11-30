@@ -23,6 +23,9 @@ pi:
   # Prompt pressure is measured against the declared model window: 40%
   # renders a compaction advisory, 70% triggers the carry-forward restart.
   context_window_tokens: 200000
+  # Two consecutive provider/policy refusals end this session instead of
+  # burning the remaining competition window; 0 would keep budget-only.
+  max_consecutive_refusals: 2
 
 # Read-only markdown catalogues mounted at /knowledge/<name>. The Agent reads
 # them with its own file tools; nothing here is parsed or ranked by the Harness.
@@ -34,11 +37,17 @@ knowledge:
 # Every entry adds a container, so keep `harness tsec --parallel` times this
 # count inside the machine budget. Uncomment to opt in; nothing is declared by
 # default and a single session keeps the historical layout.
+#
+# Prefer a heterogeneous pair over two copies of one model: a provider refusal
+# or a single reasoning style then costs one session, not the whole challenge.
+# The challenger below is only usable with `--gateway`/a domestic upstream that
+# serves it; swap in whatever your deployment actually allows.
 # executors:
 #   - id: primary
 #     model: gpt-5.6-sol
 #     thinking: high
 #   - id: challenger
-#     model: gpt-5.6-sol
+#     provider: deepseek
+#     model: deepseek-v4-flash
 #     thinking: medium
 

@@ -337,6 +337,9 @@ class Orchestrator:
                 context_window_tokens=(
                     agent.pi.context_window_tokens if agent.pi is not None else None
                 ),
+                max_consecutive_refusals=(
+                    agent.pi.max_consecutive_refusals if agent.pi is not None else 0
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - setup failure still leaves a result
             return fail_run(exc, run_phase)
@@ -774,7 +777,13 @@ class Orchestrator:
         duration_ms = max(
             0, int((datetime.now(UTC) - progress.started_at).total_seconds() * 1000)
         )
-        metrics = {"duration_ms": duration_ms, **usage.as_dict()}
+        metrics = {
+            "duration_ms": duration_ms,
+            **usage.as_dict(),
+            "refusal_count": progress.refusal_count,
+            "consecutive_refusals": progress.consecutive_refusals,
+            "last_refusal_reason": progress.last_refusal_reason,
+        }
         if failure_class is None:
             verdict = progress.objective_verdict
             if status in {"timeout", "budget_exceeded"}:

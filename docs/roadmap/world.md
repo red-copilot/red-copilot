@@ -26,17 +26,22 @@ Deliver: bound `world.context.txt` (focus plus state projection) by an offline t
 Accept: rendered context stays within the configured token budget with the focus share preserved; `None` keeps the legacy character budgets byte-identical.
 State: implemented (`WorldContextBuilder.token_budget`, `estimate_tokens`, `--context-token-budget`); a live-run ablation remains before acceptance.
 
-### WLD-06 [ ] P1 — Credential-triggered reactivation of ruled-out paths
+### WLD-06 [x] P1 — Credential-triggered reactivation of ruled-out paths
 Deliver: give the World a structured way to re-open a refuted hypothesis when a new credential,
 session or privilege makes its blocking fact stale, and render the re-opened set at the top of
-`world.context.txt`.
+`world.context.txt`. Also label observation strength (`verified`, `confirmed-vuln`,
+`version-match`, `credential`, `surface`) without turning the label into a score.
 Accept: a new valid credential re-lists a hypothesis ruled out for missing that credential;
 unrelated stale negatives stay under "Ruled out"; the output is deterministic and the context
 budget is preserved. This is an observation, not a Harness-authored plan: the Agent decides
 whether to re-test the path.
-State: pending. The existing `## Ruled out` and `## Unconfirmed negatives` sections already keep
-Agent-declared dead ends separate and explicitly re-openable; no structured credential link
-exists yet. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md), defects D3/D5.
+State: implemented. `Hypothesis.blocked_by` accepts `missing_credential`, `missing_session`,
+`missing_privilege` and `target_scope`; `WorldContextBuilder._reactivation_signals` reads only
+trusted (`evidence`/`verified`) observations and capabilities, and renders matching hypotheses
+in `## Re-opened hypotheses` while removing them from `## Ruled out`. Agent-claimed capabilities
+do not trigger it. Evidence: `tests/test_world_context.py` (re-open vs unrelated, claim ignored,
+no declared blocker, labels), `tests/test_world_hypothesis.py` (schema + ACI write path).
+Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md), defects D3/D5.
 
 **Non-goals:** full causal simulator, mandatory graph planner, vector database without measured value.
 

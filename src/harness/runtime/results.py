@@ -80,6 +80,9 @@ def derive_run_metrics(
     tool_failures = 0
     tool_time_ms = 0
     context_tokens_final = 0
+    refusal_count = 0
+    consecutive_refusals = 0
+    last_refusal_reason: str | None = None
     slow: list[dict[str, Any]] = []
     for event in trace:
         if not isinstance(event, Mapping):
@@ -110,6 +113,16 @@ def derive_run_metrics(
                 _int_or_none(data.get("cache_read_tokens")) or 0
             )
             context_tokens_final = prompt
+        elif event_type == "model.response":
+            if data.get("refusal") is True:
+                refusal_count += 1
+                consecutive_refusals += 1
+                reason = data.get("refusal_reason")
+                last_refusal_reason = (
+                    reason if isinstance(reason, str) and reason else "refusal"
+                )
+            else:
+                consecutive_refusals = 0
     slow.sort(key=lambda item: item["duration_ms"], reverse=True)
     return {
         "steer_counts": steer_counts(feedback),
@@ -118,6 +131,9 @@ def derive_run_metrics(
         "tool_time_ms": tool_time_ms,
         "slow_tool_calls": slow[:SLOW_TOOL_CALLS],
         "context_tokens_final": context_tokens_final,
+        "refusal_count": refusal_count,
+        "consecutive_refusals": consecutive_refusals,
+        "last_refusal_reason": last_refusal_reason,
     }
 
 

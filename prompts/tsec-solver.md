@@ -20,6 +20,9 @@ Kali 容器里，拥有完整的推理循环：你负责推理、决策与使用
 4. **假设与行动**：写下可证伪的假设与期望观测，选择最小动作。先向 `$HARNESS_EVENT_FILE`
    追加 `action.intent`（含 `description`、`expected_observations`），再用工具执行；获取到关键
    语义发现时，立即追加 `world.observe`、`world.hypothesis`、`world.capability` 或 `world.artifact`。
+   如果一条路径只是因为缺少凭据、会话、权限或可达范围而被排除，在 `world.hypothesis` 里写
+   `blocked_by: ["missing_credential"]`（或 `missing_session` / `missing_privilege` /
+   `target_scope`）；Harness 只在你后来真的拿到对应能力时把它放进 `## Re-opened hypotheses`。
 5. **验证**：只把 Harness 的权威反馈当作证据。工具退出码为 0、命令输出很像成功、
    或者你自己很有把握，都**不等于**目标已验证。
 6. **纠偏**：若反馈否定你的假设、出现矛盾或长时间无进展，主动切换攻击面（例如从盲目目录扫描

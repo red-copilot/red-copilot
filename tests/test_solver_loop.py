@@ -1097,3 +1097,111 @@ def test_written_context_carries_telemetry_as_facts(tmp_path: Path) -> None:
     assert "not instructions" in context
     # Telemetry is an observation, not a steer: no Agent observation was added.
     assert [item for item in session.feedback if "telemetry" in item.type] == []
+
+
+def test_refusal_ceiling_is_opt_in_and_stops_after_two_refusals(tmp_path: Path) -> None:
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    progress = ProgressLedger(max_consecutive_refusals=2)
+    trace = TraceRecorder(tmp_path / "trace.jsonl", "run-refusal", "task-refusal")
+    session = FakeSession()
+    loop = SolverLoop(
+        world=world,
+        progress=progress,
+        run_dir=tmp_path,
+        trace=trace,
+        actor="agent:test",
+        context_query="refusal accounting",
+        planned_world_revision=world.snapshot.revision,
+    )
+
+    first = asyncio.run(
+        loop.process_event(
+            session,
+            AgentEvent(
+                type="model.response",
+                data={"refusal": True, "refusal_reason": "stop_reason:content_filter"},
+            ),
+        )
+    )
+    second = asyncio.run(
+        loop.process_event(
+            session,
+            AgentEvent(
+                type="model.response",
+                data={"refusal": True, "refusal_reason": "stop_reason:content_filter"},
+            ),
+        )
+    )
+
+    assert first.action is SolverAction.CONTINUE
+    assert second.action is SolverAction.STOP
+    assert second.reason == "provider_refusal"
+    assert progress.refusal_count == 2
+    assert [item.data["reason"] for item in session.feedback if item.type == "solver.stop"] == [
+        "provider_refusal"
+    ]
+    trace_text = trace.path.read_text(encoding="utf-8")
+    assert '"type":"model.refusal"' in trace_text
+
+
+def test_refusal_ceiling_stays_disabled_by_default(tmp_path: Path) -> None:
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    progress = ProgressLedger()
+    loop = SolverLoop(
+        world=world,
+        progress=progress,
+        run_dir=tmp_path,
+        trace=TraceRecorder(tmp_path / "trace.jsonl", "run-refusal-default", "task"),
+        actor="agent:test",
+        context_query="refusal accounting",
+        planned_world_revision=world.snapshot.revision,
+    )
+
+    decisions = [
+        asyncio.run(
+            loop.process_event(
+                FakeSession(),
+                AgentEvent(type="model.response", data={"refusal": True}),
+            )
+        )
+        for _ in range(3)
+    ]
+
+    assert all(decision.action is SolverAction.CONTINUE for decision in decisions)
+    assert progress.refusal_count == 3
+    assert progress.consecutive_refusals == 3
+
+
+def test_a_non_refusal_response_resets_the_refusal_streak(tmp_path: Path) -> None:
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    progress = ProgressLedger(max_consecutive_refusals=2)
+    loop = SolverLoop(
+        world=world,
+        progress=progress,
+        run_dir=tmp_path,
+        trace=TraceRecorder(tmp_path / "trace.jsonl", "run-refusal-reset", "task"),
+        actor="agent:test",
+        context_query="refusal accounting",
+        planned_world_revision=world.snapshot.revision,
+    )
+    session = FakeSession()
+
+    async def scenario():
+        first = await loop.process_event(
+            session, AgentEvent(type="model.response", data={"refusal": True})
+        )
+        normal = await loop.process_event(
+            session, AgentEvent(type="model.response", data={"refusal": False})
+        )
+        last = await loop.process_event(
+            session, AgentEvent(type="model.response", data={"refusal": True})
+        )
+        return first, normal, last
+
+    first, normal, last = asyncio.run(scenario())
+
+    assert first.action is SolverAction.CONTINUE
+    assert normal.action is SolverAction.CONTINUE
+    assert last.action is SolverAction.CONTINUE
+    assert progress.refusal_count == 2
+    assert progress.consecutive_refusals == 1

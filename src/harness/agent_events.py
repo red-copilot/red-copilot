@@ -49,6 +49,9 @@ class WorldHypothesisPayload(_TypedEventPayload):
     statement: str = Field(min_length=1)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     status: Literal["open", "supported", "refuted", "superseded"] = "open"
+    # Validated against ``Hypothesis``'s allowed conditions when the ACI
+    # applies it, so the wire schema stays decoupled from the World model.
+    blocked_by: list[str] = Field(default_factory=list)
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 

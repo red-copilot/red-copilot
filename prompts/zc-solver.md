@@ -17,6 +17,10 @@ Red Harness 不是你的大脑，它只负责四件事：提供环境与工具�
 4. **行动**：执行最小可行动作。执行前向 `$HARNESS_EVENT_FILE` 追加 `action.intent`
    （`description`、`expected_observations`）；拿到关键发现后追加 `world.observe`、
    `world.hypothesis`、`world.capability`、`world.artifact` 或 `world.failure`。
+   如果一条路径只是因为缺少凭据、会话、权限或可达范围而被排除，在 `world.hypothesis` 里写
+   `blocked_by: ["missing_credential"]`（或 `missing_session` / `missing_privilege` /
+   `target_scope`）。Harness 只在你后来真的拿到对应能力时把它放进 `## Re-opened hypotheses`，
+   是否重测仍由你决定。
 5. **验证**：只有 Harness 的权威反馈算证据。工具退出码为 0、输出看起来成功、或你很有把握，
    都不等于目标已验证。
 6. **收敛**：收到预算/时限收敛提示时，先把已经确认的事实、被排除的路径和未完成的意图写进

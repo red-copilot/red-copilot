@@ -99,9 +99,10 @@ through `HARNESS_EVENT_FILE`.
 
 The runtime loop treats World State as durable knowledge and `progress.json` as ephemeral control
 state. Progress records Agent-authored facts as claims; successful tool exits only update execution
-metrics. The Harness stops only on an exhausted external budget or wall clock. Verification,
-benchmark feedback and operator hints update the Agent's next input; they do not give the Harness
-authority to plan or infer a replan.
+metrics. The Harness stops only on an exhausted external budget or wall clock, plus an explicitly
+configured `pi.max_consecutive_refusals` ceiling (external provider/policy disturbance, disabled
+by default). Verification, benchmark feedback and operator hints update the Agent's next input;
+they do not give the Harness authority to plan or infer a replan.
 
 ## Context and resume
 
@@ -167,6 +168,12 @@ trusted. Benchmark or verifier records are marked `evidence`; only an explicit H
 result can create a `verified` observation. These labels describe how the record entered the World
 and are not cryptographic proof against a modified run directory.
 
+The Agent-facing observation lines also carry a readable strength label: `verified` only for the
+verifier tier, `confirmed-vuln` for scanner-confirmed injectable/vulnerable findings,
+`version-match` for technology fingerprints, `credential` for extracted credential access, and
+`surface` for endpoints/services. They are display hints over existing provenance, not a new
+scoring or steering input.
+
 Skill selectors can state a minimum provenance level:
 
 ```yaml
@@ -178,6 +185,13 @@ requires:
 
 These fields are intentionally generic: credentials, sessions, cloud permissions, service
 observations, exploit capabilities, and other domain extensions may all become stale over time.
+
+A `hypothesis` may also declare `blocked_by`: `missing_credential`, `missing_session`,
+`missing_privilege`, or `target_scope`. When a trusted observation or capability of the matching
+kind appears (`credential.access`, `session`, `privilege.escalation`, `network.access`, ...),
+`WorldContextBuilder` moves the hypothesis from "Ruled out" into a top-of-file
+`## Re-opened hypotheses` block. This is a deterministic observation, not a plan: the Agent still
+decides whether to re-test the path, and Agent-claimed capabilities do not trigger it.
 
 
 ## Retrieval and context compaction

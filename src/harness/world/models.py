@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def _id(prefix: str) -> str:
@@ -147,12 +147,32 @@ class Capability(WorldRecord):
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
+BlockedByCondition = Literal[
+    "missing_credential",
+    "missing_session",
+    "missing_privilege",
+    "target_scope",
+]
+
+
 class Hypothesis(WorldRecord):
     id: str
     statement: str = Field(min_length=1)
     confidence: float = Field(ge=0.0, le=1.0)
     status: Literal["open", "supported", "refuted", "superseded"] = "open"
+    # The condition that made this path look dead. It is the only link the
+    # context projection needs to re-open a hypothesis when a new credential,
+    # session or privilege appears; the Harness never decides *whether* to
+    # re-test it (that stays with the Agent).
+    blocked_by: list[BlockedByCondition] = Field(default_factory=list)
     attributes: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("blocked_by")
+    @classmethod
+    def validate_blocked_by(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("blocked_by must contain unique conditions")
+        return value
 
 
 class Goal(WorldRecord):

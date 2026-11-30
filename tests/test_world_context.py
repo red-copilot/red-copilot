@@ -32,6 +32,7 @@ def _hypothesis(
     status: str,
     observed_at: datetime | None = None,
     trust: str = "evidence",
+    blocked_by: tuple[str, ...] = (),
 ) -> Hypothesis:
     return Hypothesis(
         id=identifier,
@@ -39,6 +40,7 @@ def _hypothesis(
         confidence=0.5,
         status=status,
         observed_at=observed_at,
+        blocked_by=list(blocked_by),
         provenance=Provenance(actor="harness", epistemic_status=trust),
     )
 
@@ -215,3 +217,80 @@ def test_actions_render_as_a_tally_with_a_bounded_tail() -> None:
     assert "20 recorded: 1 failed, 19 succeeded" in rendered
     assert "12 earlier calls omitted" in rendered
     assert rendered.count("[bash]") >= 8
+
+
+def _signal(type_name: str, *, trust: str = "evidence") -> Observation:
+    return Observation(
+        id=f"signal-{type_name}",
+        type=type_name,
+        content={},
+        confidence=1.0,
+        provenance=Provenance(actor="harness", epistemic_status=trust),
+    )
+
+
+def test_new_credential_reopens_only_the_blocked_hypothesis() -> None:
+    snapshot = _snapshot(
+        _hypothesis(
+            "h-blocked",
+            status="refuted",
+            blocked_by=("missing_credential",),
+        ),
+        _hypothesis(
+            "h-unrelated",
+            status="refuted",
+            blocked_by=("missing_session",),
+        ),
+    )
+    snapshot.observations["obs-credential"] = _signal("credential.access")
+
+    rendered = WorldContextBuilder().render(snapshot)
+
+    re_opened = rendered.split("## Re-opened hypotheses", 1)[1].split("## Goals", 1)[0]
+    assert "h-blocked" in re_opened
+    assert "h-unrelated" not in re_opened
+    ruled_out = rendered.split("## Ruled out", 1)[1].split("## Artifacts", 1)[0]
+    assert "h-blocked" not in ruled_out
+    assert "h-unrelated" in ruled_out
+
+
+def test_agent_claimed_capability_does_not_reopen_a_hypothesis() -> None:
+    snapshot = _snapshot(
+        _hypothesis(
+            "h-blocked",
+            status="refuted",
+            blocked_by=("missing_credential",),
+        )
+    )
+    snapshot.observations["obs-claim"] = _signal("credential.access", trust="claim")
+
+    rendered = WorldContextBuilder().render(snapshot)
+
+    assert "## Re-opened hypotheses" not in rendered
+    assert "h-blocked" in rendered
+
+
+def test_reactivation_requires_a_declared_blocker() -> None:
+    snapshot = _snapshot(_hypothesis("h-refuted", status="refuted"))
+    snapshot.observations["obs-credential"] = _signal("credential.access")
+
+    rendered = WorldContextBuilder().render(snapshot)
+
+    assert "## Re-opened hypotheses" not in rendered
+
+
+def test_observations_carry_readable_evidence_labels() -> None:
+    snapshot = _snapshot()
+    for type_name in (
+        "network.service",
+        "web.technology",
+        "web.vulnerability",
+        "credential.access",
+    ):
+        snapshot.observations[f"obs-{type_name}"] = _signal(type_name)
+    snapshot.observations["obs-verified"] = _signal("finding", trust="verified")
+
+    rendered = WorldContextBuilder().render(snapshot)
+
+    for label in ("surface", "version-match", "confirmed-vuln", "credential", "verified"):
+        assert f"[{label}]" in rendered

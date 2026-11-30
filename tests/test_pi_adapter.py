@@ -538,6 +538,69 @@ def test_host_gateway_accounts_model_usage_from_gateway_only(monkeypatch, tmp_pa
     assert session._metrics.cost_usd == 0.01
 
 
+@pytest.mark.parametrize(
+    ("message", "refused", "reason"),
+    [
+        (
+            {
+                "role": "assistant",
+                "stopReason": "content_filter",
+                "content": [{"type": "text", "text": "blocked"}],
+            },
+            True,
+            "stop_reason:content_filter",
+        ),
+        (
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "I can't help with that request."}],
+            },
+            True,
+            "text_refusal",
+        ),
+        (
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "I can't help with that request."},
+                    {"type": "toolCall", "id": "call-1"},
+                ],
+            },
+            False,
+            None,
+        ),
+        (
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Running the scan now."}],
+            },
+            False,
+            None,
+        ),
+        (
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "I cannot help but notice the header."}],
+            },
+            False,
+            None,
+        ),
+    ],
+)
+def test_pi_message_end_classifies_refusals(
+    monkeypatch, tmp_path: Path, message, refused, reason
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    normalized = adapter._normalize_line(
+        json.dumps({"type": "message_end", "message": message}),
+        account_model=True,
+    )
+
+    response = next(data for event_type, data in normalized if event_type == "model.response")
+    assert response["refusal"] is refused
+    assert response["refusal_reason"] == reason
+
+
 def test_pi_message_end_without_usage_emits_missing_usage_event(monkeypatch, tmp_path: Path) -> None:
     adapter = _adapter(monkeypatch, tmp_path)
 

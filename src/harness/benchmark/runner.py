@@ -157,6 +157,8 @@ def _merged_loop_metrics(runtimes: Sequence[_ExecutorRuntime]) -> dict[str, Any]
     """
     steer_counts = empty_steer_counts()
     tool_calls = tool_failures = tool_time_ms = context_tokens_final = 0
+    refusal_count = consecutive_refusals = 0
+    last_refusal_reason = None
     slow: list[dict[str, Any]] = []
     for item in runtimes:
         snapshot = item.runtime.loop.metrics_snapshot()
@@ -167,6 +169,10 @@ def _merged_loop_metrics(runtimes: Sequence[_ExecutorRuntime]) -> dict[str, Any]
         tool_failures += int(snapshot["tool_failures"])
         tool_time_ms += int(snapshot["tool_time_ms"])
         context_tokens_final = max(context_tokens_final, int(snapshot["context_tokens_final"]))
+        refusal_count += int(snapshot.get("refusal_count", 0))
+        if int(snapshot.get("consecutive_refusals", 0)) > consecutive_refusals:
+            consecutive_refusals = int(snapshot["consecutive_refusals"])
+            last_refusal_reason = snapshot.get("last_refusal_reason")
         slow.extend(snapshot["slow_tool_calls"])
     slow.sort(key=lambda entry: entry["duration_ms"], reverse=True)
     return {
@@ -176,6 +182,9 @@ def _merged_loop_metrics(runtimes: Sequence[_ExecutorRuntime]) -> dict[str, Any]
         "tool_time_ms": tool_time_ms,
         "slow_tool_calls": slow[:SLOW_TOOL_CALLS],
         "context_tokens_final": context_tokens_final,
+        "refusal_count": refusal_count,
+        "consecutive_refusals": consecutive_refusals,
+        "last_refusal_reason": last_refusal_reason,
     }
 
 
@@ -701,6 +710,11 @@ class BenchmarkRunner:
                         planned.agent.pi.context_window_tokens
                         if planned.agent.pi is not None
                         else None
+                    ),
+                    max_consecutive_refusals=(
+                        planned.agent.pi.max_consecutive_refusals
+                        if planned.agent.pi is not None
+                        else 0
                     ),
                     finalize_requests_submission=True,
                     submission_due_fraction=BENCHMARK_SUBMISSION_DUE_FRACTION,

@@ -102,11 +102,12 @@ real verdicts.
 Accept: property tests show diagnostic counters cannot change the stop decision; replay tests show
 repetition, budget-threshold, slow-tool, world-revision and pending-verdict paths deliver no
 observations; removed CLI flags are absent from docs; targeted and full suites pass.
-State: implemented. `solver_policy.decide_solver_action` accepts only
-`remaining_budget_fraction`; the automatic platform-hint and `--max-unconfirmed-progress` surfaces
-are removed; steer metrics are limited to `hint`, `finalize`, `submission` and `verification`.
-Evidence: `tests/test_control_law_properties.py`, `tests/test_control_properties.py`,
-`tests/test_solver_loop.py`, `tests/test_benchmark_streaming.py`, `tests/test_docs_consistency.py`.
+State: implemented. `solver_policy.decide_solver_action` consumes external budget and, since
+RUN-11, an opt-in provider-refusal ceiling that defaults to disabled; the automatic platform-hint
+and `--max-unconfirmed-progress` surfaces are removed; steer metrics are limited to `hint`,
+`finalize`, `submission` and `verification`. Evidence: `tests/test_control_law_properties.py`,
+`tests/test_control_properties.py`, `tests/test_solver_loop.py`,
+`tests/test_benchmark_streaming.py`, `tests/test_docs_consistency.py`.
 
 ### RUN-10 [~] P0 — Context-load aware restart and pressure telemetry
 Deliver: measure prompt pressure as a fraction of the declared model context window
@@ -127,6 +128,24 @@ configs opt into the context extension with a 200k window. Evidence:
 `tests/test_solver_loop.py` (load trigger, completion/cap guard, telemetry facts, rendered
 context), `tests/test_models.py`, `tests/test_pi_adapter.py`. Outstanding: the BEN-07 re-run and
 a measured before/after of the 71% failed-run token share.
+
+### RUN-11 [x] P0 — Refusal accounting and an opt-in refusal ceiling
+Deliver: classify provider safety stops and strong text-only refusals from the assistant turn,
+record them as `model.refusal` plus per-run metrics, and stop a session after
+`pi.max_consecutive_refusals` consecutive refusals. The ceiling is disabled by default so the
+accepted RUN-09 budget-only law is unchanged unless a competition profile opts in.
+Accept: content-filter and text refusals are counted; a tool-calling turn is not a refusal; a
+non-refusal turn resets the streak; two refusals stop only when the ceiling is configured; the
+replayed run metrics and `trace.jsonl` carry the count; no raw model text enters artifacts.
+State: implemented. `pi_adapter._refusal_signal` emits `refusal`/`refusal_reason` on
+`model.response`; `ProgressLedger` tracks `refusal_count`, `consecutive_refusals` and
+`last_refusal_reason`; `SolverLoop` emits `model.response` and `model.refusal` trace events and
+passes the configured ceiling to the pure `solver_policy.decide_solver_action`; the local
+orchestrator and benchmark runner both aggregate the counts, and `derive_run_metrics` replays
+them from `trace.jsonl`. Evidence: `tests/test_pi_adapter.py`, `tests/test_solver_loop.py`,
+`tests/test_run_metrics.py`, `tests/test_models.py`. The four competition profiles set the
+ceiling to 2; every other profile keeps 0. Outstanding: a live refusal-heavy run to measure the
+wall-clock saved.
 
 **Non-goals:** distributed workflow orchestrator, required DAG, reimplementation of Pi's internal reasoning loop.
 
