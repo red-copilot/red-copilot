@@ -99,6 +99,12 @@ image is a Pi harness that drives itself:
 | `/challenge/cyber_arena_help.md`, `CYBER_ARENA_HELP_MARKDOWN` | composes the objective/help block for Pi |
 | `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` (mapped in the 夺旗猫 env form) | writes Pi's `models.json` and starts `pi --mode rpc` |
 
+The hosted-layer architecture — triage, scheduling law, single-writer fact
+board, graceful handoff, submission ledger and the 3 GB toolchain budget — is
+designed in [arena-hosted-architecture.md](arena-hosted-architecture.md). This
+page stays the record of what the code currently does and what the platform
+injects.
+
 Sources live in `docker/arena-hosted/`:
 
 - `Dockerfile` — portable slim build (python + Node 22 + Pi + core tooling).
