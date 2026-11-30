@@ -459,6 +459,210 @@ def tsec(
         raise typer.Exit(code=4)
 
 
+@app.command("arena")
+def arena(
+    competition: Annotated[
+        str | None,
+        typer.Option(
+            "--competition",
+            "-c",
+            help="Competition id or name substring (required unless --list).",
+        ),
+    ] = None,
+    agent: Annotated[
+        Path | None,
+        typer.Option("--agent", exists=True, dir_okay=False),
+    ] = None,
+    runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(
+        ".harness/arena-runs"
+    ),
+    materials_root: Annotated[Path, typer.Option("--materials-root")] = Path(
+        ".harness/arena-materials"
+    ),
+    participant_name: Annotated[
+        str | None,
+        typer.Option("--participant-name", help="Display name when registering."),
+    ] = None,
+    challenge: Annotated[
+        list[str] | None,
+        typer.Option("--challenge", help="Challenge id or name; repeatable."),
+    ] = None,
+    attempt_id: Annotated[
+        str | None,
+        typer.Option(
+            "--attempt-id",
+            help="Reuse a specific running attempt instead of the newest one.",
+        ),
+    ] = None,
+    max_cases: Annotated[int | None, typer.Option("--max-cases", min=1)] = None,
+    wall_time: Annotated[int, typer.Option("--wall-time", min=60)] = 3600,
+    seed: Annotated[int, typer.Option("--seed", min=0)] = 0,
+    model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None,
+    finish_attempt: Annotated[
+        bool,
+        typer.Option(
+            "--finish-attempt",
+            help=(
+                "End the whole attempt after the sweep. Irreversible: the "
+                "platform cannot reopen an attempt."
+            ),
+        ),
+    ] = False,
+    list_only: Annotated[
+        bool, typer.Option("--list", help="List competitions and exit.")
+    ] = False,
+    plan_only: Annotated[
+        bool,
+        typer.Option("--plan-only", help="Show the selected challenges without an attempt."),
+    ] = False,
+    base_url_env: Annotated[str, typer.Option("--base-url-env")] = "ARENA_API_URL",
+    token_env: Annotated[str, typer.Option("--arena-token-env")] = "ARENA_TOKEN",
+    summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False)] = (
+        None
+    ),
+) -> None:
+    """Run Cyber Arena challenges through the generic benchmark runtime.
+
+    Interactive/local execution only: the official competition admits
+    ``hosted_agent`` only, while the practice competition accepts both. The
+    PAT stays on the Harness side; the Agent receives the attempt-scoped
+    solver token needed to read statements and handouts.
+    """
+    from .benchmark.arena_client import (
+        ArenaClient,
+        ArenaError,
+        ArenaPlatformError,
+        ArenaRequestError,
+        classify_platform_failure,
+        load_arena_config,
+    )
+    from .benchmark.arena_runner import ArenaRunConfig, run_arena
+
+    try:
+        config = load_arena_config(token_env=token_env, base_url_env=base_url_env)
+    except ArenaError as exc:
+        typer.echo(f"arena configuration invalid: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+
+    async def _list() -> list[dict]:
+        async with ArenaClient(config) as client:
+            return await client.list_competitions()
+
+    if list_only:
+        try:
+            competitions = asyncio.run(_list())
+        except (ArenaPlatformError, ArenaRequestError) as exc:
+            typer.echo(f"arena platform unusable: {exc}", err=True)
+            raise typer.Exit(code=3) from exc
+        typer.echo(json.dumps(competitions, ensure_ascii=False, indent=2))
+        return
+
+    if not competition:
+        typer.echo("--competition is required (or pass --list)", err=True)
+        raise typer.Exit(code=2)
+    if plan_only and agent is None:
+        typer.echo("--plan-only requires --agent (the model guard needs it)", err=True)
+        raise typer.Exit(code=2)
+    if agent is None:
+        typer.echo("--agent is required", err=True)
+        raise typer.Exit(code=2)
+
+    spec = load_agent(agent)
+    budgets = BudgetSpec(wall_time=wall_time)
+    summary_path = summary_out or (
+        runs_root / f"arena-sweep-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.json"
+    )
+    run_config = ArenaRunConfig(
+        competition=competition,
+        agent=spec,
+        budgets=budgets,
+        runs_root=runs_root,
+        materials_root=materials_root,
+        participant_name=participant_name,
+        challenge_ids=tuple(challenge or ()),
+        attempt_id=attempt_id,
+        max_cases=max_cases,
+        seed=seed,
+        finish_attempt=finish_attempt,
+        model_upstream=model_upstream,
+        summary_out=summary_path,
+    )
+
+    async def _run() -> dict:
+        async with ArenaClient(config) as client:
+            if plan_only:
+                from .benchmark.arena_adapter import ArenaBenchmarkAdapter
+                from .benchmark.arena_runner import _resolve_competition, model_provider_guard
+
+                ok, detail = model_provider_guard(spec, model_upstream=model_upstream)
+                if not ok:
+                    raise ArenaError(detail)
+                chosen = await _resolve_competition(client, competition)
+                adapter = ArenaBenchmarkAdapter(
+                    client,
+                    competition_id=str(chosen.get("id")),
+                    competition_name=str(chosen.get("name")),
+                )
+                cases = await adapter.discover()
+                if challenge:
+                    wanted = set(challenge)
+                    cases = [
+                        case
+                        for case in cases
+                        if case.id in wanted or case.metadata.get("name") in wanted
+                    ]
+                return {
+                    "plan_only": True,
+                    "competition_id": chosen.get("id"),
+                    "competition_name": chosen.get("name"),
+                    "status": chosen.get("status"),
+                    "model_guard": {"ok": ok, "detail": detail},
+                    "challenges": [
+                        {
+                            "id": case.id,
+                            "name": case.metadata.get("name"),
+                            "domain": case.domain,
+                            "offline": case.metadata.get("offline"),
+                        }
+                        for case in cases
+                    ],
+                }
+            report = await run_arena(run_config, client=client)
+            if report.platform_failure:
+                raise ArenaPlatformError(
+                    kind=report.platform_failure, detail="model or platform access denied"
+                )
+            return report.as_dict()
+
+    try:
+        output = asyncio.run(_run())
+    except ArenaPlatformError as exc:
+        typer.echo(
+            f"arena platform is not usable ({exc.kind}): {exc.detail}\n"
+            "fix the token or permissions; do not retry in a loop.",
+            err=True,
+        )
+        raise typer.Exit(code=3) from exc
+    except ArenaRequestError as exc:
+        if classify_platform_failure(exc):
+            typer.echo(f"arena platform is not usable ({exc.kind})", err=True)
+            raise typer.Exit(code=3) from exc
+        typer.echo(f"arena request failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except ArenaError as exc:
+        typer.echo(f"arena run failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
+    failures = output.get("failures") if isinstance(output, dict) else None
+    if isinstance(failures, list) and failures:
+        typer.echo(
+            f"{len(failures)} case(s) did not produce a run; see {summary_path}",
+            err=True,
+        )
+        raise typer.Exit(code=4)
+
+
 def _sweep_failure_count(summary_path: Path) -> int:
     """Failures recorded in a sweep summary, or ``0`` when there is nothing to read."""
     try:
