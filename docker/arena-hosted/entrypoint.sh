@@ -77,5 +77,14 @@ else
     exit 2
 fi
 
-echo "[arena] starting agent; solver base ${ARENA_SOLVER_BASE_URL}" >&2
+# Parallel working set: the platform allows three challenge environments at
+# once. 1 disables rotation (serial); values above 3 are clamped.
+PARALLEL="${ARENA_PARALLEL:-3}"
+case "${PARALLEL}" in
+    1|2|3) ;;
+    *) PARALLEL=3 ;;
+esac
+export ARENA_PARALLEL="${PARALLEL}"
+
+echo "[arena] starting agent; solver base ${ARENA_SOLVER_BASE_URL}; parallel ${ARENA_PARALLEL}" >&2
 exec python3 /opt/arena/agent.py
