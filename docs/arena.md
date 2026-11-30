@@ -85,3 +85,47 @@ the current challenge.
   environment_limit`; close solved challenges to free a slot)
 - every challenge must be started before a submission is accepted
 - a repeated accepted flag returns `409 duplicate` and adds no score
+
+## Hosted agent image (平台托管)
+
+The competition's hosted mode runs **your image** inside the platform
+runtime and injects the attempt credential and model connection. The
+`allowedHarnesses` setting for the current competition is `["pi"]`, so the
+image is a Pi harness that drives itself:
+
+| Platform injects | The image does |
+| --- | --- |
+| `ARENA_SOLVER_TOKEN`, `ARENA_SOLVER_BASE_URL` / `BENCHMARK_BASE_URL` | calls `/openapi/v1/challenges` with that token |
+| `/challenge/cyber_arena_help.md`, `CYBER_ARENA_HELP_MARKDOWN` | composes the objective/help block for Pi |
+| `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` (mapped in the 夺旗猫 env form) | writes Pi's `models.json` and starts `pi --mode rpc` |
+
+Sources live in `docker/arena-hosted/`:
+
+- `Dockerfile` — portable slim build (python + Node 22 + Pi + core tooling).
+- `Dockerfile.kali` — reuse an existing Kali + Pi base (rich toolset, larger).
+- `entrypoint.sh` — validates the injected environment, writes the model
+  config, locates the help document, then execs the driver.
+- `agent.py` — minimal Pi RPC driver: one prompt per settle until the window
+  ends or the turn cap is reached, then `POST /challenges/finish`.
+- `prompt.md` — the solver protocol (solver API, start-before-submit, close
+  environments, duplicate handling, tool discipline, report).
+
+Build and export:
+
+```bash
+# rich base (fast, ~2.6 GB gz): the base already carries Kali + Pi 1.0.4
+docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
+docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
+
+# portable slim base
+docker build -t harness/arena-agent:local docker/arena-hosted
+```
+
+Then: 个人中心 → Harness 镜像 → 新建镜像 → 手动上传 (≤3 GB) → wait for
+"推送成功" → 模型供应商 → 新建供应商 (OpenAI-compatible base URL, key, model)
+→ 夺旗猫 → bind the image and map `MODEL_BASE_URL` / `MODEL_API_KEY` /
+`MODEL_NAME` to the provider fields → 参加比赛 → Harness 托管 → 开始.
+
+The archive is a credential-free build artifact: no token or key is baked
+into the image, and the entrypoint refuses to start without the injected
+values.

@@ -1,0 +1,30 @@
+# Cyber Arena hosted-agent image built on the existing Kali + Pi base.
+#
+# The base (harness/pi-kali:local equivalent, built as harness-hosted:test)
+# already carries Kali tooling, Pi 1.0.4, wordlists, nuclei templates and a
+# Java toolset. This layer adds only the Arena bootstrap so the image stays a
+# small delta and the saved archive stays under the platform's 3 GB limit.
+#
+#   docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
+#   docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
+ARG BASE_IMAGE=harness-hosted:test
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PYTHONUNBUFFERED=1
+
+RUN mkdir -p /opt/arena /work /challenge
+# Build from the repository root so the project knowledge bundle is included:
+#   docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
+COPY docker/arena-hosted/entrypoint.sh /opt/arena/entrypoint.sh
+COPY docker/arena-hosted/agent.py /opt/arena/agent.py
+COPY docker/arena-hosted/prompt.md /opt/arena/prompt.md
+COPY knowledge /opt/arena/knowledge
+
+RUN chmod +x /opt/arena/entrypoint.sh \
+    && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())" \
+    && command -v pi && pi --version
+
+WORKDIR /work
+ENTRYPOINT ["/opt/arena/entrypoint.sh"]
