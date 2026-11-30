@@ -974,3 +974,126 @@ def test_local_result_carries_a_termination_reason(tmp_path: Path) -> None:
     assert result_for("cancelled", "cancelled")["termination_reason"] == "cancelled"
     assert result_for("error", "harness_failure")["termination_reason"] == "error"
     assert result_for("finished", "solver_failure")["termination_reason"] is None
+
+
+def test_context_load_restart_tracks_the_declared_window() -> None:
+    """A declared window makes pressure a fraction, not a call count.
+
+    A handful of oversized scans can fill a window long before 300 calls, so
+    the restart has to fire on the measured fraction. Growth since the last
+    restart still gates it: a degraded local restart that did not shrink the
+    prompt cannot re-fire on the same value.
+    """
+    import harness.progress as progress_module
+
+    progress = ProgressLedger(context_window_tokens=100_000)
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u1", data={"input_tokens": 39_000})
+    )
+    assert not progress.context_compaction_due()
+    assert progress.context_restart_due() is None
+
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u2", data={"input_tokens": 40_000})
+    )
+    assert progress.context_compaction_due()
+    assert progress.context_restart_due() is None
+
+    progress.record_event(
+        AgentEvent(
+            type="model.usage",
+            event_id="u3",
+            data={"input_tokens": 70_000},
+        )
+    )
+    assert progress.context_load_fraction == progress_module.CONTEXT_RESTART_LOAD_FRACTION
+    assert progress.context_restart_due() == "context_load"
+
+    progress.record_context_restart()
+    assert progress.context_restart_due() is None
+
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u4", data={"input_tokens": 71_000})
+    )
+    assert progress.context_restart_due() == "context_load"
+
+
+def test_context_load_restart_does_not_fire_the_absolute_trigger_early() -> None:
+    """A large declared window owns the threshold.
+
+    The historical 150k absolute trigger is 37.5% of a 400k window, so it must
+    not restart the session before the 70% fraction does.
+    """
+    progress = ProgressLedger(context_window_tokens=400_000)
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u1", data={"input_tokens": 150_000})
+    )
+    assert progress.context_restart_due() is None
+
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u2", data={"input_tokens": 280_000})
+    )
+    assert progress.context_restart_due() == "context_load"
+
+
+def test_context_load_restart_is_disabled_without_a_declared_window() -> None:
+    progress = ProgressLedger()
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u1", data={"input_tokens": 100_000})
+    )
+
+    assert progress.context_window_tokens == 0
+    assert progress.context_load_fraction == 0.0
+    assert not progress.context_compaction_due()
+    assert progress.context_restart_due() is None
+
+
+def test_agent_telemetry_reports_pressure_and_a_failure_streak() -> None:
+    progress = ProgressLedger(context_window_tokens=100_000)
+    for index in range(3):
+        progress.record_event(
+            AgentEvent(
+                type="tool.result",
+                event_id=f"t{index}",
+                data={"tool": "bash", "is_error": True},
+            )
+        )
+    progress.record_event(
+        AgentEvent(type="model.usage", event_id="u1", data={"input_tokens": 45_000})
+    )
+
+    lines = progress.agent_telemetry_lines()
+
+    assert "context load 45% (45000 / 100000 tokens)" in lines
+    assert any("compaction advisory reached" in line for line in lines)
+    assert "consecutive tool failures: 3 (last: bash)" in lines
+
+    progress.record_event(
+        AgentEvent(
+            type="tool.result",
+            event_id="ok",
+            data={"tool": "bash", "is_error": False},
+        )
+    )
+    assert progress.consecutive_tool_failures == 0
+    assert not any(
+        line.startswith("consecutive tool failures") for line in progress.agent_telemetry_lines()
+    )
+
+
+def test_written_context_carries_telemetry_as_facts(tmp_path: Path) -> None:
+    loop, progress, session = _metrics_loop(
+        tmp_path, progress_kwargs={"context_window_tokens": 100_000}
+    )
+    progress.record_event(
+        AgentEvent(type="model.usage", data={"input_tokens": 45_000})
+    )
+
+    asyncio.run(loop.process_event(session, AgentEvent(type="tool.result", data={})))
+
+    context = (tmp_path / "world.context.txt").read_text(encoding="utf-8")
+    assert "## Run telemetry" in context
+    assert "context load 45%" in context
+    assert "not instructions" in context
+    # Telemetry is an observation, not a steer: no Agent observation was added.
+    assert [item for item in session.feedback if "telemetry" in item.type] == []

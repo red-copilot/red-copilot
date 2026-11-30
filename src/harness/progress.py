@@ -27,6 +27,14 @@ CONTEXT_RESTART_BUDGET_FRACTION = 0.6
 # so a restart that failed to shrink the context (the degraded local-run path)
 # cannot re-fire on the value it was looking at.
 CONTEXT_RESTART_TOKENS = 150_000
+# Prompt pressure as a fraction of the declared model context window. Tool
+# output, not tool-call count, is what fills a window (one nmap/ffuf/linpeas
+# result can be tens of thousands of characters), so a run can be degraded long
+# before any call-count trigger. The compaction advisory is rendered as a fact
+# in the Agent-facing telemetry; only the restart is a Harness action, and it
+# keeps the existing carry-forward-brief recovery path.
+CONTEXT_COMPACTION_FRACTION = 0.40
+CONTEXT_RESTART_LOAD_FRACTION = 0.70
 MAX_CONTEXT_RESTARTS = 2
 
 # Which delivered Agent observation feeds which metric bucket. These are the
@@ -121,6 +129,14 @@ class ProgressLedger(BaseModel):
     # tool-call counters.
     context_tokens_final: int = 0
     context_tokens_at_restart: int = 0
+    # Declared model context window (``pi.context_window_tokens``). Zero means
+    # the run declared none, so only the absolute token trigger applies.
+    context_window_tokens: int = Field(default=0, ge=0)
+    # Longest current run of failed tool results in this session. Diagnostic
+    # only: it is rendered for the Agent as a fact about its own branch, never
+    # used by the stop law and never converted into a Harness-authored pivot.
+    consecutive_tool_failures: int = 0
+    last_failed_tool: str | None = None
     # Correlates legacy events that predate tool_call_id, so replay uses the
     # same generated action identity after a checkpoint reload.
     tool_event_correlations: dict[str, str] = Field(default_factory=dict)
@@ -190,6 +206,10 @@ class ProgressLedger(BaseModel):
                 self.actual_observation = actual
             if failed:
                 self.failure_count += 1
+                self.consecutive_tool_failures += 1
+                tool_name = action.get("tool")
+                if isinstance(tool_name, str) and tool_name:
+                    self.last_failed_tool = tool_name
                 skill_id = action.get("skill_id")
                 if isinstance(skill_id, str) and skill_id:
                     self.failed_skill_counts[skill_id] = (
@@ -197,6 +217,7 @@ class ProgressLedger(BaseModel):
                     )
             else:
                 self.execution_succeeded += 1
+                self.consecutive_tool_failures = 0
             # A process exit is execution evidence only. A failed run is a real
             # stall signal; a successful run is neither confirmed progress nor a
             # stall, so it only advances the bounded unconfirmed counter.
@@ -230,17 +251,20 @@ class ProgressLedger(BaseModel):
             if prompt:
                 self.context_tokens_final = prompt
 
+    @property
+    def context_load_fraction(self) -> float:
+        """Provider-reported prompt size as a fraction of the declared window."""
+        if self.context_window_tokens <= 0:
+            return 0.0
+        return min(1.0, self.context_tokens_final / self.context_window_tokens)
+
     def context_restart_due(self) -> str | None:
         """Return why the session context should be reset, or ``None``.
 
         All triggers are counted from the previous restart, so a restart
-        cannot re-fire on the threshold it just crossed. The context-pressure
-        trigger measures provider-reported prompt growth since the restart
-        rather than absolute size, for the same reason: a restart that failed
-        to shrink the context (the degraded local-run path) needs fresh
-        growth before another one is worth steering. Only while the
-        objective is still open: a finished objective has nothing left to
-        re-inject.
+        cannot re-fire on the threshold it just crossed. A declared window
+        adds a fractional trigger so the threshold tracks the model rather
+        than the tool-call count; only while the objective is still open.
         """
         if self.objective_completed or self.context_restarts >= MAX_CONTEXT_RESTARTS:
             return None
@@ -251,9 +275,53 @@ class ProgressLedger(BaseModel):
         if limit > 0 and calls_since_restart >= limit * CONTEXT_RESTART_BUDGET_FRACTION:
             return "tool_call_budget"
         tokens_since_restart = self.context_tokens_final - self.context_tokens_at_restart
-        if tokens_since_restart >= CONTEXT_RESTART_TOKENS:
+        if (
+            tokens_since_restart > 0
+            and self.context_load_fraction >= CONTEXT_RESTART_LOAD_FRACTION
+        ):
+            return "context_load"
+        pressure_threshold = CONTEXT_RESTART_TOKENS
+        if self.context_window_tokens > 0:
+            # A declared window owns the threshold: on a model with a 400k
+            # window the historical 150k absolute trigger would restart at
+            # 37%, before the 40% compaction advisory even mattered.
+            pressure_threshold = max(
+                pressure_threshold,
+                self.context_window_tokens * CONTEXT_RESTART_LOAD_FRACTION,
+            )
+        if tokens_since_restart >= pressure_threshold:
             return "context_pressure"
         return None
+
+    def context_compaction_due(self) -> bool:
+        """True once prompt pressure reaches the compaction advisory threshold."""
+        return self.context_load_fraction >= CONTEXT_COMPACTION_FRACTION
+
+    def agent_telemetry_lines(self) -> list[str]:
+        """Facts about the run's own pressure, rendered into Agent-facing context.
+
+        The Harness does not decide that a branch is dead: it reports context
+        load and the failure streak, and the Agent decides whether to pivot.
+        """
+        lines: list[str] = []
+        if self.context_window_tokens > 0:
+            lines.append(
+                f"context load {self.context_load_fraction:.0%} "
+                f"({self.context_tokens_final} / {self.context_window_tokens} tokens)"
+            )
+            if self.context_compaction_due():
+                lines.append(
+                    f"compaction advisory reached at {CONTEXT_COMPACTION_FRACTION:.0%}; "
+                    "the Harness restarts the session at "
+                    f"{CONTEXT_RESTART_LOAD_FRACTION:.0%}"
+                )
+        if self.consecutive_tool_failures:
+            last = f" (last: {self.last_failed_tool})" if self.last_failed_tool else ""
+            lines.append(f"consecutive tool failures: {self.consecutive_tool_failures}{last}")
+        status = (self.last_verification or {}).get("status")
+        if isinstance(status, str) and status:
+            lines.append(f"last action verification: {status}")
+        return lines
 
     def record_context_restart(self) -> None:
         self.context_restarts += 1

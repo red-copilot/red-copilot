@@ -185,6 +185,10 @@ def test_prepare_agent_dir_installs_the_harness_extension_when_opted_in(
     # The third hook bounds one command: the 2026-10-16 sweep lost 927s of an
     # 1800s window to a single call the Agent had asked to run unbounded.
     assert 'pi.on("tool_call"' in text
+    # Oversized output, not call count, is what fills the window: the spill
+    # threshold is low enough that a handful of scans cannot cross the 40%
+    # compaction advisory before the Harness sees the pressure.
+    assert "MAX_INLINE_CHARS = 12000" in text
     assert "MAX_TOOL_TIMEOUT_MS = 180000" in text
     assert "event.input.timeout = MAX_TOOL_TIMEOUT_MS" in text
     assert "isToolCallEventType" in text

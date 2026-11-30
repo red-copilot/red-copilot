@@ -32,6 +32,8 @@ pi:
   tools: [read, bash, edit, write]
   env_passthrough: [OPENAI_API_KEY]
   cap_add: [NET_RAW]
+  harness_extension: true
+  context_window_tokens: 200000
 ```
 
 On Linux, `network: host` is the recommended TSec mode because the Kali container directly shares the Worker network namespace and VPN routes. If your VPN permits Docker bridge forwarding, `network: environment` can be used instead.

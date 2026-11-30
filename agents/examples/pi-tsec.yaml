@@ -15,6 +15,10 @@ pi:
     - write
   env_passthrough:
     - OPENAI_API_KEY
+  # Prompt pressure is measured against the declared model window: 40%
+  # renders a compaction advisory, 70% triggers the carry-forward restart.
+  harness_extension: true
+  context_window_tokens: 200000
   # Kali's nmap binary carries file capabilities
   # (cap_net_bind_service,cap_net_admin,cap_net_raw): every one of them must be
   # in the container's bounding set or the exec itself fails with EPERM.

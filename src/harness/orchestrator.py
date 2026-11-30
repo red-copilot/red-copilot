@@ -334,6 +334,9 @@ class Orchestrator:
                 agent_workspace=agent_workspace,
                 resume_existing=is_resume,
                 context_token_budget=context_token_budget,
+                context_window_tokens=(
+                    agent.pi.context_window_tokens if agent.pi is not None else None
+                ),
             )
         except Exception as exc:  # noqa: BLE001 - setup failure still leaves a result
             return fail_run(exc, run_phase)

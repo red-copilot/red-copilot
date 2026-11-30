@@ -38,6 +38,7 @@ pi:
   context_files: false
   extensions: false
   harness_extension: false # opt-in Harness context hooks (output spill + compaction retention)
+  context_window_tokens: 200000 # optional; enables fraction-based context pressure
   skills: false
   prompt_templates: false
   themes: false
@@ -49,17 +50,26 @@ For VPN-backed benchmark targets on Linux workers, `network: host` is supported.
 
 `pi.harness_extension: true` installs the Harness-authored `harness-context.ts` into the
 run's Pi agent directory and stops passing `--no-extensions`, so Pi loads exactly that one
-file. The extension has three hooks: oversized `tool_result` output is spilled into the Agent
-workspace with a 600-character preview kept in context, `session_before_compact`
-produces a summary carrying the Harness retention checklist (any failure falls back to
-Pi's default compaction), and `tool_call` clamps the requested per-command timeout to
-180s so one blocking command cannot hold the run window. Default is false; when false, behaviour
-is unchanged. The competition profiles (`agents/examples/pi-tsec-opencode.yaml`,
+file. The extension has three hooks: oversized `tool_result` output (over 12,000 characters)
+is spilled into the Agent workspace with a 600-character preview kept in context,
+`session_before_compact` produces a summary carrying the Harness retention checklist (any
+failure falls back to Pi's default compaction), and `tool_call` clamps the requested
+per-command timeout to 180s so one blocking command cannot hold the run window. Default is
+false; when false, behaviour is unchanged. The competition profiles (`agents/examples/pi-tsec.yaml`,
+`agents/examples/pi-tsec-hackathon.yaml`, `agents/examples/pi-tsec-opencode.yaml`,
 `agents/examples/zc-offensive.yaml`) set it true; the local, demo and other example agents keep
 the default. Keep
 `extensions: false` unless an evaluation explicitly accepts other extension sources: the
 competition profile only enables the Harness-authored file. The execution boundary for the
 extension is documented in [security/execution-boundary.md](security/execution-boundary.md).
+
+`pi.context_window_tokens` declares the model's context window. With a window declared,
+`ProgressLedger` turns the provider-reported prompt size into a load fraction: 40% is
+rendered to the Agent as a compaction advisory in `world.context.txt`, and 70% triggers the
+existing carry-forward restart. It adds no new steering channel: the telemetry block states
+facts about the run (load, consecutive tool failures, last verification), and the Agent decides
+whether to pivot. Without the field the historical absolute triggers (300 tool calls, 60% of
+the tool-call budget, 150k prompt growth) still apply.
 
 ## Direct-provider mode
 

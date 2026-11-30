@@ -91,6 +91,9 @@ class PiSpec(BaseModel):
     context_files: bool = False
     extensions: bool = False
     harness_extension: bool = False
+    # Provider/model context window the Harness measures prompt pressure
+    # against. ``None`` keeps the legacy absolute-token restart trigger only.
+    context_window_tokens: int | None = Field(default=None, gt=0)
     skills: bool = False
     prompt_templates: bool = False
     themes: bool = False

@@ -76,5 +76,17 @@ contains (agent only, or agent plus the benchmark client and loop).
 Accept: a locally built image starts solving with only `BENCHMARK_BASE_URL`/`BENCHMARK_TOKEN`
 injected and no public egress, and the packaging contains no per-challenge state.
 
+### BEN-09 [ ] P2 — Milestone attribution and run-stability metrics
+Deliver: map `trace.jsonl` to a small reconnaissance/access/execution/impact milestone ladder,
+label failures as setup/tool (Type A) or long-horizon state (Type B), and report cost/time
+coefficient of variation over three runs so a change is compared on stability, not one flag
+score.
+Accept: an offline trace fixture reproduces the milestone mapping and failure attribution; three
+runs of a local fixture report a CV without hand-written `jq`; no Agent self-report can set a
+milestone.
+State: pending. The replayed metrics in `runtime/results.py` and RUN-10 context telemetry are
+the inputs; no milestone model exists. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md),
+defect D6.
+
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

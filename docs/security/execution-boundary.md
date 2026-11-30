@@ -55,19 +55,25 @@ With `pi.harness_extension: true`, the Harness writes its own TypeScript extensi
 `run_dir/pi-agent/extensions/harness-context.ts` (visible in the container as
 `/run/harness/pi-agent/extensions/harness-context.ts`) and stops passing `--no-extensions`, so
 Pi loads exactly that Harness-authored file at startup. The extension runs with Agent
-privileges and has exactly three handlers: a `tool_result` spill that writes oversized output
-into the Agent workspace while keeping a bounded preview in context, a
+privileges and has exactly three handlers: a `tool_result` spill (over 12,000 characters) that
+writes oversized output into the Agent workspace while keeping a bounded preview in context, a
 `session_before_compact` summary carrying the Harness retention checklist, and a `tool_call`
 clamp that lowers the requested bash timeout to 180s. The clamp only narrows what the Agent
 asks for: it grants nothing, and the Harness-side `tool.slow` event records every call that
 still runs long. It adds no network
 capability, cannot sign verdicts, never reads credentials or the run root, and everything it
 writes is Agent-side output, not evidence. The default is off; when off, behaviour is
-unchanged. The competition profiles (`agents/examples/pi-tsec-opencode.yaml`,
+unchanged. The competition profiles (`agents/examples/pi-tsec.yaml`,
+`agents/examples/pi-tsec-hackathon.yaml`, `agents/examples/pi-tsec-opencode.yaml`,
 `agents/examples/zc-offensive.yaml`) opt in: the 2026-10-16 sweep lost 19 tool calls to
 180s-plus waits and one command held 927s of an 1800s window. Every other config keeps the
 default. Other extension sources stay disabled unless `pi.extensions: true` is set
 explicitly, which no config does.
+
+`pi.context_window_tokens` is a measurement input, not a capability change. It lets the
+runtime turn provider-reported prompt size into a load fraction (40% compaction advisory,
+70% carry-forward restart) and render it as telemetry; it grants no access and creates no
+new Agent observation channel.
 
 ## Process and network boundary
 

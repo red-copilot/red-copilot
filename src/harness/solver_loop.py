@@ -856,6 +856,7 @@ class SolverLoop:
             query=self.context_query,
             focus=focus,
             budget=self.progress.agent_budget_lines(),
+            telemetry=self.progress.agent_telemetry_lines(),
         )
         (self.run_dir / "world.context.txt").write_text(rendered, encoding="utf-8")
         self._sync_agent_views()

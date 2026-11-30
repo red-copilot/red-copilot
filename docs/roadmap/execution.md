@@ -88,5 +88,21 @@ workspace stays owner-only, and the mounts, the network profiles and the un-moun
 unchanged. Evidence: `tests/test_agent_workspace.py`, `tests/test_container_boundary.py`,
 `tests/test_pi_adapter.py`, `tests/test_runtime_profiles.py`.
 
+### EXE-10 [!] P0 — Egress proxy and scoped privileged tool worker
+Deliver: remove `network: host` from the TSec profiles by running a VPN sidecar plus a
+host-side allowlisting egress proxy on an internal Docker network, and move raw-socket
+scanning out of the main Pi worker into a narrow `run_nmap(host, ports, mode)` RPC that rejects
+`--script`. Also drop `env_passthrough` model keys from the default templates and mark
+cross-session share files as untrusted.
+Accept: a container probe cannot reach `127.0.0.1` or a non-allowlisted domain, the main worker
+has no `NET_RAW`/`NET_ADMIN`, `tests/test_container_boundary.py` stays green, and a documented
+rollback keeps the VPN-backed sweep runnable.
+State: **blocked, not implemented.** This is a network-permission and trust-boundary change, so
+it needs maintainer review before code moves (AGENTS.md). The current TSec profiles still use
+`network: host` because the benchmark targets are reached through the worker's VPN routes; an
+egress proxy is not implemented, and removing host networking first would silently break the
+sweep. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md), defect D2; the adversarial
+RCE/host-escape evidence is from the agentic red-team audit it cites (arXiv:2606.24496).
+
 **Non-goals:** arbitrary unsandboxed host execution as a default, dynamic tool downloads in offline competition runs, schema-ing the Harness-normalized `tool.*`/`model.*` streams, multi-agent session contracts.
 

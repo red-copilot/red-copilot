@@ -26,18 +26,26 @@ def test_example_contracts_are_valid() -> None:
 
 
 def test_competition_agents_opt_into_the_harness_context_extension() -> None:
-    # RUN-06: the tool_call clamp and the tool_result spill are opt-in, and only
-    # the competition profiles opt in; every other config keeps the default.
-    for name in ("pi-tsec-opencode.yaml", "zc-offensive.yaml"):
+    # RUN-06/RUN-10: the tool_call clamp, the tool_result spill and the
+    # context-pressure restart are opt-in, and every competition profile opts
+    # in with a declared model window; other configs keep the defaults.
+    for name in (
+        "pi-tsec.yaml",
+        "pi-tsec-hackathon.yaml",
+        "pi-tsec-opencode.yaml",
+        "zc-offensive.yaml",
+    ):
         agent = load_agent(Path("agents/examples") / name)
         assert agent.pi is not None
         assert agent.pi.harness_extension is True, name
+        assert agent.pi.context_window_tokens == 200_000, name
 
-    for name in ("pi.yaml", "pi-tsec.yaml", "pi-tsec-hackathon.yaml"):
+    for name in ("pi.yaml",):
         path = Path("agents/examples") / name
         agent = load_agent(path)
         assert agent.pi is not None
         assert agent.pi.harness_extension is False, name
+        assert agent.pi.context_window_tokens is None, name
 
 
 def test_pi_agent_requires_pi_config_and_image() -> None:

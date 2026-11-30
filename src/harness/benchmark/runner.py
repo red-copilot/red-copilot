@@ -697,6 +697,11 @@ class BenchmarkRunner:
                     target_actor=f"benchmark:{session.benchmark}",
                     budget_limits=enforced_budget_limits(planned.budgets),
                     agent_workspace=planned.workspace,
+                    context_window_tokens=(
+                        planned.agent.pi.context_window_tokens
+                        if planned.agent.pi is not None
+                        else None
+                    ),
                     finalize_requests_submission=True,
                     submission_due_fraction=BENCHMARK_SUBMISSION_DUE_FRACTION,
                     world_repository_factory=(

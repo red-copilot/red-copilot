@@ -144,18 +144,30 @@ class WorldContextBuilder:
         query: str | None = None,
         focus: FocusSet | None = None,
         budget: Sequence[str] | None = None,
+        telemetry: Sequence[str] | None = None,
     ) -> str:
         """Render the Agent context, optionally prefixed by a bounded focus block.
 
         The focus block is rendered first and owns its own character budget, so
         it can never be truncated away by the wider state projection. When
-        ``focus`` is ``None`` or focus rendering is disabled the output is
-        byte-identical to the body-only projection.
+        ``focus`` is ``None`` or focus rendering is disabled the body-only
+        projection is used. ``telemetry`` adds factual run-pressure lines (no
+        instructions); passing ``None`` keeps the historical output identical.
         """
         body = self._render_body(snapshot, query=query)
-        if focus is None or not self.focus_enabled:
-            return body
-        return self._render_focus(focus, budget_lines=budget) + "\n" + body
+        blocks: list[str] = []
+        if focus is not None and self.focus_enabled:
+            blocks.append(self._render_focus(focus, budget_lines=budget))
+        if telemetry:
+            blocks.append(self._render_telemetry(telemetry))
+        blocks.append(body)
+        return "\n".join(blocks)
+
+    @staticmethod
+    def _render_telemetry(lines: Sequence[str]) -> str:
+        rendered = ["## Run telemetry", "- (Harness-measured facts about this run, not instructions)"]
+        rendered.extend(f"- {line}" for line in lines)
+        return "\n".join(rendered) + "\n"
 
     def _render_focus(
         self, focus: FocusSet, *, budget_lines: Sequence[str] | None = None

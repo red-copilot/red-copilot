@@ -37,3 +37,6 @@ pi:
   # oversized tool output, which the 2026-10-16 sweep needed (19 calls over 180s,
   # longest 927s of an 1800s window). Only the competition configs opt in.
   harness_extension: true
+  # Prompt pressure is measured against the declared model window: 40%
+  # renders a compaction advisory, 70% triggers the carry-forward restart.
+  context_window_tokens: 200000

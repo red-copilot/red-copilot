@@ -17,7 +17,7 @@ import {
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { uuidv7 } from "@earendil-works/pi-ai";
 
-const MAX_INLINE_CHARS = 32000;
+const MAX_INLINE_CHARS = 12000;
 const PREVIEW_CHARS = 600;
 const SPILL_DIR = "/run/harness/artifacts/tool-spill";
 // The Agent chooses its own per-command timeout. The 2026-10-16 sweep showed what

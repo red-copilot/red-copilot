@@ -47,6 +47,7 @@ def bootstrap_solver(
     resume_existing: bool = False,
     seed_world: bool = True,
     context_token_budget: int | None = None,
+    context_window_tokens: int | None = None,
     finalize_requests_submission: bool = False,
     submission_due_fraction: float | None = None,
 ) -> SolverRuntime:
@@ -102,6 +103,8 @@ def bootstrap_solver(
         )
     )
     verifier_registry = verifier_registry or VerifierRegistry()
+    if context_window_tokens is not None and context_window_tokens > 0:
+        progress.context_window_tokens = context_window_tokens
     progress.write(run_dir / "progress.json")
     def sync_workspace() -> None:
         if agent_workspace is not None:

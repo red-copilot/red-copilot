@@ -20,6 +20,9 @@ pi:
   # RUN-06: same context hooks as the TSec competition config; the TSec sweep's
   # 180s-plus tool calls set the motivation.
   harness_extension: true
+  # Prompt pressure is measured against the declared model window: 40%
+  # renders a compaction advisory, 70% triggers the carry-forward restart.
+  context_window_tokens: 200000
 
 # Read-only markdown catalogues mounted at /knowledge/<name>. The Agent reads
 # them with its own file tools; nothing here is parsed or ranked by the Harness.

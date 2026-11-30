@@ -121,8 +121,13 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # `benchmark/arena_runner.py` (model-provider guard, flag extractor, sweep).
 # This is a new external benchmark contract, not cognition in the Harness:
 # the adapter owns provisioning and verdict translation only.
+#
+# Context-load telemetry (RUN-10, 2026-11-30): +95 source lines - the window
+# fraction, compaction advisory and failure-streak facts on `progress.py`, the
+# telemetry block on `world/context.py`, and the per-session window plumbing.
+# Re-measured.
 MAX_MODULES = 64
-MAX_SRC_LINES = 20_343
+MAX_SRC_LINES = 20_438
 
 
 def _module_names() -> set[str]:

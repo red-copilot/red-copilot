@@ -64,10 +64,12 @@ telemetry without interrupting the Agent, and the opt-in Pi extension clamps the
 timeout to 180s in its `tool_call` hook. The benchmark path enables submission closure; the local
 task path leaves it off. Evidence:
 `tests/test_solver_loop.py`, `tests/test_world_context.py`, `tests/test_benchmark_streaming.py`,
-`tests/test_pi_adapter.py`. The competition configs (`agents/examples/pi-tsec-opencode.yaml`,
+`tests/test_pi_adapter.py`. The competition configs (`agents/examples/pi-tsec.yaml`,
+`agents/examples/pi-tsec-hackathon.yaml`, `agents/examples/pi-tsec-opencode.yaml`,
 `agents/examples/zc-offensive.yaml`) now opt into `pi.harness_extension`, which clamps one bash
-call to 180s and spills oversized tool output; every other config keeps the default, pinned by
-`tests/test_models.py`. Outstanding: the live pacing effect needs the BEN-07 re-run.
+call to 180s and spills oversized tool output at 12k characters; every other config keeps the
+default, pinned by `tests/test_models.py`. Outstanding: the live pacing effect needs the BEN-07
+re-run.
 Evidence: 19 tool calls over 180s (longest 927s, 51% of the window) and 39 budget steers that only
 arrived after the budget was nearly gone; `world.context.txt` carried no budget section at all.
 
@@ -105,6 +107,26 @@ State: implemented. `solver_policy.decide_solver_action` accepts only
 are removed; steer metrics are limited to `hint`, `finalize`, `submission` and `verification`.
 Evidence: `tests/test_control_law_properties.py`, `tests/test_control_properties.py`,
 `tests/test_solver_loop.py`, `tests/test_benchmark_streaming.py`, `tests/test_docs_consistency.py`.
+
+### RUN-10 [~] P0 — Context-load aware restart and pressure telemetry
+Deliver: measure prompt pressure as a fraction of the declared model context window
+(`pi.context_window_tokens`), render the 40% compaction advisory and the latest consecutive tool
+failure streak as facts in the Agent-facing context, and restart the session at 70% through the
+existing carry-forward path; keep the historical call-count and absolute-token triggers as
+backstops and add no new steer channel.
+Accept: a declared 100k window fires the restart at `context_load` and not before; a restart
+that does not shrink the prompt cannot re-fire on the same value; no window keeps the legacy
+triggers; the telemetry block contains load and failure-streak facts but no instruction and
+produces zero Agent observations; the Pi spill threshold is 12k characters.
+State: implemented. `ProgressLedger.context_load_fraction` / `context_compaction_due` derive the
+fraction from provider-reported input plus cache-read tokens, `context_restart_due` returns
+`context_load` at 70% only when the prompt grew since the last restart, and
+`agent_telemetry_lines` feeds a `## Run telemetry` block through `WorldContextBuilder.render`.
+The orchestrator and benchmark runner pass the declared window per session, and the competition
+configs opt into the context extension with a 200k window. Evidence:
+`tests/test_solver_loop.py` (load trigger, completion/cap guard, telemetry facts, rendered
+context), `tests/test_models.py`, `tests/test_pi_adapter.py`. Outstanding: the BEN-07 re-run and
+a measured before/after of the 71% failed-run token share.
 
 **Non-goals:** distributed workflow orchestrator, required DAG, reimplementation of Pi's internal reasoning loop.
 
