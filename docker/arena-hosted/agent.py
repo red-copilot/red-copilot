@@ -42,6 +42,8 @@ FINAL_RESERVE_SECONDS = 300
 MAX_TURNS = 2000
 MAX_WORKERS = 3
 MAX_RETRIES = 3
+# The platform injects the API root; the solving API lives under this prefix.
+SOLVER_PREFIX = "/openapi/v1"
 # Operator-visible warning threshold for a silent worker stream.
 STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
 # How often the driver reads the platform challenge list for progress.
@@ -81,11 +83,18 @@ class SolverError(RuntimeError):
     pass
 
 
+def _solver_url(base: str, path: str) -> str:
+    """Join the injected API root with /openapi/v1 and the challenge path."""
+    root = base.rstrip("/")
+    if not root.endswith(SOLVER_PREFIX):
+        root += SOLVER_PREFIX
+    return root + path
+
+
 def _solver_raw(method: str, path: str) -> str:
-    base = os.environ["ARENA_SOLVER_BASE_URL"].rstrip("/")
     token = os.environ["ARENA_SOLVER_TOKEN"]
     request = urllib.request.Request(
-        f"{base}{path}",
+        _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], path),
         method=method,
         headers={
             "BENCHMARK_TOKEN": token,
@@ -158,7 +167,11 @@ class Solver:
         return _entries(body)
 
     def start(self, code: str) -> dict[str, Any]:
-        path = f"/challenges/start?unique_code={urllib.parse.quote(code)}"
+        # wait=0 returns the current state immediately; the worker polls
+        # container_status itself instead of blocking the driver for 30s.
+        path = (
+            f"/challenges/start?unique_code={urllib.parse.quote(code)}&wait=0"
+        )
         body = json.loads(_solver_raw("POST", path) or "{}")
         return body if isinstance(body, dict) else {}
 
@@ -346,15 +359,16 @@ def main() -> int:
     deadline = time.monotonic() + max(60, wall_time - FINAL_RESERVE_SECONDS)
     parallel = _parallel()
     solver = Solver()
-    _log(f"driver starting; parallel {parallel}")
+    solver_root = _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], "")
+    _log(f"driver starting; parallel {parallel}; solver {solver_root}")
 
     entries: list[dict[str, Any]] = []
-    for attempt in range(1, 4):
+    for attempt in range(1, 6):
         try:
             entries = solver.challenges()
             break
         except (SolverError, json.JSONDecodeError) as exc:
-            _log(f"challenge list unavailable ({attempt}/3): {exc}")
+            _log(f"challenge list unavailable ({attempt}/5): {exc}")
             time.sleep(5)
     queue: list[dict[str, Any]] = [entry for entry in entries if not _completed(entry)]
     workers: dict[int, Worker] = {}
