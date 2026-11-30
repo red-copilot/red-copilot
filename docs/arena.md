@@ -129,3 +129,27 @@ Then: 个人中心 → Harness 镜像 → 新建镜像 → 手动上传 (≤3 GB
 The archive is a credential-free build artifact: no token or key is baked
 into the image, and the entrypoint refuses to start without the injected
 values.
+
+### Hosted env-var mapping gotcha (verified on the 2026-11-30 practice competition)
+
+The 夺旗猫 env form rejects platform-reserved variable names. `MODEL_NAME`
+is reserved and is **not** injected in Harness-hosted mode, so a model name
+cannot be mapped as a provider field. Two consequences:
+
+- map `MODEL_BASE_URL` and `MODEL_API_KEY` normally (provider `Base URL` and
+  `API Key`; the key resolves to a platform-managed value);
+- supply the model id through the optional **启动命令覆盖** instead of a
+  variable:
+
+```text
+Command: /bin/sh
+Args:
+  -c
+  export MODEL_NAME=<model-id>; exec /opt/arena/entrypoint.sh
+```
+
+A model added by typing into the provider form is not "已审核", so the
+`模型名` field reference stays disabled until the platform reviews a
+refreshed model. The command-override route needs no rebuild and no reviewed
+model, which is why the image keeps `MODEL_NAME` as a plain required
+variable.
