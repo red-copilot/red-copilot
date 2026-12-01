@@ -86,5 +86,46 @@ case "${PARALLEL}" in
 esac
 export ARENA_PARALLEL="${PARALLEL}"
 
-echo "[arena] starting agent; solver base ${ARENA_SOLVER_BASE_URL}; parallel ${ARENA_PARALLEL}" >&2
+# C2 support: start the VShell console and its MCP bridge on loopback, then
+# point Pi at the bridge through a stdio SSE adapter. Best effort — the
+# solver works without it, so any failure here just degrades to plain bash.
+if [ -x /opt/red-harness/start-vshell.sh ]; then
+    bash /opt/red-harness/start-vshell.sh || true
+fi
+python3 - <<'PY' || true
+import json
+import os
+import socket
+from pathlib import Path
+
+try:
+    with socket.create_connection(("127.0.0.1", 19080), timeout=3):
+        ready = True
+except OSError:
+    ready = False
+
+if ready:
+    config = {
+        "mcpServers": {
+            "vshell": {
+                "type": "stdio",
+                "command": "mcp-remote",
+                "args": ["http://127.0.0.1:19080/sse"],
+                "exposure": "deferred",
+            }
+        }
+    }
+    agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR", "/work/pi-agent"))
+    agent_dir.mkdir(parents=True, exist_ok=True)
+    (agent_dir / "mcp.json").write_text(
+        json.dumps(config, indent=2) + "\n", encoding="utf-8"
+    )
+
+Path("/tmp/arena-mcp-ready").write_text("1" if ready else "0", encoding="utf-8")
+state = "ready; mcp.json written" if ready else "unavailable; MCP disabled"
+print(f"[arena] vshell bridge {state}", flush=True)
+PY
+export ARENA_MCP_READY="$(cat /tmp/arena-mcp-ready 2>/dev/null || echo 0)"
+
+echo "[arena] starting agent; solver base ${ARENA_SOLVER_BASE_URL}; parallel ${ARENA_PARALLEL}; mcp ${ARENA_MCP_READY}" >&2
 exec python3 /opt/arena/agent.py

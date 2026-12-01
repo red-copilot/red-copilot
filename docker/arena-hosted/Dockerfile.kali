@@ -90,6 +90,13 @@ COPY docker/arena-hosted/semgrep /opt/arena/semgrep
 COPY docker/arena-hosted/bin /opt/arena/bin
 COPY knowledge /opt/arena/knowledge
 
+# stdio<->SSE adapter: pi 1.0.4 accepts streamable HTTP or stdio servers only,
+# while the bundled vshell-mcp bridge is SSE-only, so the two meet over
+# mcp-remote (launched by pi as a stdio server, talking SSE to the bridge).
+RUN npm config set registry https://registry.npmmirror.com \
+    && npm install -g --ignore-scripts mcp-remote \
+    && command -v mcp-remote
+
 RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/run_bounded /usr/local/bin/run_bounded \
     && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \

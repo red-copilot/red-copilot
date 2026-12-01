@@ -89,6 +89,38 @@ def test_solver_url_adds_the_openapi_prefix(driver):
     assert driver._solver_url("http://svc:8090/openapi/v1/", "/challenges") == expected
 
 
+def test_pi_args_disable_mcp_by_default(driver, monkeypatch):
+    monkeypatch.setenv("MODEL_NAME", "m1")
+    monkeypatch.delenv("ARENA_MCP_READY", raising=False)
+    monkeypatch.delenv("PI_THINKING", raising=False)
+    args = driver.pi_args()
+    assert args[0] == "pi"
+    assert "--no-mcp" in args
+    tools_at = args.index("--tools")
+    assert args[tools_at + 1] == driver.BASE_TOOLS
+    assert not any(a.startswith("mcp__") for a in args)
+
+
+def test_pi_args_enable_vshell_tools_when_bridge_is_ready(driver, monkeypatch):
+    monkeypatch.setenv("MODEL_NAME", "m1")
+    monkeypatch.setenv("ARENA_MCP_READY", "1")
+    monkeypatch.delenv("PI_THINKING", raising=False)
+    args = driver.pi_args()
+    assert "--no-mcp" not in args
+    tools_at = args.index("--tools")
+    assert args[tools_at + 1] == (
+        f"{driver.BASE_TOOLS},tool_search,mcp__vshell__*"
+    )
+
+
+def test_pi_args_pass_the_thinking_level(driver, monkeypatch):
+    monkeypatch.setenv("MODEL_NAME", "m1")
+    monkeypatch.delenv("ARENA_MCP_READY", raising=False)
+    monkeypatch.setenv("PI_THINKING", "low")
+    args = driver.pi_args()
+    assert args[args.index("--thinking") + 1] == "low"
+
+
 def test_continuation_stays_on_the_assigned_challenge(driver):
     entry = {"unique_code": "c2", "name": "Challenge 2", "flag_count": 2}
     text = driver._continuation_prompt(3, entry)

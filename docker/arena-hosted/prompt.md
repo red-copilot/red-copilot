@@ -131,6 +131,23 @@ category playbooks; `README.md` is the index) and `/opt/arena/playbooks`
 (one strategy card per direction). Read the card you need with `cat`; do not
 dump the whole directory into the conversation.
 
+## Knowledge & C2 (read once at bootstrap)
+
+- The image ships an offline knowledge bundle at `/opt/arena/knowledge/`.
+  Read `knowledge/README.md` first, then the methodology file matching the
+  challenge type: `vshell-workflow.md`, `multi-stage-chains.md`,
+  `discovery-coverage.md`, `exploitation-recipes.md`.
+- If `mcp__vshell__*` tools exist (they are deferred: call `tool_search` with
+  a query like `vshell listener tunnel execute` to load them), a VShell C2
+  console is running locally and `knowledge/methodology/vshell-workflow.md`
+  is the playbook: listener on `0.0.0.0:<port>`, stageless client delivered
+  through your foothold, then `add_tunnel` (socks5) + `proxychains4` for
+  pivoting deeper into the challenge network.
+- Guardrails: only this challenge's authorized targets — never the platform,
+  other containers, or out-of-scope addresses. If a vshell step does not
+  answer within 30-60s, fall back to plain bash + curl/ssh/chisel instead of
+  waiting on it.
+
 ## Command discipline (a stuck command is a lost window)
 
 A single blocking command looks exactly like a hung agent: no output, no

@@ -464,6 +464,45 @@ def _conclude_prompt(code: str, *, keep_environment: bool) -> str:
 # --------------------------------------------------------------------------
 # Pi workers
 
+BASE_TOOLS = "read,bash,edit,write"
+
+
+def pi_args() -> list[str]:
+    """Build the ``pi --mode rpc`` command line.
+
+    When the entrypoint brought up the VShell MCP bridge (ARENA_MCP_READY=1),
+    MCP stays enabled and the deferred ``mcp__vshell__*`` tools join the
+    allowlist next to ``tool_search``; otherwise MCP is disabled entirely.
+    """
+    args = [
+        os.environ.get("PI_BINARY", "pi"),
+        "--mode",
+        "rpc",
+        "--provider",
+        "arena",
+        "--model",
+        os.environ["MODEL_NAME"],
+        "--no-approve",
+        "--no-context-files",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--offline",
+    ]
+    if os.environ.get("ARENA_MCP_READY") == "1":
+        args.extend(
+            [
+                "--tools",
+                f"{BASE_TOOLS},tool_search,mcp__vshell__*",
+            ]
+        )
+    else:
+        args.extend(["--no-mcp", "--tools", BASE_TOOLS])
+    thinking = os.environ.get("PI_THINKING")
+    if thinking:
+        args.extend(["--thinking", thinking])
+    return args
+
 
 def _split_lines(buffer: bytes) -> tuple[list[bytes], bytes]:
     """Split a byte buffer into complete lines plus the trailing partial line.
@@ -481,33 +520,10 @@ class PiRpc:
     """Minimal long-lived ``pi --mode rpc`` client."""
 
     def __init__(self, slot: int) -> None:
-        binary = os.environ.get("PI_BINARY", "pi")
-        model = os.environ["MODEL_NAME"]
-        args = [
-            binary,
-            "--mode",
-            "rpc",
-            "--provider",
-            "arena",
-            "--model",
-            model,
-            "--no-approve",
-            "--no-context-files",
-            "--no-skills",
-            "--no-prompt-templates",
-            "--no-themes",
-            "--no-mcp",
-            "--offline",
-            "--tools",
-            "read,bash,edit,write",
-        ]
-        thinking = os.environ.get("PI_THINKING")
-        if thinking:
-            args.extend(["--thinking", thinking])
         self.slot = slot
         self.buffer = b""
         self.process = subprocess.Popen(
-            args,
+            pi_args(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=None,
