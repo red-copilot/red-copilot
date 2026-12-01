@@ -1,11 +1,11 @@
 # Modular monolith boundaries
 
-> Target architecture: [first-principles architecture v3](superpowers/specs/2026-10-22-first-principles-architecture-design.md)
-> (Chinese) is the proposed causality-and-trust kernel. Its M0 contract and M1 causal ledger shadow
-> are implemented; v2 remains the production read path and M2 is not started. The incremental
-> migration route is frozen in [the Stage 0-1 design](superpowers/specs/2026-10-23-causal-kernel-incremental-refactor-design.md)
-> and [ADR 0002](adr/0002-incremental-causal-kernel.md); the shadow contract remains in
-> [ADR 0001](adr/0001-causal-ledger.md).
+> Architectures with a single deterministic core: [single-core architecture](single-core-architecture.md)
+> (Chinese) reviews the external evidence and freezes `harness.core` as the one core spine. Its
+> decision record is [ADR 0003](adr/0003-single-core-spine.md), which supersedes the shadow-ledger
+> route in [ADR 0001](adr/0001-causal-ledger.md) and [ADR 0002](adr/0002-incremental-causal-kernel.md).
+> The Arena/CTF path now runs on the core; `harness run` and `harness tsec` keep the v2 write path
+> until separate slices migrate them.
 
 The project-wide engineering principles are in [first-principles.md](first-principles.md).
 
@@ -20,20 +20,22 @@ the Agent-facing cognition layer and the agent-side architecture as a whole
 are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 
 - `runtime/`: application-level composition, solver initialization, run state.
-- `kernel/`: narrow causal write ports. `LedgerAppender` is the trace-to-ledger seam; kernel code
-  does not import infrastructure adapters or decide Run outcomes. `ActionAuthority` now models
-  durable admission, budget reservation, dispatch, settlement, unknown severity and reconciliation
-  in `harness.kernel.action` over that same append-only store. It is not yet consumed by Gateway, Orchestrator or
-  BenchmarkRunner; v2 remains the production path.
+- `core/`: the single core spine. One append-only log, one effect-admission port, one typed
+  evidence/verdict port, one pure stop law, one loop and one read model. It imports only the
+  standard library and itself, so it cannot become a hidden second write path; adapters depend on
+  it, never the reverse. See [single-core architecture](single-core-architecture.md).
 - `world/`: domain state, event storage, snapshots, retrieval. No benchmark or HTTP dependencies.
 - `benchmark/`: externally provisioned challenge lifecycle, submissions and adapters.
+  `core_session.py` translates Pi events into core events and `core_arena.py` drives one Arena case
+  on the core; `arena_runner.py` composes them.
 - `agent.py`, `session.py`, `pi_*.py`: agent/session integration and infrastructure.
 - `tool_adapter.py`: domain-neutral async tool plugin contract; concrete tools are explicitly selected by application composition and remain subject to Gateway authorization.
 - `solver_loop.py`, `solver_policy.py`: the interactive solver loop and the pure external stop
-  law (budget/wall clock). `action_verifier.py`: authorized action verification.
-  Cognition belongs to the Agent, which keeps its own notes and reads markdown knowledge roots.
-- `ledger.py`: append-only SQLite causal ledger, hash chain, trace adapter and replay comparison.
-  It is a shadow of the v2 trace in M1, not a production source of truth.
+  law (budget/wall clock), which delegates to `core.law`. `action_verifier.py`: authorized action
+  verification. Cognition belongs to the Agent, which keeps its own notes and reads markdown
+  knowledge roots.
+- `trace.py`: the v2 trace record for the unmigrated `harness run` / `harness tsec` paths. The core
+  log, not a shadow ledger, is authoritative on the Arena path.
 - `orchestrator.py`: local-run lifecycle and environment integration.
 
 The first extraction is `runtime.bootstrap_solver`. Both local runs and
@@ -61,24 +63,15 @@ The control plane, worker queue, coordination blackboard and other open-loop
 subsystems were removed during the control-spine simplification; the package is
 now the closed loop plus its composition points.
 
-## Causal ledger shadow (M0/M1)
+## Removed: the shadow ledger (M0/M1)
 
-Every Run can carry a `ledger.db` beside its existing v2 artifacts. `TraceRecorder` writes the v2
-trace line first, then mirrors the same event through `harness.kernel.LedgerAppender` into the
-ledger under store schema `harness/ledger-store/v1` and event schema `harness/ledger-event/v1`.
-`SQLiteLedgerAppender` owns the concrete `LedgerStore`; batches append under one transaction and
-roll back completely on conflict. The ledger is append-only, uses WAL with `synchronous=FULL`, and
-verifies contiguous sequence numbers and a SHA-256 hash chain.
-The chain detects accidental corruption and projection drift; it is not a cryptographic defense
-against host administrators.
-
-The shadow is enabled by default and can be disabled per process with `HARNESS_LEDGER_SHADOW=0`.
-A ledger error never changes the Run status or `result.json`: the first failure writes
-`ledger.error.json` and disables further shadow appends for that recorder. After terminal result
-persistence, best-effort replay compares terminal, objective, action, budget and submission state
-with v2 and writes `ledger.comparison.json`. World, Context, Result, Progress and Checkpoint still
-read only their v2 sources. See [ADR 0001](adr/0001-causal-ledger.md) for the shadow contract and
-[ADR 0002](adr/0002-incremental-causal-kernel.md) for the Stage 0-1 appender seam and rollback rule.
+ADR 0001 and ADR 0002 introduced `harness.ledger` and `harness.kernel.appender` as a shadow of the
+v2 trace, and `harness.kernel.action` as a durable action authority. No read path ever consumed the
+shadow, and no production path ever called the action authority: it duplicated the core's admission,
+reservation, unknown reconciliation and hash chaining. [ADR 0003](adr/0003-single-core-spine.md)
+supersedes both and deletes `harness.kernel`, `harness.ledger` and the shadow-ledger environment
+switch. The v2 trace written by `TraceRecorder` remains the record for `harness run` and
+`harness tsec`; the core log is authoritative on the Arena path.
 
 ## Enforced dependency direction
 
@@ -117,11 +110,10 @@ change the environment, SDK or teardown semantics. Runtime result persistence
 and world projections are shared, but resource ownership stays with the
 individual run entry points.
 
-## Minimal core spine (`harness.core`)
+## The core spine (`harness.core`)
 
-`harness.core` is the irreducible part of the Harness, implemented as an opt-in
-package beside the v2 write path: one append-only log, one effect admission
-port, one typed evidence/verdict port, one pure stop law, one loop and one read
+`harness.core` is the irreducible part of the Harness and the only core: one append-only log, one
+effect admission port, one typed evidence/verdict port, one pure stop law, one loop and one read
 model. It does not plan, rank, steer or grade.
 
 | Module | Single responsibility |
@@ -150,10 +142,11 @@ Rules enforced by tests (`tests/test_core_*.py`):
 - The loop stops only on an external bound: cancel, authorized objective
   verdict, unsafe unknown, deadline, budget exhaustion or the provider-refusal
   ceiling.
-- The core has its own 2,000-line / 8-module budget, and the package ceilings
-  were raised by exactly this slice; they must be ratcheted back down when the
-  v2 write path it replaces is deleted.
+- The core has its own 2,000-line / 8-module budget. It is in the frozen control spine because the
+  Arena path reaches it (`benchmark.core_session`, `benchmark.core_arena`,
+  `benchmark.arena_runner`).
 
-Status: implemented and tested; **not yet wired** into `harness run` or the
-benchmark runners. ADR 0001/0002 and the v2 read path remain authoritative
-until a run path is migrated and its old authority deleted.
+Status: implemented and tested; **wired into the Arena/CTF path** and delegated to by
+`harness.solver_policy` for the stop law. `harness run` and `harness tsec` keep the v2 write path
+until separate slices migrate them with their own fault-injection acceptance. See
+[single-core architecture](single-core-architecture.md).

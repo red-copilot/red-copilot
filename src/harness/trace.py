@@ -10,19 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .kernel import LedgerAppender, SQLiteLedgerAppender
-from .ledger import (
-    LEDGER_SHADOW_ERROR_SCHEMA_VERSION,
-    ledger_db_path,
-    shadow_ledger_enabled,
-    write_ledger_comparison,
-)
-
 MAX_TRACE_EVENT_BYTES = 256 * 1024
 MAX_TRACE_STRING_CHARS = 16 * 1024
-# Shadow-ledger batching: buffered trace events drain as one atomic batch at
-# this threshold, and always before finalize compares the replay.
-SHADOW_LEDGER_FLUSH_EVENTS = 64
 _SENSITIVE_KEY = re.compile(
     r"(?:^|[_-])(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|"
     r"password|passwd|secret|credential|cookie|token)(?:$|[_-])",
@@ -121,93 +110,12 @@ class TraceRecorder:
         path: Path,
         run_id: str,
         task_id: str,
-        *,
-        shadow_ledger: bool | None = None,
-        ledger_path: Path | None = None,
-        ledger_appender: LedgerAppender | None = None,
     ) -> None:
         self.path = path
         self.run_id = _redact_string(run_id)
         self.task_id = _redact_string(task_id)
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.ledger_error: str | None = None
-        self._ledger_path = ledger_path or ledger_db_path(self.path)
-        self._ledger: LedgerAppender | None = None
-        self._shadow_pending: list[dict[str, Any]] = []
-        if shadow_ledger if shadow_ledger is not None else shadow_ledger_enabled():
-            if ledger_appender is not None:
-                self._ledger = ledger_appender
-            else:
-                try:
-                    self._ledger = SQLiteLedgerAppender(self._ledger_path)
-                except Exception as exc:  # noqa: BLE001 - shadowing must never fail a run
-                    self._record_ledger_error(exc)
-
-    def _record_ledger_error(self, exc: BaseException) -> None:
-        if self.ledger_error is not None:
-            return
-        self.ledger_error = f"{type(exc).__name__}: {_redact_string(str(exc))[:1024]}"
-        _logger.warning("shadow ledger unavailable: %s", self.ledger_error)
-        warning = {
-            "schema_version": LEDGER_SHADOW_ERROR_SCHEMA_VERSION,
-            "error_type": type(exc).__name__,
-            "message": _redact_string(str(exc))[:1024],
-        }
-        try:
-            (self.path.parent / "ledger.error.json").write_text(
-                json.dumps(warning, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError:
-            _logger.warning("could not write shadow ledger warning artifact")
-
-    def _append_shadow(self, event: dict[str, Any]) -> None:
-        if self._ledger is None:
-            return
-        # Bounded batching: the shadow mirrors the trace for replay
-        # equivalence measurement, so a crash losing the buffered tail of a
-        # non-authoritative ledger costs nothing, while one atomic batch per
-        # 64 events removes several WAL fsyncs from every agent event.
-        self._shadow_pending.append(event)
-        if len(self._shadow_pending) >= SHADOW_LEDGER_FLUSH_EVENTS:
-            self._flush_shadow_locked()
-
-    def _flush_shadow_locked(self) -> None:
-        """Drain the pending batch. The trace lock must already be held."""
-        if self._ledger is None or not self._shadow_pending:
-            return
-        pending = self._shadow_pending
-        self._shadow_pending = []
-        try:
-            self._ledger.append_batch(pending)
-        except Exception as exc:  # noqa: BLE001 - shadowing must never fail a run
-            ledger = self._ledger
-            self._ledger = None
-            if ledger is not None:
-                try:
-                    ledger.close()
-                except Exception as close_exc:  # noqa: BLE001 - preserve the run
-                    _logger.warning("could not close failed shadow ledger: %s", close_exc)
-            self._record_ledger_error(exc)
-
-    def flush_shadow(self) -> None:
-        """Persist buffered shadow events now; safe to call at any time."""
-        with self._lock:
-            self._flush_shadow_locked()
-
-    def finalize_shadow(self, run_dir: Path) -> dict[str, Any] | None:
-        """Verify and compare the shadow ledger without affecting the run."""
-        with self._lock:
-            self._flush_shadow_locked()
-        if self._ledger is None:
-            return None
-        try:
-            self._ledger.verify()
-            return write_ledger_comparison(self._ledger.path, run_dir)
-        except Exception as exc:  # noqa: BLE001 - comparison is diagnostic only
-            self._record_ledger_error(exc)
-            return None
 
     def emit(
         self,
@@ -248,5 +156,4 @@ class TraceRecorder:
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
         with self._lock, self.path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-            self._append_shadow(event)
         return emitted_id

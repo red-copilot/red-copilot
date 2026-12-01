@@ -5,12 +5,18 @@ cognition. Control therefore stops only on external limits - a budget ceiling
 or an explicitly configured provider-refusal ceiling - never because the
 Harness inferred that the Agent was repeating itself, making no progress, or
 using a tool too slowly. Refusal counting observes the provider, not the task.
+
+The law itself has exactly one implementation: :func:`harness.core.law.stop_decision`.
+This module is the solver-facing adapter that keeps the historical
+``SolverDecision`` shape and reason strings.
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from enum import StrEnum
+
+from .core.law import Bounds, SolverAction as CoreAction
+from .core.law import stop_decision
 
 
 class SolverAction(StrEnum):
@@ -24,29 +30,30 @@ class SolverDecision:
     reason: str
 
 
+# The core law names "continue" as ``within_bounds``; the solver loop has always
+# emitted ``no_control_action_required`` in its trace and tests.
+_REASON_ALIASES = {"within_bounds": "no_control_action_required"}
+
+
 def decide_solver_action(
     *,
     remaining_budget_fraction: float = 1.0,
     consecutive_refusals: int = 0,
     max_consecutive_refusals: int = 0,
 ) -> SolverDecision:
-    """Return the externally bounded stop decision."""
-    if not math.isfinite(remaining_budget_fraction):
-        raise ValueError("remaining budget fraction must be finite")
-    if (
-        not isinstance(consecutive_refusals, int)
-        or isinstance(consecutive_refusals, bool)
-        or consecutive_refusals < 0
-    ):
-        raise ValueError("consecutive_refusals must be a non-negative integer")
-    if (
-        not isinstance(max_consecutive_refusals, int)
-        or isinstance(max_consecutive_refusals, bool)
-        or max_consecutive_refusals < 0
-    ):
-        raise ValueError("max_consecutive_refusals must be a non-negative integer")
-    if remaining_budget_fraction <= 0:
-        return SolverDecision(SolverAction.STOP, "budget_exhausted")
-    if max_consecutive_refusals and consecutive_refusals >= max_consecutive_refusals:
-        return SolverDecision(SolverAction.STOP, "provider_refusal")
-    return SolverDecision(SolverAction.CONTINUE, "no_control_action_required")
+    """Return the externally bounded stop decision.
+
+    Invalid input fails closed in the core law (``ValueError``), exactly as this
+    function used to.
+    """
+    decision = stop_decision(
+        Bounds(
+            remaining_budget_fraction=remaining_budget_fraction,
+            consecutive_refusals=consecutive_refusals,
+            max_consecutive_refusals=max_consecutive_refusals,
+        )
+    )
+    action = (
+        SolverAction.STOP if decision.action is CoreAction.STOP else SolverAction.CONTINUE
+    )
+    return SolverDecision(action, _REASON_ALIASES.get(decision.reason, decision.reason))

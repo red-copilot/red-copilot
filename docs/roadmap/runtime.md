@@ -10,30 +10,17 @@ State: `runtime.lifecycle.RunLifecycle` is wired into both run paths and rejects
 ### RUN-02 [~] P0 — Crash-safe checkpoints and action reconciliation
 Deliver: durable agent cursor, World revision, budget, feedback cursor and in-flight action IDs plus a recovery protocol for the dispatch/effect/feedback/checkpoint crash windows. This is not an exactly-once resume guarantee.
 Accept: fault-injection tests at every boundary; unknown effects never auto-retried; mismatched or corrupt checkpoints detected; no double billing or duplicate events.
-State: per-event checkpoints (`harness/checkpoint/v2` with atomic fsync of file and directory), `--resume-run` for Pi RPC, durable progress ledger, optimistic revision checks and operator reconciliation under a per-run cross-process lock are implemented. `persist_control_state` commits the checkpoint before the progress projection, and recovery accepts exactly one event of progress-ahead skew (traced as `run.recovery.skew`) while any wider or reverse mismatch fails closed; evidence is in `tests/test_checkpoint.py`. The kernel action authority now models admission, reservation, dispatch, settlement, unknown severity and reconciliation over the append-only ledger; Gateway, Orchestrator and BenchmarkRunner do not consume it yet, so v2 remains the production path. Evidence: `tests/test_kernel_action.py` covers authoritative denial, shadow degradation, immutable lease fencing, unknown-scope blocking, serialized budget admission, idempotent settlement, strict replay/tamper rejection, pending-dispatch recovery and reopen replay. Outstanding: production wiring plus the Docker-backed recovery fault matrix.
+State: per-event checkpoints (`harness/checkpoint/v2` with atomic fsync of file and directory), `--resume-run` for Pi RPC, durable progress ledger, optimistic revision checks and operator reconciliation under a per-run cross-process lock are implemented. `persist_control_state` commits the checkpoint before the progress projection, and recovery accepts exactly one event of progress-ahead skew (traced as `run.recovery.skew`) while any wider or reverse mismatch fails closed; evidence is in `tests/test_checkpoint.py`. Action admission, budget reservation, dispatch, settlement, unknown severity and reconciliation now live once, in `harness.core.effect` (`tests/test_core_effect.py`); the Arena path consumes them through `harness.benchmark.core_session`. `harness run` and `harness tsec` still use the v2 checkpoint and progress projections, so their migration is the outstanding work.
 
-M1 causal shadow ledger (2026-10-22). Added `harness.ledger` as an append-only SQLite WAL store
-beside each Run, with monotonic sequence numbers, a SHA-256 hash chain, trust-tier provenance and a
-best-effort replay comparison after terminal persistence. Ledger failures are isolated to
-`ledger.error.json` and cannot alter the Run status or `result.json`. v2 trace, World, Context,
-Result, Progress and Checkpoint reads remain authoritative; M2 is not started. Evidence:
-`tests/test_ledger.py`, `tests/test_smoke.py`, and the frozen contract in
-[ADR 0001](../adr/0001-causal-ledger.md); targeted `pytest` run passed 31 tests and the full suite
-passed 513 tests with one Starlette/httpx deprecation warning. The Docker-backed recovery fault
-matrix and a live TSec sweep remain unexecuted.
+Single core spine (2026-12-01). Deleted the shadow ledger (`harness.ledger`, `harness.kernel.appender`) and the unwired `harness.kernel.action` authority: no read path consumed the shadow and no production path called the action authority, while both duplicated `harness.core`'s admission, reservation, unknown reconciliation and hash chaining. [ADR 0003](../adr/0003-single-core-spine.md) supersedes ADR 0001/0002. `TraceRecorder` now writes only `trace.jsonl`; the `ledger.db`, `ledger.error.json`, `ledger.comparison.json` artefacts and the shadow-ledger environment switch are gone. Evidence: `tests/test_core_*.py`, `tests/test_architecture.py`, `tests/test_control_metrics.py` (re-measured ceilings). Outstanding: migrating `harness run`/`harness tsec` and the Docker-backed five-window crash matrix.
 
-Stage 0-1 of the incremental causal-kernel refactor is implemented. `TraceRecorder` now writes
-shadow events through the `harness.kernel.LedgerAppender` port; `SQLiteLedgerAppender` delegates to
-the append-only store, and `LedgerStore.append_batch` commits or rolls back a batch atomically. The
-v2 trace remains the production read path and M2 is not started. Evidence:
-`tests/test_ledger.py`, `tests/test_ledger_baseline.py`, `tests/test_kernel_appender.py`,
-`tests/test_trace_appender.py`, `tests/test_architecture.py`, `tests/test_control_metrics.py`; the
-frozen decision is [ADR 0002](../adr/0002-incremental-causal-kernel.md). Verification at this stage:
-the focused kernel/architecture matrix passed 50 tests in 3.92s; the full suite passed 533 tests in
-32.39s with one existing Starlette/httpx deprecation warning; `ruff check .` and `git diff --check`
-were clean. The 10,000-event baseline measured 866.330 appended events/s (11,542.951ms append),
-165.376ms verification, 178.002ms projection and a 4,304,896-byte ledger. M1 remains shadow and M2
-has not started.
+M1 causal shadow ledger and the Stage 0-1 appender seam (2026-10-22, superseded 2026-12-01). They
+added an append-only SQLite WAL store beside each Run with monotonic sequence numbers, a SHA-256 hash
+chain, trust-tier provenance and a replay comparison, plus the trace-to-ledger appender port. v2
+trace, World, Context, Result, Progress and Checkpoint reads stayed authoritative. The shadow never
+had a read path, and the single-core slice deleted it together with the unwired action authority
+([ADR 0003](../adr/0003-single-core-spine.md)); this entry is historical and its tests no longer
+exist. The Docker-backed recovery fault matrix and a live TSec sweep remain unexecuted.
 
 ### RUN-03 [x] P1 — Event processing and bounded autonomy
 Deliver: persisted event identity for dedupe, stable ordering and world-event revisions, plus a pure external stop decision that never infers replanning or exhaustion from Agent behavior.

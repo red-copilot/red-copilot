@@ -1,6 +1,6 @@
 # ADR 0002: Introduce the incremental causal-kernel appender seam
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0003](0003-single-core-spine.md)
 - **Date:** 2026-10-23
 - **Scope:** Migration Stage 0-1
 - **Related designs:**

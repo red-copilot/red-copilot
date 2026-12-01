@@ -19,8 +19,22 @@ DOC_PATHS = (REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").rglob("*.md")
 HISTORICAL_PATH_REFERENCES = frozenset(
     {
         "docker/pi-kali/README.md",
+        # ADR 0003 deleted the shadow ledger and its tests; the superseded ADRs
+        # and design plans still name them as history.
+        "src/harness/ledger.py",
+        "src/harness/kernel/__init__.py",
+        "src/harness/kernel/appender.py",
+        "src/harness/kernel/action.py",
+        "tests/test_ledger.py",
+        "tests/test_ledger_baseline.py",
+        "tests/test_kernel_appender.py",
+        "tests/test_kernel_action.py",
+        "tests/test_trace_appender.py",
     }
 )
+
+# Environment variables that only appear in historical/superseded documents.
+HISTORICAL_ENVIRONMENT_VARIABLES = frozenset({"HARNESS_LEDGER_SHADOW"})
 
 PATH_REFERENCE = re.compile(
     r"`((?:agents|benchmarks|docker|docs|knowledge|prompts|schemas|skills|src|tests)/"
@@ -55,6 +69,12 @@ HISTORICAL_MODULE_REFERENCES = frozenset(
         "harness.failures",
         "harness.tool_plugins",
         "harness.benchmark.zc_adapter",
+        # Superseded by ADR 0003: the shadow ledger and the unwired action
+        # authority were deleted, so historical notes still name them.
+        "harness.ledger",
+        "harness.kernel",
+        "harness.kernel.action",
+        "harness.kernel.appender",
     }
 )
 
@@ -135,6 +155,8 @@ def test_documented_environment_variables_exist_in_the_package() -> None:
     missing: list[str] = []
     for path, text in _document_texts().items():
         for variable in ENVIRONMENT_VARIABLE.findall(text):
+            if variable in HISTORICAL_ENVIRONMENT_VARIABLES:
+                continue
             if variable not in source:
                 missing.append(f"{path.relative_to(REPO_ROOT)}: {variable}")
 

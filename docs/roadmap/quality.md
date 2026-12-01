@@ -44,15 +44,13 @@ task. `harness preflight` correctly reports not-ready because `OPENAI_API_KEY` i
 model or TSec sweep was run. The removed CLI flags and narrowed stop law are public-contract
 changes and require maintainer review before merge.
 
-M0/M1 causal ledger shadow (2026-10-22). Added the deliberate control-spine module
+M0/M1 causal ledger shadow (2026-10-22, superseded 2026-12-01). The shadow store and the unwired
+kernel action authority were deleted when `harness.core` became the single core
+([ADR 0003](../adr/0003-single-core-spine.md)); the entry is kept only for history. It had added
 `harness.ledger`, an append-only SQLite WAL store with a SHA-256 hash chain, trace-to-record and
-replay adapters, and a terminal `ledger.comparison.json` diagnostic. The package ceiling was
-re-measured from the tree and set to 58 modules / 16,685 source lines. The public contract, trust
-tiers, hash-chain limitation, failure isolation and `HARNESS_LEDGER_SHADOW=0` rollback are frozen in
-[ADR 0001](../adr/0001-causal-ledger.md). Validation: `.venv/bin/python -m ruff check .` clean;
-targeted architecture/docs/control/ledger/smoke suite 31 passed; full `.venv/bin/python -m pytest -q`
-513 passed with one Starlette/httpx deprecation warning. v2 remains the production read path, M2 is
-not started, and no live Docker recovery matrix or TSec sweep was run.
+replay adapters, and a terminal comparison diagnostic, and raised the package ceiling to
+58 modules / 16,685 source lines. No read path ever consumed it. The single-core slice re-measured
+the ceilings downward after the deletion.
 
 QA gate hardening (2026-11-25). B0 of the quality sprint added `tests/conftest.py` with
 `require_docker` and `require_bwrap` probes, so tests that need those runtimes skip instead
@@ -85,7 +83,7 @@ Defensive-branch prune (2026-12-01). Audited every `except Exception/BaseExcepti
 duck-typed fallback in `src/harness` against the only test that matters here: which reachable local
 failure mode does this compensate? The 64 broad handlers stayed, because each one is a real
 boundary - a setup failure still has to leave a result, teardown must not lose the terminal
-artifact, the ledger shadow must never fail a run, and the TSec/Arena/SDK handlers classify an
+artifact, and the TSec/Arena/SDK handlers classify an
 external platform. What went is code with no reachable failure mode: `record_intent` and
 `record_verification` no longer accept an untyped mapping (`hasattr(..., "model_dump") else
 dict(...)`) now that `TypedACI` and `ActionVerifier` are the only producers, the dead

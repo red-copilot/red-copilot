@@ -1,6 +1,6 @@
 # ADR 0001: Add a causal ledger in shadow mode
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0003](0003-single-core-spine.md)
 - **Date:** 2026-10-22
 - **Scope:** Migration stages M0 and M1
 - **Related design:** [First-principles architecture v3](../superpowers/specs/2026-10-22-first-principles-architecture-design.md)

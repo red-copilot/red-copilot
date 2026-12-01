@@ -14,7 +14,7 @@ from typing import Any, AsyncIterator, Callable, Mapping, Protocol
 from .effect import Amounts, Effects, InvalidTransition
 from .events import NewEvent, TrustViolation
 from .evidence import Verdict, VerdictAuthority
-from .law import Bounds, SolverAction, stop_decision
+from .law import Bounds, Decision, SolverAction, stop_decision
 from .log import EventLog
 from .view import RunView, build_view
 
@@ -92,13 +92,12 @@ class CoreLoop:
         self._refusals = 0
         self._turn_boundary = False
         self._delivered = 0
+        self._processed = 0
+        self._recovered: tuple[str, ...] = ()
 
-    async def run(self, session: Session) -> RunResult:
-        records = self.log.records()
-        view = self._view()
-        if view.terminal_reason is not None:
-            return RunResult(self.run_id, view.terminal_reason, view, 0, ())
-        if not records:
+    def open(self) -> tuple[str, ...]:
+        """Open the log and reconcile in-flight work. Idempotent on reopen."""
+        if not self.log.records():
             self.log.append(
                 NewEvent(
                     kind="run.opened",
@@ -111,12 +110,43 @@ class CoreLoop:
         if self.lease_id is None:
             self.lease_id = self.effects.issue_lease("attempt_1").lease_id
         self._started = self.clock()
+        return recovered
 
-        processed = 0
+    def ingest(self, raw: Any) -> str | None:
+        """Record one untrusted event and apply its effect on the authority.
+
+        Callers that drive turns themselves use this instead of ``run``; the
+        stop law is then consulted with ``decision``.
+        """
+        return self._ingest(raw)
+
+    def decision(self) -> Decision:
+        """The current stop decision over the externally observable bounds."""
+        return stop_decision(self._bounds(self._view()))
+
+    def terminate(self, reason: str) -> RunResult:
+        """Append the terminal record once and return the settled view."""
+        self._terminate(reason)
+        view = self._view()
+        return RunResult(self.run_id, reason, view, self._processed, self._recovered)
+
+    def view(self) -> RunView:
+        return self._view()
+
+    def deliver(self, session: Session) -> Any:
+        """Render and deliver the current context; returns the awaitable."""
+        return self._deliver(session, self._view())
+    async def run(self, session: Session) -> RunResult:
+        view = self._view()
+        if view.terminal_reason is not None:
+            return RunResult(self.run_id, view.terminal_reason, view, 0, ())
+        recovered = self.open()
+        self._recovered = recovered
+        self._processed = 0
         reason = "session_ended"
         try:
             async for raw in session.events():
-                processed += 1
+                self._processed += 1
                 denial = self._ingest(raw)
                 view = self._view()
                 if denial is not None or self._turn_boundary:
@@ -130,10 +160,9 @@ class CoreLoop:
             self._terminate("harness_error")
             await session.close("harness_error")
             raise
-        self._terminate(reason)
-        view = self._view()
+        result = self.terminate(reason)
         await session.close(reason)
-        return RunResult(self.run_id, reason, view, processed, recovered)
+        return result
 
     # -- ingest ---------------------------------------------------------
     def _ingest(self, raw: Any) -> str | None:
