@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from ..secureio import fsync_directory
 from .models import KIND_COLLECTIONS, WorldEvent, WorldObjectKind, WorldSnapshot
 from .reducer import WorldReducer
 from .repository import WorldConflictError
@@ -19,16 +20,6 @@ def _write_text_fsync(path: Path, data: str) -> None:
         handle.write(data)
         handle.flush()
         os.fsync(handle.fileno())
-
-
-def _fsync_directory(path: Path) -> None:
-    if not hasattr(os, "O_DIRECTORY"):
-        return
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 class SQLiteWorldRepository:
@@ -425,7 +416,7 @@ class SQLiteWorldRepository:
                 )
                 os.replace(temp_events, self.export_event_path)
                 os.replace(temp_snapshot, self.snapshot_path)
-                _fsync_directory(self.export_event_path.parent)
+                fsync_directory(self.export_event_path.parent)
                 connection.execute("COMMIT")
             except Exception:
                 connection.execute("ROLLBACK")

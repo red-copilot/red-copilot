@@ -14,6 +14,7 @@ from ..progress import (
     STEER_BUCKETS,
     empty_steer_counts,
 )
+from ..secureio import fsync_directory
 from ..trace import TraceRecorder
 
 
@@ -177,11 +178,7 @@ def persist_run_result(*, run_dir: Path, trace: TraceRecorder, result: dict[str,
             if existing != payload:
                 raise RuntimeError("terminal result already exists with different content")
         if created:
-            directory_fd = os.open(run_dir, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            fsync_directory(run_dir)
     finally:
         temporary.unlink(missing_ok=True)
     if not created:

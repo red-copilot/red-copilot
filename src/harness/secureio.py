@@ -10,6 +10,22 @@ from typing import IO, Literal, overload
 _DEFAULT_READ_LIMIT = 64 * 1024 * 1024
 
 
+def fsync_directory(path: Path) -> None:
+    """Persist a directory entry update after an atomic rename.
+
+    Refuses on a platform that cannot fsync a directory instead of silently
+    skipping the step: the caller is asking for a durability guarantee, and a
+    platform without ``O_DIRECTORY`` cannot provide it.
+    """
+    if not hasattr(os, "O_DIRECTORY"):
+        raise OSError("platform does not support directory fsync")
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 @overload
 def open_regular_file(
     path: Path,

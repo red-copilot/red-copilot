@@ -120,7 +120,7 @@ def run_summary(
         {
             "kind": kind,
             "id": record.id,
-            "type": getattr(record, "type", ""),
+            "type": record.type,
             "trust": record.provenance.epistemic_status,
             "detail": _bounded(
                 getattr(record, "statement", None)

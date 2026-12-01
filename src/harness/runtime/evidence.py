@@ -85,14 +85,14 @@ def persist_objective_verdict(
         try:
             fd = os.open(
                 filename,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=directory_fd,
             )
         except FileExistsError:
             fd = os.open(
                 filename,
-                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                os.O_RDONLY | os.O_NOFOLLOW,
                 dir_fd=directory_fd,
             )
             try:
@@ -151,7 +151,7 @@ def persist_objective_verdict(
 
 
 def _open_evidence_directory(run_dir: Path) -> int:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     current_fd = os.open(run_dir, flags)
     try:
         for component in ("evidence", "sha256"):

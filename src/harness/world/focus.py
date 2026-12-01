@@ -142,7 +142,7 @@ def _recency_bonus(snapshot: WorldSnapshot, kinds: tuple[str, ...]) -> dict[str,
         record
         for kind in kinds
         for record in getattr(snapshot, KIND_COLLECTIONS[kind]).values()
-        if getattr(record, "observed_at", None) is not None
+        if record.observed_at is not None
     ]
     dated.sort(key=lambda record: (record.observed_at, record.id), reverse=True)
     if not dated:

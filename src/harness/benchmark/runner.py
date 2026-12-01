@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from ..agent import AgentResult, AgentRunContext, build_agent_adapter
 from ..models import AgentSpec, BudgetSpec, TaskSpec
-from ..session import AgentObservation
+from ..session import AgentObservation, AgentSession
 from ..solver_loop import missing_summary_sections
 from ..trace import TraceRecorder, sanitize_observability_data
 from ..verification import ObservationRecord
@@ -231,17 +231,13 @@ def _executor_summary(runtimes: Sequence[_ExecutorRuntime]) -> list[dict[str, An
     return [grouped[key] for key in sorted(grouped, key=_summary_key)]
 
 
-async def _session_identity(session: Any) -> str | None:
+async def _session_identity(session: AgentSession) -> str | None:
     """Best-effort Agent session id for the restart trace."""
-    get_checkpoint = getattr(session, "checkpoint", None)
-    if not callable(get_checkpoint):
-        return None
     try:
-        cursor = await get_checkpoint()
+        cursor = await session.checkpoint()
     except Exception:  # noqa: BLE001 - identity is telemetry, not control
         return None
-    identity = getattr(cursor, "session_id", None)
-    return identity if isinstance(identity, str) and identity else None
+    return cursor.session_id or None
 
 
 def _archive_session_transcript(*, workspace: Path, attempt: int) -> None:

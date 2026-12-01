@@ -20,7 +20,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..secureio import read_regular_text
+from ..secureio import fsync_directory, read_regular_text
 
 _logger = logging.getLogger(__name__)
 
@@ -115,7 +115,7 @@ class FileCheckpointStore:
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(tmp_name, self.path)
-            _fsync_directory(self.path.parent)
+            fsync_directory(self.path.parent)
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
@@ -141,17 +141,6 @@ class FileCheckpointStore:
         return RunCheckpoint.model_validate(data)
 
 
-def _fsync_directory(path: Path) -> None:
-    """Persist the directory entry update after an atomic checkpoint rename."""
-    if not hasattr(os, "O_DIRECTORY"):
-        return
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _write_reconciliation_report(path: Path, reconciliation: ActionReconciliation) -> None:
     payload = reconciliation.model_dump_json(indent=2) + "\n"
     descriptor, temporary_name = tempfile.mkstemp(
@@ -163,7 +152,7 @@ def _write_reconciliation_report(path: Path, reconciliation: ActionReconciliatio
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary_name, path)
-        _fsync_directory(path.parent)
+        fsync_directory(path.parent)
     finally:
         if os.path.exists(temporary_name):
             os.unlink(temporary_name)

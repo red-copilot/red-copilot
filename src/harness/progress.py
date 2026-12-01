@@ -9,9 +9,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from .agent_events import ActionIntentPayload
 from .budget import USAGE_DIMENSION_SOURCES, exceeded_usage_dimension
+from .secureio import fsync_directory
 from .session import AgentEvent
-from .verification import AuthorizedObjectiveVerdict, VerifierRegistry
+from .verification import ActionVerdict, AuthorizedObjectiveVerdict, VerifierRegistry
 
 # A long single session degrades: the transcript grows, noise crowds out the
 # signal, and the Agent starts re-deriving what it already knew. These are the
@@ -349,18 +351,12 @@ class ProgressLedger(BaseModel):
         self.tool_calls_at_last_restart = self.tool_calls
         self.context_tokens_at_restart = self.context_tokens_final
 
-    def record_intent(self, intent: Any) -> None:
-        data = intent.model_dump(mode="json") if hasattr(intent, "model_dump") else dict(intent)
-        self.action_intent = data
-        skill_id = data.get("skill_id")
-        if isinstance(skill_id, str) and skill_id:
-            self.action_intent["skill_id"] = skill_id
-        subgoal = data.get("subgoal_id")
-        if isinstance(subgoal, str) and subgoal:
-            self.current_subgoal = subgoal
-        expected = data.get("expected_observations") or []
+    def record_intent(self, intent: ActionIntentPayload) -> None:
+        self.action_intent = intent.model_dump(mode="json")
+        if intent.subgoal_id:
+            self.current_subgoal = intent.subgoal_id
         self.expected_observation = (
-            str(expected[0]) if isinstance(expected, list) and expected else None
+            intent.expected_observations[0] if intent.expected_observations else None
         )
         self.actual_observation = None
 
@@ -404,12 +400,8 @@ class ProgressLedger(BaseModel):
             self.no_progress_count += 1
             self.unconfirmed_progress += 1
 
-    def record_verification(self, verification: Any) -> None:
-        data = (
-            verification.model_dump(mode="json")
-            if hasattr(verification, "model_dump")
-            else dict(verification)
-        )
+    def record_verification(self, verification: ActionVerdict) -> None:
+        data = verification.model_dump(mode="json")
         self.last_verification = data
         status = data.get("status")
         if status == "verified":
@@ -582,12 +574,7 @@ class ProgressLedger(BaseModel):
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary_name, path)
-            if hasattr(os, "O_DIRECTORY"):
-                directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
+            fsync_directory(path.parent)
         finally:
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)

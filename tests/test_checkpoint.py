@@ -18,6 +18,7 @@ from harness.runtime.checkpoint import (
     reconcile_pending_actions,
     save_session_checkpoint,
 )
+from harness.secureio import fsync_directory
 from harness.session import AgentCheckpoint
 from harness.trace import TraceRecorder
 
@@ -138,6 +139,32 @@ def test_checkpoint_disk_full_during_sync_preserves_previous_record(
     assert error.value.errno == errno.ENOSPC
     assert store.load() == initial
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_directory_fsync_refuses_when_the_platform_cannot_do_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A durability step the platform cannot honour must fail, not silently skip."""
+    monkeypatch.delattr(os, "O_DIRECTORY")
+
+    with pytest.raises(OSError, match="directory fsync"):
+        fsync_directory(tmp_path)
+
+
+def test_checkpoint_fsyncs_the_parent_after_the_atomic_replace(
+    tmp_path: Path, monkeypatch
+) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(
+        "harness.runtime.checkpoint.fsync_directory", lambda path: synced.append(path)
+    )
+    store = FileCheckpointStore(tmp_path / "run" / "checkpoint.json")
+
+    store.save(RunCheckpoint(run_id="run-a", world_revision=1, event_offset=3, feedback_offset=0))
+
+    assert synced == [store.path.parent]
+
+
 def test_progress_ledger_write_is_atomic_on_replace_failure(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "progress.json"
     prior = ProgressLedger(verified_actions=1)

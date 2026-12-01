@@ -904,7 +904,7 @@ class SolverLoop:
         ]
         facts: list[str] = list(self.progress.confirmed_facts)
         for observation in sorted(snapshot.observations.values(), key=lambda item: item.id):
-            trust = getattr(observation.provenance, "epistemic_status", "unclassified")
+            trust = observation.provenance.epistemic_status
             if trust not in {"evidence", "verified"}:
                 continue
             summary = observation.content.get("summary")
@@ -920,8 +920,7 @@ class SolverLoop:
             item
             for item in sorted(snapshot.hypotheses.values(), key=lambda item: item.id)
             if item.status in {"refuted", "superseded"}
-            and getattr(item.provenance, "epistemic_status", "unclassified")
-            in {"evidence", "verified"}
+            and item.provenance.epistemic_status in {"evidence", "verified"}
         ]
         lines.extend(
             f"- [{item.status}] {item.statement}" for item in ruled_out[:CONTEXT_BRIEF_RULED_OUT]
@@ -933,8 +932,7 @@ class SolverLoop:
             item
             for item in sorted(snapshot.hypotheses.values(), key=lambda item: item.id)
             if item.status in {"refuted", "superseded"}
-            and getattr(item.provenance, "epistemic_status", "unclassified")
-            not in {"evidence", "verified"}
+            and item.provenance.epistemic_status not in {"evidence", "verified"}
         ]
         if unconfirmed:
             lines.extend(

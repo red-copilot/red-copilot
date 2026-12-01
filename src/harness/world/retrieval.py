@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from .models import WorldSnapshot
@@ -70,13 +69,9 @@ class WorldRetriever:
 
     @staticmethod
     def _recency_bonus(items: list[Any]) -> dict[str, float]:
-        dated = [
-            item
-            for item in items
-            if getattr(item, "observed_at", None) is not None
-        ]
+        dated = [item for item in items if item.observed_at is not None]
         dated.sort(
-            key=lambda item: getattr(item, "observed_at", datetime.min.replace(tzinfo=UTC)),
+            key=lambda item: item.observed_at,
             reverse=True,
         )
         if not dated:

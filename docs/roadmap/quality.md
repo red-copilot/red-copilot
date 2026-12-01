@@ -81,6 +81,26 @@ subsystems), the README capability and skill-schema claims, the `/var/tmp` writa
 named. `tests/test_docs_consistency.py` now also resolves backticked `harness.<module>`
 references (historical removals and design specs excluded).
 
+Defensive-branch prune (2026-12-01). Audited every `except Exception/BaseException` handler and
+duck-typed fallback in `src/harness` against the only test that matters here: which reachable local
+failure mode does this compensate? The 64 broad handlers stayed, because each one is a real
+boundary - a setup failure still has to leave a result, teardown must not lose the terminal
+artifact, the ledger shadow must never fail a run, and the TSec/Arena/SDK handlers classify an
+external platform. What went is code with no reachable failure mode: `record_intent` and
+`record_verification` no longer accept an untyped mapping (`hasattr(..., "model_dump") else
+dict(...)`) now that `TypedACI` and `ActionVerifier` are the only producers, the dead
+`getattr(x, "epistemic_status", "unclassified")`, `getattr(record, "observed_at", None)`,
+`getattr(record, "type", "")` and `_session_identity`'s `getattr`/`callable` probes lost their
+defaults, and the four private directory-fsync copies in `progress.py`,
+`runtime/checkpoint.py`, `runtime/results.py` and `world/sqlite.py` collapsed into
+`secureio.fsync_directory`, which fails on a platform that cannot fsync a directory instead of
+silently skipping the durability step (`runtime/evidence.py` now uses the same explicit
+`O_DIRECTORY|O_NOFOLLOW` flags). Source ceiling ratcheted 20,756 -> 20,726 lines. Evidence:
+`tests/test_progress.py` (typed projection plus the rejected plain mapping),
+`tests/test_checkpoint.py` (fsync refusal and the parent sync after the atomic replace);
+full suite 677 passed, with the 13 bubblewrap-gated verifier failures reproducing on unmodified
+`main`.
+
 ## Validation sequence
 
 `ruff check .`; `pytest -q`; `pytest tests/test_architecture.py -q` after any module move; `harness validate`/`preflight` on touched fixtures; the hello smoke run. Docker and TSec paths run only in prepared environments and must be reported as unexecuted otherwise.

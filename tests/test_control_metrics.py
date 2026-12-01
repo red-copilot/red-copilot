@@ -126,9 +126,11 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # Refusal accounting + hypothesis reactivation (RUN-11/WLD-06): +318 source lines - the window
 # fraction, compaction advisory and failure-streak facts on `progress.py`, the
 # telemetry block on `world/context.py`, and the per-session window plumbing.
-# Re-measured.
+# Defensive-branch prune (QA-04, 2026-12-01): -30 source lines - the dead
+# `getattr`/duck-typed fallbacks and three private directory-fsync copies
+# collapsed into `secureio.fsync_directory`. Re-measured.
 MAX_MODULES = 64
-MAX_SRC_LINES = 20_756
+MAX_SRC_LINES = 20_726
 
 
 def _module_names() -> set[str]:

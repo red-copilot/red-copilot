@@ -7,7 +7,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .focus import DEFAULT_FOCUS_CLAIM_THRESHOLD, FocusBuilder, FocusItem, FocusRequest, FocusSet
-from .models import TRUST_RANK, WorldSnapshot, is_bookkeeping_record
+from .models import (
+    TRUST_RANK,
+    Observation,
+    WorldRecord,
+    WorldSnapshot,
+    is_bookkeeping_record,
+)
 from .retrieval import WorldRetriever
 
 # Offline token estimate: deterministic ASCII-equivalent heuristic with no
@@ -136,7 +142,7 @@ class WorldContextBuilder:
         return [item for item in collection.values() if item.is_valid_at()]
 
     @staticmethod
-    def _state_meta(item: Any) -> dict:
+    def _state_meta(item: WorldRecord) -> dict:
         """Bounded metadata for the Agent-facing line.
 
         The full provenance record belongs in the trace and the audit, not in
@@ -150,8 +156,7 @@ class WorldContextBuilder:
             exclude_none=True,
             exclude_defaults=True,
         )
-        provenance = getattr(item, "provenance", None)
-        trust = getattr(provenance, "epistemic_status", "unclassified")
+        trust = item.provenance.epistemic_status
         if trust != "unclassified":
             metadata["epistemic_status"] = trust
         return metadata
@@ -170,11 +175,10 @@ class WorldContextBuilder:
         return f"- {prefix} {object_id} [{type_name}]{tag} {compact}"
 
     @staticmethod
-    def _evidence_label(item: Any) -> str:
-        trust = getattr(getattr(item, "provenance", None), "epistemic_status", "unclassified")
-        if trust == "verified":
+    def _evidence_label(item: Observation) -> str:
+        if item.provenance.epistemic_status == "verified":
             return "verified"
-        return EVIDENCE_LABELS.get(str(getattr(item, "type", "")), "observed")
+        return EVIDENCE_LABELS.get(item.type, "observed")
 
     @staticmethod
     def _reactivation_signals(snapshot: WorldSnapshot) -> set[str]:
@@ -184,12 +188,10 @@ class WorldContextBuilder:
             for item in collection.values():
                 if not item.is_valid_at():
                     continue
-                trust = getattr(
-                    getattr(item, "provenance", None), "epistemic_status", "unclassified"
-                )
-                if TRUST_RANK.get(trust, 0) < TRUST_RANK["evidence"]:
+                trust = item.provenance.epistemic_status
+                if TRUST_RANK[trust] < TRUST_RANK["evidence"]:
                     continue
-                condition = REACTIVATION_SIGNALS.get(str(getattr(item, "type", "")))
+                condition = REACTIVATION_SIGNALS.get(item.type)
                 if condition is not None:
                     available.add(condition)
         return available
@@ -434,8 +436,7 @@ class WorldContextBuilder:
         unconfirmed_negatives = [
             item
             for item in ruled_out
-            if getattr(item.provenance, "epistemic_status", "unclassified")
-            not in {"evidence", "verified"}
+            if item.provenance.epistemic_status not in {"evidence", "verified"}
         ]
         ruled_out = [item for item in ruled_out if item not in unconfirmed_negatives]
         if ruled_out:
