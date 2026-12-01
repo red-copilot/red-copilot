@@ -17,3 +17,6 @@ build/
 agent.tar.gz
 agent*/
 .spike/
+# local working documents (research notes, exported reports) stay off the repository
+/red_copilot.html
+/red_copilot_research_comparison_and_roadmap.md
