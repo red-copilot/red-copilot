@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,7 +33,7 @@ from .arena_client import (
     classify_platform_failure,
 )
 from .base import Submission
-from .runner import BenchmarkRunner
+from .core_arena import run_case_core
 
 # Models the competition forbids by rule; the platform also blocks these
 # domains in the hosted runtime, and an interactive run must not route
@@ -234,17 +235,22 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
     if not cases:
         raise ArenaError("no challenges selected")
 
-    runner = BenchmarkRunner(runs_root=config.runs_root)
+    case_wall_time = float(config.budgets.wall_time)
     for case in cases:
         try:
-            result = await runner.run_case(
+            run_id = f"{case.benchmark}_{case.id}_{uuid.uuid4().hex[:8]}"
+            result = await run_case_core(
                 adapter=adapter,
                 case=case,
                 agent=config.agent,
                 budgets=config.budgets,
                 seed=config.seed,
+                run_dir=(config.runs_root / run_id).resolve(),
+                run_id=run_id,
                 submission_extractor=extract_flag_submissions,
+                wall_time=case_wall_time,
             )
+            result_dict = result.as_dict()
         except ArenaRequestError as exc:
             report.failures.append(
                 {
@@ -266,7 +272,7 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
                 }
             )
             continue
-        report.results.append(result)
+        report.results.append(result_dict)
 
     report.attempt_id = adapter.attempt_id
     if config.finish_attempt and report.attempt_id:

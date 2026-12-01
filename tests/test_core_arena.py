@@ -1,0 +1,252 @@
+"""The Arena path on the core: independent evaluation closes the objective."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness.benchmark import core_arena
+from harness.benchmark.base import (
+    BenchmarkCase,
+    BenchmarkSession,
+    EvaluationResult,
+    Submission,
+    SubmissionResult,
+)
+from harness.models import AgentSpec, BudgetSpec, ObjectiveSpec
+
+
+@dataclass
+class FakeEvent:
+    type: str
+    data: dict[str, Any]
+    event_id: str | None = None
+
+
+class FakeSession:
+    def __init__(self, events: list[FakeEvent]) -> None:
+        self._events = events
+        self.observed: list[Any] = []
+        self.closed: str | None = None
+
+    async def events(self):
+        for event in self._events:
+            yield event
+
+    async def observe(self, observation: Any) -> None:
+        self.observed.append(observation)
+
+    async def close(self, reason: str) -> None:
+        self.closed = reason
+
+    async def result(self) -> Any:
+        return None
+
+
+class FakeAgentAdapter:
+    def __init__(self, session: FakeSession) -> None:
+        self.session = session
+
+    async def start_session(self, context: Any) -> FakeSession:
+        return self.session
+
+
+class FakeBenchmarkAdapter:
+    def __init__(
+        self,
+        *,
+        evaluate: list[EvaluationResult] | None = None,
+        accept: bool = True,
+    ) -> None:
+        self.evaluations = list(evaluate or [])
+        self.accept = accept
+        self.submissions: list[Submission] = []
+        self.provisioned = 0
+        self.torn_down = 0
+
+    async def discover(self) -> list[BenchmarkCase]:
+        return []
+
+    async def provision(self, case: BenchmarkCase) -> BenchmarkSession:
+        self.provisioned += 1
+        return BenchmarkSession(
+            id=f"{case.benchmark}-{case.id}",
+            benchmark=case.benchmark,
+            case_id=case.id,
+            objective=ObjectiveSpec(description="solve"),
+        )
+
+    async def submit(
+        self, session: BenchmarkSession, submission: Submission
+    ) -> SubmissionResult:
+        self.submissions.append(submission)
+        return SubmissionResult(accepted=self.accept, completed=self.accept)
+
+    async def evaluate(self, session: BenchmarkSession) -> EvaluationResult:
+        if self.evaluations:
+            return self.evaluations.pop(0)
+        return EvaluationResult(success=False, score=0.0)
+
+    async def teardown(self, session: BenchmarkSession) -> None:
+        self.torn_down += 1
+
+
+def _agent() -> AgentSpec:
+    return AgentSpec.model_validate(
+        {
+            "apiVersion": "harness/v1",
+            "id": "a",
+            "image": "img",
+            "network": "host",
+            "pi": {"provider": "deepseek", "model": "deepseek-chat"},
+        }
+    )
+
+
+def _case() -> BenchmarkCase:
+    return BenchmarkCase(id="web-1", benchmark="arena", metadata={"statement": "find flag"})
+
+
+def _run(
+    tmp_path: Path,
+    *,
+    session: FakeSession,
+    adapter: FakeBenchmarkAdapter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> core_arena.CoreCaseResult:
+    monkeypatch.setattr(
+        core_arena, "build_agent_adapter", lambda spec, *, trace: FakeAgentAdapter(session)
+    )
+    return asyncio.run(
+        core_arena.run_case_core(
+            adapter=adapter,
+            case=_case(),
+            agent=_agent(),
+            budgets=BudgetSpec(wall_time=60),
+            seed=1,
+            run_dir=tmp_path / "run",
+            run_id="run-core-arena",
+        )
+    )
+
+
+def test_platform_evaluation_closes_the_objective(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeBenchmarkAdapter(
+        evaluate=[EvaluationResult(success=True, score=100.0)], accept=False
+    )
+    session = FakeSession(
+        [FakeEvent("tool.call", {"tool": "bash", "tool_call_id": "c1"}, "e1")]
+    )
+    result = _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+
+    assert result.success is True
+    assert result.verdict == "verified"
+    assert result.terminal_reason == "objective_closed"
+    assert result.score == 100.0
+    assert adapter.provisioned == 1
+    assert adapter.torn_down == 1
+    # The projection is written from the core view.
+    assert (tmp_path / "run" / "world.context.txt").is_file()
+    assert (tmp_path / "run" / "result.json").is_file()
+    assert (tmp_path / "run" / "core.db").is_file()
+
+
+def test_a_rejected_submission_never_closes_the_objective(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeBenchmarkAdapter(
+        evaluate=[EvaluationResult(success=False, score=0.0)], accept=True
+    )
+    # Agent claims completion; the platform says it is not solved.
+    session = FakeSession(
+        [
+            FakeEvent("tool.result", {"tool": "bash", "tool_call_id": "c1"}, "e1"),
+            FakeEvent("agent.settled", {}, "e2"),
+        ]
+    )
+    result = _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+
+    assert result.success is False
+    assert result.verdict == "inconclusive"
+    assert result.terminal_reason == "session_ended"
+
+
+def test_missing_evaluation_evidence_is_inconclusive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeBenchmarkAdapter()
+    session = FakeSession([FakeEvent("agent.settled", {}, "e1")])
+    result = _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+    assert result.success is False
+    assert result.verdict == "inconclusive"
+
+
+def test_agent_text_cannot_become_a_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A claim is recorded, but it never supplies the independent observation."""
+    adapter = FakeBenchmarkAdapter(
+        evaluate=[EvaluationResult(success=False, score=0.0)]
+    )
+    session = FakeSession(
+        [
+            FakeEvent(
+                "tool.result",
+                {"tool": "bash", "tool_call_id": "c1", "output_excerpt": "HARNESS_FLAG=x"},
+                "e1",
+            ),
+            FakeEvent("agent.settled", {}, "e2"),
+        ]
+    )
+    result = _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+    assert result.verdict == "inconclusive"
+    assert result.success is False
+
+
+def test_budget_exhaustion_stops_the_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeBenchmarkAdapter()
+    session = FakeSession(
+        [FakeEvent("model.usage", {"total_tokens": 1, "cost_usd": 0.0}, "e1")]
+    )
+    monkeypatch.setattr(
+        core_arena, "build_agent_adapter", lambda spec, *, trace: FakeAgentAdapter(session)
+    )
+    result = asyncio.run(
+        core_arena.run_case_core(
+            adapter=adapter,
+            case=_case(),
+            agent=_agent(),
+            budgets=BudgetSpec(wall_time=60, max_tokens=1),
+            seed=1,
+            run_dir=tmp_path / "run",
+            run_id="run-budget",
+        )
+    )
+    assert result.terminal_reason == "budget_exhausted"
+    assert result.success is False
+    # Teardown still ran on the stop path.
+    assert adapter.torn_down == 1
+
+
+def test_teardown_runs_when_the_session_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeBenchmarkAdapter()
+
+    class Exploding(FakeSession):
+        async def events(self):
+            yield FakeEvent("agent.settled", {}, "e1")
+            raise RuntimeError("stream died")
+
+    session = Exploding([])
+    with pytest.raises(RuntimeError):
+        _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+    assert adapter.torn_down == 1

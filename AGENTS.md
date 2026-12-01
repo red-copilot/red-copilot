@@ -3,8 +3,9 @@
 ## Project Structure & Module Organization
 `src/harness/` is the Python package (a modular monolith). Subpackages: `benchmark/`
 (adapter contracts plus the TSec SDK and Cyber Arena adapters — `tsec_*.py`, `arena_*.py`),
-`world/` (event-sourced state), `runtime/` (lifecycle, checkpoints, evidence), `kernel/` (narrow
-causal write ports). Top-level modules include `cli.py`, `orchestrator.py`, `agent.py`,
+`world/` (event-sourced state), `runtime/` (lifecycle, checkpoints, evidence), `core/` (the single
+append-only core spine: log, effect admission, evidence/verdict, stop law, loop, read model). Top-level
+modules include `cli.py`, `orchestrator.py`, `agent.py`,
 `solver_loop.py`, and `gateway.py` (the FastAPI host tool/model proxy — there is no
 `harness/api/` package; it was deliberately deleted). `src/spike_swarm/` plus `spike/` are a
 deliberately disconnected, disposable experiment (three challenges × three Pi solvers with a
@@ -131,9 +132,12 @@ actually has before assuming a run will work.
 - `knowledge/` is read-only Agent material the Harness never parses or indexes; bulk corpora live
   only in the gitignored `.harness/knowledge-cache/`, fetched by `scripts/fetch-knowledge.sh` at
   pinned revisions. Never add a runtime download or a retrieval service.
-- `docs/adr/0001-causal-ledger.md` is contract-checked by `tests/test_architecture.py`
+- `docs/adr/0003-single-core-spine.md` is contract-checked by `tests/test_architecture.py`
   (specific phrases must stay present), and `tests/test_docs_consistency.py` guards doc/code
   agreement. Edit those docs deliberately, not as drive-by cleanup.
+- `harness.core` is the single core spine (ADR 0003); the Arena/CTF path runs on it. Do not add a
+  second admission, reservation, evidence or stop-law implementation beside it. `harness run` and
+  `harness tsec` still use the v2 write path until separate slices migrate them.
 
 ## Coding Style & Naming Conventions
 Python 3.11+, 4-space indentation, `from __future__ import annotations`, and type hints on

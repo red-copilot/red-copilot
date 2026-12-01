@@ -44,12 +44,20 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.benchmark.protocol",
         "harness.benchmark.runner",
         "harness.budget",
+        # The single core is on the spine deliberately: the Arena path reaches
+        # it through benchmark.core_session / core_arena / arena_runner, and
+        # solver_policy delegates its stop law to core.law. The core itself
+        # imports only the standard library and its own modules.
+        "harness.core",
+        "harness.core.effect",
+        "harness.core.events",
+        "harness.core.evidence",
+        "harness.core.law",
+        "harness.core.log",
+        "harness.core.loop",
+        "harness.core.view",
         "harness.extract",
         "harness.hints",
-        "harness.kernel",
-        "harness.kernel.action",
-        "harness.kernel.appender",
-        "harness.ledger",
         "harness.models",
         "harness.network_policy",
         "harness.pi_adapter",
@@ -453,22 +461,23 @@ def test_control_spine_import_closure_is_frozen() -> None:
     assert not extra, f"control spine grew beyond the frozen set: {sorted(extra)}"
 
 
-def test_causal_ledger_adr_freezes_the_shadow_contract() -> None:
-    adr = Path(__file__).resolve().parents[1] / "docs" / "adr" / "0001-causal-ledger.md"
+def test_single_core_adr_freezes_the_spine_contract() -> None:
+    adr = Path(__file__).resolve().parents[1] / "docs" / "adr" / "0003-single-core-spine.md"
     text = adr.read_text(encoding="utf-8")
     normalized = " ".join(text.split())
     required = (
-        "harness/ledger-store/v1",
-        "harness/ledger-event/v1",
-        "HARNESS_LEDGER_SHADOW",
-        "v2 remains authoritative",
-        "M2 is not started",
-        "hash chain",
-        "cryptographic",
-        "rollback",
+        "is the single core spine",
+        "Supersedes",
+        "ADR 0001",
+        "ADR 0002",
+        "standard library",
+        "claim tier",
+        "independently produced observation",
+        "external bounds",
+        "Rollback",
     )
     missing = [marker for marker in required if marker not in normalized]
-    assert not missing, f"causal-ledger ADR is missing required contract markers: {missing}"
+    assert not missing, f"single-core ADR is missing required contract markers: {missing}"
 
 
 def test_removed_subsystems_are_absent_from_the_package() -> None:
@@ -499,6 +508,8 @@ def test_spike_swarm_is_independent_from_harness() -> None:
     assert not violations, f"spike_swarm imported the production package: {violations}"
 
 
-def test_trace_does_not_import_concrete_ledger_store() -> None:
+def test_trace_has_no_shadow_ledger_import() -> None:
     imports = _imports(PACKAGE_ROOT / "trace.py", PACKAGE_ROOT)
-    assert "harness.ledger.LedgerStore" not in imports
+    leaked = sorted(name for name in imports if name.startswith("harness.ledger"))
+    leaked += sorted(name for name in imports if name.startswith("harness.kernel"))
+    assert not leaked, f"trace.py still mirrors into a removed store: {leaked}"

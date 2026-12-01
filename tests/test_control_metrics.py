@@ -140,8 +140,14 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # ratcheted back down then. `tests/test_core_boundaries.py` holds the core
 # itself to a separate 2,000-line / 8-module budget so it cannot grow while the
 # old path is still being removed.
-MAX_MODULES = 72
-MAX_SRC_LINES = 22_656
+# Single core spine (2026-12-01, ADR 0003): -2 modules and -1,548 source lines
+# net. Deleted `harness/ledger.py` (791), the `harness/kernel/` package (1,133)
+# and the shadow ledger plumbing in `trace.py`; added
+# `benchmark/core_session.py` and `benchmark/core_arena.py` to drive the Arena
+# path on the core. `harness.core` is now the only core. Re-measured from the
+# tree rather than estimated.
+MAX_MODULES = 70
+MAX_SRC_LINES = 21_121
 
 
 def _module_names() -> set[str]:
