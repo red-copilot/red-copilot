@@ -116,3 +116,44 @@ verification branches remain in `Orchestrator`; this extraction does not
 change the environment, SDK or teardown semantics. Runtime result persistence
 and world projections are shared, but resource ownership stays with the
 individual run entry points.
+
+## Minimal core spine (`harness.core`)
+
+`harness.core` is the irreducible part of the Harness, implemented as an opt-in
+package beside the v2 write path: one append-only log, one effect admission
+port, one typed evidence/verdict port, one pure stop law, one loop and one read
+model. It does not plan, rank, steer or grade.
+
+| Module | Single responsibility |
+| --- | --- |
+| `core/events` | Envelope, frozen kind set, kind-to-tier mapping, content/record hashes |
+| `core/log` | Single-writer SQLite append, sequence, hash chain, idempotent replay, `verify()` |
+| `core/effect` | Lease, action admission, budget reservation, settle, unknown, reconcile |
+| `core/evidence` | `Claim` / `Observation` / `Evidence` / `Verdict` and the verdict authority |
+| `core/law` | `Bounds -> Decision`; the whole stop law, no cognition inputs |
+| `core/view` | Deterministic, bounded fold of the log into the Agent-facing context |
+| `core/loop` | Ingest untrusted events, admit effects, close on verdict, stop on bounds |
+
+Rules enforced by tests (`tests/test_core_*.py`):
+
+- `harness.core` imports only the standard library and itself; adapters may
+  depend on it, never the reverse (`tests/test_core_boundaries.py`).
+- The log is the only writer. An agent producer can only write the claim tier,
+  so Agent text, tool exits and submissions cannot become observations,
+  evidence or verdicts by being recorded.
+- An action is admitted and its budget reserved before dispatch; a crash turns
+  in-flight actions into explicit `unknown`, and the same intent digest is never
+  admitted again until it is reconciled.
+- A verdict requires authorized evidence that is bound to a recorded,
+  independently produced observation. No evidence, missing evidence or
+  contradictory evidence yields `inconclusive`, never `verified`.
+- The loop stops only on an external bound: cancel, authorized objective
+  verdict, unsafe unknown, deadline, budget exhaustion or the provider-refusal
+  ceiling.
+- The core has its own 2,000-line / 8-module budget, and the package ceilings
+  were raised by exactly this slice; they must be ratcheted back down when the
+  v2 write path it replaces is deleted.
+
+Status: implemented and tested; **not yet wired** into `harness run` or the
+benchmark runners. ADR 0001/0002 and the v2 read path remain authoritative
+until a run path is migrated and its old authority deleted.

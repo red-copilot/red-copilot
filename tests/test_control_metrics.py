@@ -129,8 +129,19 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # Defensive-branch prune (QA-04, 2026-12-01): -30 source lines - the dead
 # `getattr`/duck-typed fallbacks and three private directory-fsync copies
 # collapsed into `secureio.fsync_directory`. Re-measured.
-MAX_MODULES = 64
-MAX_SRC_LINES = 20_726
+#
+# First-principles core spine (2026-12-02): +8 modules, +1,927 source lines -
+# `harness.core` implements the minimal spine (one append-only log, effect
+# admission, typed evidence/verdict, a pure stop law, one loop and its read
+# model). This is a deliberate growth of the package and a *decrease* of the
+# control spine: the core is opt-in and imports no Harness module, so it cannot
+# become a second hidden write path. The next slice wires it to one run path
+# and deletes the v2 write path it replaces; the package ceilings must be
+# ratcheted back down then. `tests/test_core_boundaries.py` holds the core
+# itself to a separate 2,000-line / 8-module budget so it cannot grow while the
+# old path is still being removed.
+MAX_MODULES = 72
+MAX_SRC_LINES = 22_656
 
 
 def _module_names() -> set[str]:
