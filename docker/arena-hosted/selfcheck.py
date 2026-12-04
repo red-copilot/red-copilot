@@ -12,6 +12,7 @@ Standard library only: this is the last check that must not itself fail to run.
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import subprocess
 import sys
@@ -75,12 +76,28 @@ def _check(kind: str, name: str) -> bool:
     if kind == "playwright":
         # A browser download that was pruned or hidden behind a different HOME
         # is as useless as a missing package; check the executable itself.
+        # The image installs only chromium-headless-shell, but sync_playwright
+        # reports the full chromium path unless the shell flavour is selected.
         try:
             from playwright.sync_api import sync_playwright
 
             with sync_playwright() as runtime:
                 executable = Path(runtime.chromium.executable_path)
-                return executable.is_file()
+                if executable.is_file():
+                    return True
+                headless = executable.parent.parent.parent / (
+                    "chromium_headless_shell-"
+                    + executable.parent.parent.name.split("-")[-1]
+                    + "/chrome-headless-shell-linux64/chrome-headless-shell"
+                )
+                if headless.is_file():
+                    return True
+            return any(
+                Path(path).is_file()
+                for path in Path(
+                    os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+                ).glob("chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")
+            ) if os.environ.get("PLAYWRIGHT_BROWSERS_PATH") else False
         except Exception:  # noqa: BLE001 - any launch failure means the tool is unusable
             return False
     if kind == "cmd":
