@@ -46,6 +46,11 @@ RUN apt-get update \
         python3-gmpy2 \
         python3-sympy \
         python3-pyelftools \
+    # --ignore-installed is deliberate and must stay blanket: Debian ships
+    # several packages pip cannot upgrade in place (uninstall-no-record-file
+    # hit PyJWT first and click next when this was narrowed), so the list is
+    # installed beside the Debian copies. A pip --dry-run cannot detect this,
+    # because the error only arises at uninstall time.
     && python3 -m pip install --no-cache-dir --break-system-packages \
         --ignore-installed unicorn==2.0.1.post1 \
     && python3 -m pip install --no-cache-dir --break-system-packages \
@@ -69,6 +74,10 @@ RUN apt-get update \
     && chmod +x /usr/local/bin/chisel \
     && chisel --version \
     && semgrep --version \
+    # Bytecode caches of the pip-installed packages are ~130 MB of regenerable
+    # files. Drop them in the same layer they were created in, otherwise they
+    # stay in the archive for good (a later layer can only add a whiteout).
+    && find /usr/local/lib/python3.14/dist-packages -name __pycache__ -type d -prune -exec rm -rf {} + \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /root/.cache /root/.npm /root/.local/share/playwright
 
@@ -112,7 +121,9 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
     && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())" \
     && command -v pi && pi --version \
-    && python3 /opt/arena/selfcheck.py
+    # The check imports pwntools and friends; keep it from writing the bytecode
+    # caches that the toolchain layer just removed.
+    && PYTHONDONTWRITEBYTECODE=1 python3 /opt/arena/selfcheck.py
 
 WORKDIR /work
 ENTRYPOINT ["/opt/arena/entrypoint.sh"]
