@@ -13,6 +13,7 @@ referenced by name in every prompt and command.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import select
@@ -41,6 +42,8 @@ DEFAULT_PLAYBOOK_DIR = "/opt/arena/playbooks"
 # agent write its report and call finish.
 DEFAULT_WALL_TIME_SECONDS = 17_400
 FINAL_RESERVE_SECONDS = 300
+# The loop runs at least this long, whatever the injected window says.
+MIN_WINDOW_SECONDS = 60
 # Per-worker turn cap. The wall clock is the real stop condition; the cap only
 # guards against a pathological settle loop.
 MAX_TURNS = 2000
@@ -694,11 +697,18 @@ def main() -> int:
     materials_dir.mkdir(parents=True, exist_ok=True)
 
     wall_time = int(os.environ.get("ARENA_WALL_TIME", DEFAULT_WALL_TIME_SECONDS))
-    deadline = time.monotonic() + max(60, wall_time - FINAL_RESERVE_SECONDS)
+    deadline = time.monotonic() + max(MIN_WINDOW_SECONDS, wall_time - FINAL_RESERVE_SECONDS)
     rotate_seconds = _float_env("ARENA_ROTATE_SECONDS", DEFAULT_ROTATE_SECONDS)
     conclude_seconds = _float_env("ARENA_CONCLUDE_SECONDS", DEFAULT_CONCLUDE_SECONDS)
     parallel = _parallel()
     solver = Solver()
+    # Every solver call blocks for up to 30s. On the loop it froze every
+    # worker for that long, because nothing drained their output until it
+    # returned. Control calls share one thread, so they still reach the
+    # platform one at a time, in the order issued, exactly as the blocking
+    # loop sent them; the read-only progress poll has its own thread.
+    control = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    polls = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     solver_root = _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], "")
     _log(
         f"driver starting; parallel {parallel}; rotate {int(rotate_seconds)}s; "
@@ -723,10 +733,14 @@ def main() -> int:
         )
         _log(f"triage order: {preview}")
     workers: dict[int, Worker] = {}
+    # A slot whose challenge start is in flight; the loop adopts it when done.
+    starting: dict[int, tuple[dict[str, Any], concurrent.futures.Future]] = {}
     used: set[str] = set()
     retries: dict[str, int] = {}
+    ran = False
 
     def spawn(slot: int) -> bool:
+        """Pick the next challenge for a slot and queue its start off the loop."""
         while queue:
             entry = queue.pop(0)
             code = _code(entry)
@@ -734,18 +748,39 @@ def main() -> int:
                 continue
             if retries.get(code, 0) >= MAX_RETRIES:
                 continue
+            # Reserved while the start is in flight, so no second slot asks
+            # for the same challenge.
+            used.add(code)
+            starting[slot] = (entry, control.submit(solver.start, code))
+            return True
+        return False
+
+    def settle_starts() -> None:
+        """Adopt the workers whose challenge has started; move past the failures."""
+        nonlocal ran
+        for slot in list(starting):
+            entry, future = starting[slot]
+            if not future.done():
+                continue
+            del starting[slot]
+            code = _code(entry)
             try:
-                info = solver.start(code)
+                info = future.result()
             except SolverError as exc:
                 _log(f"start {code} failed: {exc}")
+                used.discard(code)
                 retries[code] = retries.get(code, 0) + 1
+                # The slot moves on to its next challenge. Every failure cost
+                # a solver round trip, so this cannot spin.
+                spawn(slot)
                 continue
             prompt = _initial_prompt() + _brief(entry, info)
             try:
                 agent = PiRpc(slot)
             except OSError as exc:
                 _log(f"worker {slot} failed to start: {type(exc).__name__}")
-                return False
+                used.discard(code)
+                continue
             agent.send(
                 {
                     "id": f"arena-steering-{uuid.uuid4().hex}",
@@ -754,12 +789,9 @@ def main() -> int:
                 }
             )
             agent.prompt(prompt)
-            used.add(code)
-            worker = Worker(slot, entry, agent)
-            workers[slot] = worker
+            workers[slot] = Worker(slot, entry, agent)
+            ran = True
             _log(f"worker {slot} -> {code} ({_name(entry)})")
-            return True
-        return False
 
     def requeue(worker: Worker, front: bool = False) -> None:
         used.discard(worker.code)
@@ -804,24 +836,23 @@ def main() -> int:
             )
             return
         done = _stop_worker(workers, worker.slot)
-        solver.close(done.code)
+        # Queued ahead of any start spawn issues below, so the environment is
+        # released before the next one is requested.
+        control.submit(solver.close, done.code)
         requeue(done)
         spawn(worker.slot)
 
     for slot in range(parallel):
         spawn(slot)
-    if not workers:
-        _log("no worker could be started; closing the attempt")
-        _finish_attempt()
-        return 0
 
+    progress_poll: concurrent.futures.Future | None = None
     last_poll = time.monotonic()
     try:
-        while workers:
+        while workers or starting:
+            settle_starts()
             now = time.monotonic()
             if now >= deadline:
                 _log("window nearly elapsed; closing the attempt")
-                _finish_attempt()
                 break
             fds: dict[int, int] = {}
             for slot, worker in workers.items():
@@ -829,8 +860,14 @@ def main() -> int:
                 if stream is not None:
                     fds[stream.fileno()] = slot
             if not fds:
-                break
-            ready, _, _ = select.select(list(fds), [], [], 5.0)
+                # Only starts are in flight: nothing to read until one lands.
+                time.sleep(0.05)
+                ready = []
+            else:
+                # A short timeout while a start is in flight, so a started
+                # challenge is not left waiting behind a quiet worker.
+                timeout = 0.2 if starting else 5.0
+                ready = select.select(list(fds), [], [], timeout)[0]
             for fd in ready:
                 slot = fds.get(fd)
                 worker = workers.get(slot) if slot is not None else None
@@ -902,13 +939,18 @@ def main() -> int:
                 if action:
                     begin_handoff(worker, action)
 
-            if now - last_poll >= POLL_SECONDS:
+            # One poll in flight at a time: a slow one delays only its own
+            # successor, never the loop and never a control call.
+            if progress_poll is None and now - last_poll >= POLL_SECONDS:
                 last_poll = now
+                progress_poll = polls.submit(solver.challenges)
+            if progress_poll is not None and progress_poll.done():
                 try:
-                    latest = {_code(entry): entry for entry in solver.challenges()}
+                    latest = {_code(entry): entry for entry in progress_poll.result()}
                 except (SolverError, json.JSONDecodeError) as exc:
                     _log(f"progress poll failed: {exc}")
                     latest = {}
+                progress_poll = None
                 for slot in list(workers):
                     worker = workers[slot]
                     entry = latest.get(worker.code)
@@ -917,7 +959,7 @@ def main() -> int:
                     if _completed(entry):
                         _log(f"worker {slot} solved {worker.code}; rotating")
                         _stop_worker(workers, slot)
-                        solver.close(worker.code)
+                        control.submit(solver.close, worker.code)
                         spawn(slot)
                         continue
                     correct = _correct(entry)
@@ -933,11 +975,20 @@ def main() -> int:
                         )
                     worker.entry = entry
         else:
-            _log("every worker is gone; closing the attempt")
-            _finish_attempt()
+            _log(
+                "every worker is gone; closing the attempt"
+                if ran
+                else "no worker could be started; closing the attempt"
+            )
+        # Queued behind any close issued above, so every environment is
+        # released before the attempt itself is.
+        control.submit(_finish_attempt)
     finally:
         for worker in list(workers.values()):
             worker.agent.close()
+        # The queued closes and the finish request still reach the platform.
+        control.shutdown(wait=True)
+        polls.shutdown(wait=False)
         _log("agent stopped")
     return 0
 

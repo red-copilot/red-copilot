@@ -199,6 +199,23 @@ progress, the `start` response); per-challenge notes under
 because the platform rejects a fourth environment with
 `409 environment_limit`.
 
+Solver calls never run on the driver loop (2026-12-05). Every solver call
+blocks for up to 30 s, and the loop is what drains the workers and answers
+their settles, so a call made on it froze all three workers for its whole
+duration. Control calls (`start`, `close`, `finish`) now share one thread, so
+the platform still receives them one at a time and in the order issued — a
+close is always queued ahead of the start that follows it — and the read-only
+progress poll has its own thread, one poll in flight at a time. Measured
+offline inside the built image with three streaming fake workers and a solver
+that answered each poll in 3 s: over 16 s the blocking loop lost 3.0 s of
+worker output to one poll and forwarded 1.98 M lines; the loop as it is now
+lost nothing and forwarded 3.55 M. Guards in `tests/test_arena_hosted_driver.py`:
+`test_progress_poll_does_not_stall_the_workers` and
+`test_challenge_start_does_not_stall_running_workers` (both fail on the
+blocking loop), `test_solver_control_calls_stay_serialised_and_finish_last`
+and `test_attempt_closes_when_no_challenge_can_be_started`. An image built
+before this date still has the blocking loop.
+
 Images: `arena-agent` (serial prompt-driven rotation, verified end to end on
 2026-11-30) and `arena-agent-parallel` (three driver-managed workers, verified
 end to end the same day — the platform's built-in connectivity probe reported

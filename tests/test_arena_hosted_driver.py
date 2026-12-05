@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -585,3 +587,212 @@ def test_worker_commands_are_json_line_delimited(driver):
     assert payloads[1]["type"] == "abort"
     for payload in payloads:
         assert payload["id"]
+
+
+# --------------------------------------------------------------------------
+# The driver loop: a solver call must not stall the workers
+
+# A scripted ``pi --mode rpc``: every prompt or steer is logged on arrival and
+# answered with one settle after a short delay; ``limit`` makes it exit early.
+_FAKE_PI = """\
+import json, sys, time
+log, delay, limit = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
+seen = 0
+for line in sys.stdin:
+    try:
+        command = json.loads(line)
+    except ValueError:
+        continue
+    if command.get("type") not in ("prompt", "steer"):
+        continue
+    seen += 1
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(f"{time.monotonic()}\\n")
+    if limit and seen >= limit:
+        break
+    time.sleep(delay)
+    print(json.dumps({"type": "agent_settled"}), flush=True)
+"""
+
+
+class _FakeSolver:
+    """Solver double: logs the wall-clock bounds of every call and can stall."""
+
+    def __init__(self, entries, *, delays=None, fail_start=None):
+        self.entries = entries
+        self.delays = delays or {}
+        self.fail_start = fail_start
+        self.calls: list[list] = []  # [kind, detail, began, ended]
+        self._lock = threading.Lock()
+
+    def _call(self, kind, detail=""):
+        with self._lock:
+            record = [kind, detail, time.monotonic(), None]
+            self.calls.append(record)
+        time.sleep(self.delays.get(kind, 0.0))
+        record[3] = time.monotonic()
+        return record
+
+    def challenges(self):
+        self._call("poll")
+        return [dict(entry) for entry in self.entries]
+
+    def start(self, code):
+        self._call("start", code)
+        if self.fail_start is not None:
+            raise self.fail_start("start refused")
+        return {"unique_code": code}
+
+    def close(self, code):
+        self._call("close", code)
+
+
+def _challenge(code: str, points: int = 100) -> dict:
+    return {
+        "unique_code": code,
+        "name": f"Challenge {code}",
+        "points": points,
+        "flag_count": 1,
+        "correct_flag_count": 0,
+    }
+
+
+def _drive(driver, monkeypatch, tmp_path, *, entries, wall, delay=0.02, **options):
+    """Run the real driver loop against a fake solver and a scripted Pi."""
+    log = tmp_path / "prompts.log"
+    script = tmp_path / "fake_pi.py"
+    script.write_text(_FAKE_PI, encoding="utf-8")
+    solver = _FakeSolver(
+        entries,
+        delays=options.pop("delays", None),
+        fail_start=driver.SolverError if options.pop("fail_start", False) else None,
+    )
+
+    def raw(method, path):
+        solver._call("finish", path)
+        return "{}"
+
+    monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "test-token")
+    monkeypatch.setenv("CYBER_ARENA_HELP_MARKDOWN", "# help")
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path / "notes"))
+    monkeypatch.setenv("ARENA_MATERIALS_DIR", str(tmp_path / "materials"))
+    monkeypatch.setenv("ARENA_WALL_TIME", str(wall))
+    for name, value in options.pop("env", {}).items():
+        monkeypatch.setenv(name, str(value))
+    # Constants read at import time have to be set on the module itself.
+    for name, value in options.pop("module", {}).items():
+        monkeypatch.setattr(driver, name, value)
+    assert not options, options
+    monkeypatch.setattr(driver, "PROMPT_FILE", HOSTED / "prompt.md")
+    monkeypatch.setattr(driver, "MIN_WINDOW_SECONDS", wall)
+    monkeypatch.setattr(
+        driver,
+        "pi_args",
+        lambda: [sys.executable, "-u", str(script), str(log), str(delay), "0"],
+    )
+    monkeypatch.setattr(driver, "Solver", lambda: solver)
+    monkeypatch.setattr(driver, "_solver_raw", raw)
+
+    code = driver.main()
+    arrivals = [float(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return code, solver.calls, arrivals
+
+
+def _serviced_during(call, arrivals) -> int:
+    """Prompts the workers had answered while the solver was busy with ``call``."""
+    _, _, began, ended = call
+    return sum(began <= arrival <= ended for arrival in arrivals)
+
+
+def test_progress_poll_does_not_stall_the_workers(driver, monkeypatch, tmp_path):
+    """A slow solver poll used to freeze every worker until it returned.
+
+    The loop is what drains the workers and answers their settles. On it, a
+    poll that takes a second cost each worker a second of standing still on
+    every poll, and a hung one cost the full 30s timeout.
+    """
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1")],
+        wall=3,
+        delays={"poll": 1.0},
+        env={"ARENA_PARALLEL": 1},
+        # The first poll on record is the challenge listing at startup, which
+        # the delay stretches too; the later ones are the progress polls.
+        module={"POLL_SECONDS": 0.3},
+    )
+
+    # A poll still in flight when the window closes is never waited for.
+    polls = [call for call in calls if call[0] == "poll" and call[3] is not None]
+    assert code == 0 and len(polls) >= 2
+    assert max(_serviced_during(poll, arrivals) for poll in polls) >= 3, (
+        "no worker was serviced while the solver was busy"
+    )
+
+
+def test_challenge_start_does_not_stall_running_workers(driver, monkeypatch, tmp_path):
+    """A worker already running keeps turning while another challenge starts."""
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1", points=200), _challenge("c2")],
+        wall=3,
+        delays={"start": 1.0},
+        env={"ARENA_PARALLEL": 2},
+    )
+
+    starts = [call for call in calls if call[0] == "start"]
+    assert code == 0 and sorted(start[1] for start in starts) == ["c1", "c2"]
+    assert _serviced_during(starts[1], arrivals) >= 3, (
+        "the first worker waited for the second challenge to start"
+    )
+
+
+def test_solver_control_calls_stay_serialised_and_finish_last(driver, monkeypatch, tmp_path):
+    """The platform still sees one control call at a time, in the issued order.
+
+    Moving the calls off the loop must not change what the platform receives:
+    a close is queued ahead of the start that follows it, so a challenge is
+    never restarted while its environment is still being released.
+    """
+    code, calls, _ = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1", points=200), _challenge("c2")],
+        wall=3,
+        delays={"start": 0.3, "close": 0.3},
+        env={
+            "ARENA_PARALLEL": 1,
+            "ARENA_ROTATE_SECONDS": 1.5,
+            "ARENA_CONCLUDE_SECONDS": 0.8,
+        },
+    )
+
+    control = [call for call in calls if call[0] in ("start", "close", "finish")]
+    assert code == 0
+    assert any(call[0] == "close" for call in control), "no rotation happened"
+    for earlier, later in zip(control, control[1:]):
+        assert earlier[3] <= later[2], f"{earlier[:2]} overlapped {later[:2]}"
+    assert control[-1][0] == "finish"
+
+
+def test_attempt_closes_when_no_challenge_can_be_started(driver, monkeypatch, tmp_path, capsys):
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1"), _challenge("c2")],
+        wall=2,
+        fail_start=True,
+        env={"ARENA_PARALLEL": 1},
+    )
+
+    assert code == 0 and arrivals == []
+    # The first poll is the challenge listing the driver triages at startup.
+    assert [call[0] for call in calls] == ["poll", "start", "start", "finish"]
+    assert "no worker could be started" in capsys.readouterr().out
