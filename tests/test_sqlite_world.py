@@ -472,3 +472,57 @@ def test_snapshot_reads_are_served_from_the_revision_cache(tmp_path) -> None:
     assert refreshed.revision == base.revision + 2
     assert calls == 1  # the stale cache was invalidated by the revision check
     assert any(obs.id == "obs-external" for obs in refreshed.observations.values())
+
+
+def test_readonly_snapshot_shares_the_cache_and_survives_appends(tmp_path) -> None:
+    """Read-only consumers get the cache's own object; appends never edit it.
+
+    The SolverLoop renders its context projection on every agent event, and
+    the deep copy ``snapshot`` hands out was the larger half of that cost. The
+    read-only accessor returns the cached object itself, which is only sound
+    while an append publishes a new object instead of changing the one a
+    reader may still hold.
+    """
+    repo = SQLiteWorldRepository(tmp_path / "world.db")
+    repo.upsert(
+        "observation",
+        Observation(id="obs-a", type="note", content={"summary": "a"}),
+        actor="agent:test",
+    )
+    shared = repo.readonly_snapshot
+    assert shared is repo.readonly_snapshot  # no copy between reads
+    assert shared == repo.snapshot  # the same state the isolating accessor gives
+
+    before = shared.model_copy(deep=True)
+    repo.upsert(
+        "observation",
+        Observation(id="obs-b", type="note", content={"summary": "b"}),
+        actor="agent:test",
+    )
+    fresh = repo.readonly_snapshot
+    assert fresh.revision == shared.revision + 1
+    assert "obs-b" in fresh.observations
+    # The earlier reference still shows the revision it read: the append
+    # published a new object instead of editing the one this reader holds.
+    assert shared is not fresh
+    assert shared == before
+    assert "obs-b" not in shared.observations
+
+    # Editing a copy from ``snapshot`` must not reach the shared object.
+    copy = repo.snapshot
+    copy.observations.clear()
+    copy.revision = -1
+    assert repo.readonly_snapshot is fresh
+    assert fresh.revision == shared.revision + 1
+    assert set(fresh.observations) == {"obs-a", "obs-b"}
+
+    # A writer behind the cache's back still forces a reload of the moved
+    # revision.
+    SQLiteWorldRepository(tmp_path / "world.db").upsert(
+        "observation",
+        Observation(id="obs-external", type="note", content={"summary": "x"}),
+        actor="agent:test",
+    )
+    reloaded = repo.readonly_snapshot
+    assert reloaded is not fresh
+    assert set(reloaded.observations) == {"obs-a", "obs-b", "obs-external"}

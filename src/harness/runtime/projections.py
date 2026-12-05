@@ -40,9 +40,12 @@ def finalize_world_goal(
     goal.status = "completed" if success else "failed"
     goal.attributes.update({"run_status": status, "score": score, "success": success})
     world.upsert("goal", goal)
-    focus = context_builder.build_focus(world.snapshot, reference=goal.description)
+    # One read for focus and render, so the final file cannot span two
+    # revisions of a World another writer may still be appending to.
+    snapshot = world.readonly_snapshot
+    focus = context_builder.build_focus(snapshot, reference=goal.description)
     (run_dir / "world.context.txt").write_text(
-        context_builder.render(world.snapshot, focus=focus),
+        context_builder.render(snapshot, focus=focus),
         encoding="utf-8",
     )
 
@@ -58,7 +61,7 @@ def world_result(
     actors = {agent_actor(item) for item in (agent_ids or (agent_id,))}
     loops = (solver_loop, *extra_solver_loops)
     return {
-        "revision": world.snapshot.revision,
+        "revision": world.revision,
         "agent_authored_records": sum(
             1 for event in world.events() if event.actor in actors
         ),

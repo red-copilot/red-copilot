@@ -13,7 +13,14 @@ class WorldConflictError(RuntimeError):
 
 class WorldRepository(Protocol):
     @property
-    def snapshot(self) -> WorldSnapshot: ...
+    def snapshot(self) -> WorldSnapshot:
+        """An isolated copy: callers may mutate it freely."""
+        ...
+
+    @property
+    def readonly_snapshot(self) -> WorldSnapshot:
+        """The live snapshot for consumers that only read it; never mutate it."""
+        ...
 
     @property
     def revision(self) -> int:

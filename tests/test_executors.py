@@ -92,8 +92,19 @@ class ScriptedSession:
         self.cancelled = False
         self.checkpoint_calls = 0
 
+    # Events emitted before the submissions, carrying none. A test that needs
+    # to inspect state between events sets this and ``after_event``.
+    plain_events: int = 0
+
+    def after_event(self) -> None:
+        """Called once the Harness has finished consuming the event just yielded."""
+
     async def events(self):
         try:
+            for _ in range(self.plain_events):
+                self.checkpoint_calls += 1
+                yield AgentEvent(type="progress.updated", data={"step": 1})
+                self.after_event()
             for value in self.submissions:
                 self.workspace.mkdir(parents=True, exist_ok=True)
                 inbox = self.workspace / "submission.inbox.jsonl"
@@ -101,6 +112,7 @@ class ScriptedSession:
                     stream.write(json.dumps({"type": "flag", "value": value}) + "\n")
                 self.checkpoint_calls += 1
                 yield AgentEvent(type="progress.updated", data={"step": 1})
+                self.after_event()
             if self.wait:
                 self.checkpoint_calls += 1
                 await asyncio.Event().wait()
@@ -949,3 +961,78 @@ def test_context_restart_gives_up_after_the_cap(
         )
     )
     assert progress["context_restarts"] == 2
+
+
+def test_case_loop_writes_progress_and_publishes_views_once_per_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """One Agent event costs one progress write, one view sync and one checkpoint.
+
+    ``process_event`` ends every event with a durable progress write and a
+    published view of both Agent-facing files. The case loop used to repeat
+    both right after it and write progress.json again inside the checkpoint
+    call: four more fsyncs per event for files that had not changed.
+    """
+    import harness.benchmark.runner as runner_module
+    import harness.progress as progress_module
+    import harness.runtime.bootstrap as bootstrap_module
+    from harness.solver_loop import SolverLoop
+
+    counters = {"progress": 0, "syncs": 0, "checkpoints": 0}
+    per_event: list[list[dict]] = []
+    real_write = progress_module.ProgressLedger.write
+    real_sync = runner_module.sync_agent_workspace
+    real_save = runner_module.save_session_checkpoint
+    real_persist = runner_module.persist_control_state
+    real_process = SolverLoop.process_event
+
+    def counting_write(self, path):
+        counters["progress"] += 1
+        return real_write(self, path)
+
+    def counting_sync(**kwargs):
+        counters["syncs"] += 1
+        return real_sync(**kwargs)
+
+    async def counting_save(**kwargs):
+        counters["checkpoints"] += 1
+        return await real_save(**kwargs)
+
+    async def counting_persist(**kwargs):
+        counters["checkpoints"] += 1
+        return await real_persist(**kwargs)
+
+    async def counting_process(self, session, event, **kwargs):
+        per_event.append([dict(counters)])
+        return await real_process(self, session, event, **kwargs)
+
+    def after_event(self) -> None:
+        per_event[-1].append(dict(counters))
+
+    monkeypatch.setattr(progress_module.ProgressLedger, "write", counting_write)
+    monkeypatch.setattr(runner_module, "sync_agent_workspace", counting_sync)
+    monkeypatch.setattr(bootstrap_module, "sync_agent_workspace", counting_sync)
+    monkeypatch.setattr(runner_module, "save_session_checkpoint", counting_save)
+    monkeypatch.setattr(runner_module, "persist_control_state", counting_persist)
+    monkeypatch.setattr(SolverLoop, "process_event", counting_process)
+    monkeypatch.setattr(ScriptedSession, "plain_events", 3)
+    monkeypatch.setattr(ScriptedSession, "after_event", after_event)
+
+    _run_competing(
+        monkeypatch,
+        tmp_path,
+        behaviours={},
+        default=(["flag-one"], False),
+        executors=[{"id": "solo"}],
+    )
+
+    # The plain events carry no submission, so nothing but the loop's own
+    # per-event work runs between ``process_event`` and the next event.
+    plain = per_event[:3]
+    assert all(len(event) == 2 for event in plain), "every plain event was consumed"
+    for before, after in plain:
+        assert {name: after[name] - before[name] for name in counters} == {
+            "progress": 1,
+            "syncs": 1,
+            "checkpoints": 1,
+        }

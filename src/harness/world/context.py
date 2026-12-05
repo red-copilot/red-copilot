@@ -138,8 +138,8 @@ class WorldContextBuilder:
         )
 
     @staticmethod
-    def _valid_values(collection: dict) -> list[Any]:
-        return [item for item in collection.values() if item.is_valid_at()]
+    def _valid_values(collection: dict, moment: datetime) -> list[Any]:
+        return [item for item in collection.values() if item.is_valid_at(moment)]
 
     @staticmethod
     def _state_meta(item: WorldRecord) -> dict:
@@ -181,12 +181,12 @@ class WorldContextBuilder:
         return EVIDENCE_LABELS.get(item.type, "observed")
 
     @staticmethod
-    def _reactivation_signals(snapshot: WorldSnapshot) -> set[str]:
+    def _reactivation_signals(snapshot: WorldSnapshot, moment: datetime) -> set[str]:
         """Conditions that are now satisfied by a trusted observation/capability."""
         available: set[str] = set()
         for collection in (snapshot.observations, snapshot.capabilities):
             for item in collection.values():
-                if not item.is_valid_at():
+                if not item.is_valid_at(moment):
                     continue
                 trust = item.provenance.epistemic_status
                 if TRUST_RANK[trust] < TRUST_RANK["evidence"]:
@@ -196,15 +196,15 @@ class WorldContextBuilder:
                     available.add(condition)
         return available
 
-    def _reactivated_hypotheses(self, snapshot: WorldSnapshot) -> list[Any]:
-        available = self._reactivation_signals(snapshot)
+    def _reactivated_hypotheses(self, snapshot: WorldSnapshot, moment: datetime) -> list[Any]:
+        available = self._reactivation_signals(snapshot, moment)
         if not available:
             return []
         reactivated = [
             item
             for item in snapshot.hypotheses.values()
             if item.status in {"refuted", "superseded"}
-            and item.is_valid_at()
+            and item.is_valid_at(moment)
             and set(item.blocked_by) & available
         ]
         reactivated.sort(key=lambda item: item.id)
@@ -295,8 +295,11 @@ class WorldContextBuilder:
         return "\n".join(lines) + "\n"
 
     def _render_body(self, snapshot: WorldSnapshot, *, query: str | None = None) -> str:
+        # One validity moment for the whole projection: a record that expires
+        # mid-render is in or out everywhere, not depending on its position.
+        moment = datetime.now(UTC)
         selected = self.retriever.retrieve(snapshot, query=query)
-        reactivated = self._reactivated_hypotheses(snapshot)
+        reactivated = self._reactivated_hypotheses(snapshot, moment)
         reactivated_ids = {item.id for item in reactivated}
         lines = [
             "# Red Harness World Context",
@@ -430,7 +433,7 @@ class WorldContextBuilder:
             item
             for item in snapshot.hypotheses.values()
             if item.status in {"refuted", "superseded"}
-            and item.is_valid_at()
+            and item.is_valid_at(moment)
             and item.id not in reactivated_ids
         ]
         unconfirmed_negatives = [
@@ -508,9 +511,7 @@ class WorldContextBuilder:
         # Observations come from the snapshot rather than the retrieval slice:
         # bookkeeping (one ``tool.execution`` per command) is the bulk of the
         # record and would otherwise fill the limit and hide the findings.
-        all_observations = [
-            item for item in self._valid_values(snapshot.observations)
-        ]
+        all_observations = self._valid_values(snapshot.observations, moment)
         semantic = [item for item in all_observations if not is_bookkeeping_record(item)]
         bookkeeping = [item for item in all_observations if is_bookkeeping_record(item)]
         lines.extend(["", "## Observations"])
@@ -548,7 +549,9 @@ class WorldContextBuilder:
         lines.extend(["", "## Actions"])
         # The tally is sourced from the snapshot, not the retrieval slice, so it
         # counts what actually happened; only the tail is bounded.
-        actions = sorted(self._valid_values(snapshot.actions), key=lambda item: item.id)
+        actions = sorted(
+            self._valid_values(snapshot.actions, moment), key=lambda item: item.id
+        )
         if actions:
             tally = Counter(action.status for action in actions)
             lines.append(

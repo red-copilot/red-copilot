@@ -117,10 +117,22 @@ class SQLiteWorldRepository:
         # per-event cost). The deep copy preserves the isolation contract
         # the load path always gave callers: they may freely mutate the
         # returned snapshot without touching the cache.
+        return self.readonly_snapshot.model_copy(deep=True)
+
+    @property
+    def readonly_snapshot(self) -> WorldSnapshot:
+        """The cache's own snapshot object, for consumers that only read it.
+
+        Appends are copy-on-write for the collection they touch and publish a
+        new object instead of editing the cached one, so a reader that keeps
+        this reference keeps a stable view of the revision it read. In-place
+        writes to it would reach every later reader: anything that mutates
+        what it reads must take ``snapshot`` instead.
+        """
         with self._lock:
             cached = self._snapshot_cache
         if cached is not None and cached.revision == self.revision:
-            return cached.model_copy(deep=True)
+            return cached
         with self._connect() as connection:
             # Revision and materialized rows must come from the same SQLite
             # read snapshot while writers commit concurrently in WAL mode.
@@ -128,7 +140,7 @@ class SQLiteWorldRepository:
             snapshot = self._load_snapshot(connection)
             with self._lock:
                 self._snapshot_cache = snapshot
-            return snapshot.model_copy(deep=True)
+            return snapshot
 
     @property
     def revision(self) -> int:

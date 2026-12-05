@@ -1,8 +1,11 @@
 """The Agent-facing world projection keeps ruled-out paths visible."""
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime, timedelta
 
+from harness.world import SQLiteWorldRepository, WorldRetriever
+from harness.world import focus
 from harness.world.context import WorldContextBuilder
 from harness.world.models import (
     ActionRecord,
@@ -294,3 +297,130 @@ def test_observations_carry_readable_evidence_labels() -> None:
 
     for label in ("surface", "version-match", "confirmed-vuln", "credential", "verified"):
         assert f"[{label}]" in rendered
+
+
+
+def _world_with_history(path) -> SQLiteWorldRepository:
+    world = SQLiteWorldRepository(path / "world.db")
+    for index in range(12):
+        world.upsert(
+            "observation",
+            Observation(
+                id=f"obs-{index}",
+                type="note",
+                content={"summary": f"finding number {index} about the admin endpoint"},
+            ),
+            actor="harness",
+        )
+        world.upsert(
+            "hypothesis",
+            Hypothesis(
+                id=f"hyp-{index}",
+                statement=f"the service number {index} is unauthenticated",
+                confidence=0.3 + index / 100,
+            ),
+            actor="agent:test",
+        )
+    return world
+
+
+def test_projection_derives_each_records_text_once_and_keeps_only_live_records(
+    tmp_path, monkeypatch
+) -> None:
+    """An unchanged record keeps its label and tokens from one render to the next.
+
+    The projection is rebuilt on every agent event, and every record used to be
+    serialized, tokenized and labelled again each time, so the cost of one
+    event grew with the whole history. Text is now kept per record identity,
+    which is only sound while a changed record arrives as a new object and the
+    kept text never outlives the snapshot it was derived from.
+    """
+    world = _world_with_history(tmp_path)
+    builder = WorldContextBuilder()
+    calls = {"serialized": 0, "labelled": 0}
+    real_serialize = WorldRetriever._serialized
+    real_label = focus._label
+
+    def counting_serialize(value):
+        calls["serialized"] += 1
+        return real_serialize(value)
+
+    def counting_label(kind, record):
+        calls["labelled"] += 1
+        return real_label(kind, record)
+
+    monkeypatch.setattr(WorldRetriever, "_serialized", staticmethod(counting_serialize))
+    monkeypatch.setattr(focus, "_label", counting_label)
+
+    def render(snapshot, query):
+        return builder.render(
+            snapshot, query=query, focus=builder.build_focus(snapshot, reference=query)
+        )
+
+    snapshot = world.readonly_snapshot
+    render(snapshot, "admin endpoint")
+    assert calls["serialized"] == 24, "a cold projection serializes every valid record once"
+    assert calls["labelled"] > 24
+
+    # The same records again: nothing is derived except the labels of the few
+    # items the focus cut keeps.
+    calls.update(serialized=0, labelled=0)
+    render(snapshot, "admin endpoint")
+    assert calls["serialized"] == 0, "an unchanged record is not serialized again"
+    focus_set = builder.build_focus(snapshot, reference="admin endpoint")
+    assert calls["serialized"] == 0
+    assert calls["labelled"] <= 2 * (len(focus_set.established) + len(focus_set.unknowns))
+
+    # A changed record is a new object under the same id: only its text is
+    # derived again, the ranking follows the new content, and the text of the
+    # record it replaced is dropped.
+    world.upsert(
+        "observation",
+        Observation(id="obs-3", type="note", content={"summary": "bravo finding"}),
+        actor="harness",
+    )
+    snapshot = world.readonly_snapshot
+    calls.update(serialized=0, labelled=0)
+    render(snapshot, "bravo")
+    assert calls["serialized"] == 1
+    assert builder.retriever.retrieve(snapshot, query="bravo")["observations"][0].id == "obs-3"
+    assert len(builder.retriever._record_tokens) == 24
+    assert len(builder.focus_builder._record_text) == 24
+
+
+def test_projection_drops_a_record_that_expires_between_renders(tmp_path) -> None:
+    """Reused text never keeps a record visible past its validity window."""
+    world = _world_with_history(tmp_path)
+    expires = datetime.now(UTC) + timedelta(milliseconds=300)
+    world.upsert(
+        "observation",
+        Observation(
+            id="obs-temp",
+            type="note",
+            content={"summary": "ephemeral marker for the zebra service"},
+            expires_at=expires,
+        ),
+        actor="harness",
+    )
+    world.upsert(
+        "hypothesis",
+        Hypothesis(
+            id="hyp-temp",
+            statement="the zebra service is unauthenticated",
+            confidence=0.2,
+            expires_at=expires,
+        ),
+        actor="agent:test",
+    )
+    builder = WorldContextBuilder()
+    snapshot = world.readonly_snapshot  # the same object both times: warm text
+
+    def visible():
+        focus_set = builder.build_focus(snapshot, reference="zebra")
+        rendered = builder.render(snapshot, query="zebra", focus=focus_set)
+        named = {item.id for item in (*focus_set.established, *focus_set.unknowns)}
+        return "ephemeral" in rendered, named & {"obs-temp", "hyp-temp"}
+
+    assert visible() == (True, {"obs-temp", "hyp-temp"})
+    time.sleep(max(0.0, (expires - datetime.now(UTC)).total_seconds()) + 0.05)
+    assert visible() == (False, set())

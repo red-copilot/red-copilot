@@ -166,7 +166,7 @@ class SolverLoop:
         # durable delivery ledger so a resumed loop does not re-steer hints.
         self._delivered_hint_ids: set[str] = {
             record_id.removeprefix("human.hint:")
-            for record_id in world.snapshot.observations
+            for record_id in world.readonly_snapshot.observations
             if record_id.startswith("human.hint:")
         }
         self.progress_path = run_dir / "progress.json"
@@ -276,10 +276,6 @@ class SolverLoop:
         # leads the checkpoint. The documented recovery skew (progress
         # ahead by exactly one event) is created by this final write
         # racing the checkpoint commit either way.
-        # Rewrite the projection every event, not only on world changes: the
-        # remaining window is part of it now, and a clock that only ticks when
-        # the World happens to change would be worse than no clock at all.
-        self._write_context()
         before_revision = self.world.revision
         if event.type in {"tool.call", "tool.result"}:
             tool_call_id = event.data.get("tool_call_id")
@@ -434,7 +430,6 @@ class SolverLoop:
             )
 
         if after_revision != before_revision:
-            self._write_context()
             self.trace.emit(
                 "world.state.updated",
                 data={
@@ -492,7 +487,6 @@ class SolverLoop:
                                 actor="harness",
                                 source_event_id=event.event_id,
                             )
-                            self._write_context()
                             self.trace.emit(
                                 "world.state.updated",
                                 data={
@@ -518,7 +512,17 @@ class SolverLoop:
                             )
                         )
 
+        # One projection per event, written after every mutation above. The
+        # top-of-event and on-change writes it replaces each re-rendered the
+        # whole World; the top-of-event one could only ever show the state the
+        # previous event left behind, and an on-change one merely published
+        # this event's mutations a few milliseconds before the end of the
+        # event. It is written even when the World did not change, because the
+        # budget clock has to tick on every event.
+        self._write_context()
         self.progress.write(self.progress_path)
+        # Both Agent-facing views (world.context.txt and progress.json) are
+        # published together, once both are final for this event.
         self._sync_agent_views()
         await self._maybe_steer_submission_due(session)
         await self._maybe_steer_finalize(session)
@@ -869,8 +873,10 @@ class SolverLoop:
 
     def _write_context(self) -> None:
         # One snapshot for focus and render keeps the written context
-        # revision-consistent instead of two reloads apart.
-        snapshot = self.world.snapshot
+        # revision-consistent instead of two reloads apart. The builders only
+        # read it, so they share the cache's object: the deep copy ``snapshot``
+        # hands out re-copied every record on every event.
+        snapshot = self.world.readonly_snapshot
         focus = self.context_builder.build_focus(
             snapshot,
             reference=self.context_query,
@@ -884,7 +890,6 @@ class SolverLoop:
             telemetry=self.progress.agent_telemetry_lines(),
         )
         (self.run_dir / "world.context.txt").write_text(rendered, encoding="utf-8")
-        self._sync_agent_views()
 
     def carry_forward_brief(self, reason: str) -> str:
         """Summarise the run into the state a fresh session must inherit.

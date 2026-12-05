@@ -146,8 +146,23 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # `benchmark/core_session.py` and `benchmark/core_arena.py` to drive the Arena
 # path on the core. `harness.core` is now the only core. Re-measured from the
 # tree rather than estimated.
+# Per-event cost of the SolverLoop (QA-03, 2026-12-05): +138 source lines, no
+# module. The read-only `readonly_snapshot` accessor beside the isolating
+# `snapshot` (+19 over `world/sqlite.py` and the Protocol), per-record
+# identity memos for the context projection's tokens and labels with the
+# deferred `FocusItem` and the class-keyed `optional_field` (+95 over
+# `world/focus.py`, `world/retrieval.py`, `world/models.py`), one validity
+# moment per projection pass (+3 in `world/context.py`) and the call-site
+# swaps (+21). In exchange each Agent event costs one context write, one
+# progress write, one Agent-view sync and one checkpoint instead of two or
+# three of each. Measured on the offline synthetic stream: at 1,200 events
+# the whole run went 94.8s -> 20.9s, the per-event cost at the end of the
+# stream 127.6ms -> 20.8ms and its growth with history 0.080 -> 0.0065ms per
+# history event; on a 3,000-event stream the tree before this change ran out
+# of its 180s wall budget at event 1,739 (174.8ms per event) where this tree
+# finishes all 3,000 in 73.3s. Re-measured from the tree rather than estimated.
 MAX_MODULES = 70
-MAX_SRC_LINES = 21_121
+MAX_SRC_LINES = 21_212
 
 
 def _module_names() -> set[str]:

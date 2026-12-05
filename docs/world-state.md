@@ -232,10 +232,18 @@ world.inbox.jsonl
   -> WorldInboxCursor
   -> WorldRepository append
   -> world revision N+1
-  -> world.context.txt refresh
   -> world.state.updated trace
   -> trusted AgentSession observation
+  -> world.context.txt refresh and Agent-view sync (once per event, after the event)
 ```
+
+The projection is rendered once per event, at its end, whether or not the World changed: the
+budget clock in its header has to tick on every event. It is rendered from the repository's
+read-only `readonly_snapshot` (the cache's own object) rather than the isolating `snapshot`
+copy, and the retriever and focus builder keep each record's tokens and label keyed by record
+identity, so an unchanged record costs a lookup instead of a fresh serialization. That slows,
+but does not remove, the growth of an event's cost with the size of the World; the measured
+figures are recorded under QA-03 in the quality roadmap.
 
 Both external benchmark runs and ordinary Orchestrator runs use the container Pi RPC session
 path; there is no one-shot adapter fallback.

@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .models import KIND_COLLECTIONS, TRUST_RANK, WorldSnapshot
+from .models import KIND_COLLECTIONS, TRUST_RANK, WorldSnapshot, optional_field
 
 DEFAULT_FOCUS_CLAIM_THRESHOLD = 0.7
 DEFAULT_MAX_ESTABLISHED = 8
@@ -131,10 +132,10 @@ def _search_text(kind: str, record: Any) -> str:
     return f"{kind} {type_name} {scope} {_label(kind, record)}"
 
 
-def _lexical(text: str, query_tokens: set[str]) -> float:
+def _lexical(text_tokens: frozenset[str], query_tokens: set[str]) -> float:
     if not query_tokens:
         return 0.0
-    return len(query_tokens & _tokens(text)) / len(query_tokens)
+    return len(query_tokens & text_tokens) / len(query_tokens)
 
 
 def _recency_bonus(snapshot: WorldSnapshot, kinds: tuple[str, ...]) -> dict[str, float]:
@@ -175,14 +176,63 @@ def _focus_item(kind: str, record: Any, *, score: float, reason: str = "") -> Fo
     )
 
 
+# Label and search tokens of one record, stored beside the record itself so
+# an entry can only be reused while that exact object is alive.
+_RecordText = dict[tuple[str, int], tuple[Any, str, frozenset[str]]]
+# One ranked record before the cut.
+_Candidate = tuple[float, str, Any, str]
+
+
 class FocusBuilder:
     """Rank established facts and open unknowns into a small working set."""
+
+    def __init__(self) -> None:
+        # Text per record, keyed by the record's own identity. The store
+        # replaces a changed record instead of editing it, so a record that
+        # survived since the last build is the same object and its text
+        # survived with it. Rebuilt on every build: it never holds more than
+        # the records of the snapshot last ranked.
+        self._record_text: _RecordText = {}
+
+    def _text(self, kind: str, record: Any, fresh: _RecordText) -> tuple[str, frozenset[str]]:
+        """Label and search tokens of one record, shared while it is unchanged."""
+        key = (kind, id(record))
+        entry = self._record_text.get(key)
+        if entry is None or entry[0] is not record:
+            entry = (
+                record,
+                _label(kind, record),
+                frozenset(_tokens(_search_text(kind, record))),
+            )
+        fresh[key] = entry
+        return entry[1], entry[2]
+
+    @staticmethod
+    def _select(candidates: list[_Candidate], limit: int) -> list[FocusItem]:
+        # Every candidate's FocusItem would be built only to be discarded: all
+        # but a handful are cut, so they are materialised after the cut.
+        candidates.sort(key=lambda entry: (-entry[0], entry[2].id))
+        return [
+            _focus_item(kind, record, score=score, reason=reason)
+            for score, kind, record, reason in candidates[:limit]
+        ]
 
     def build(self, snapshot: WorldSnapshot, request: FocusRequest) -> FocusSet:
         query_tokens = _tokens(f"{request.reference} {request.subgoal or ''}")
         displaced = _displaced_ids(snapshot)
-        established = self._established(snapshot, request, query_tokens, displaced)
-        unknowns = self._unknowns(snapshot, request, query_tokens, displaced)
+        # One validity moment for the whole working set: a record that expires
+        # mid-build is in or out everywhere, not depending on its position.
+        moment = datetime.now(UTC)
+        fresh: _RecordText = {}
+        established = self._select(
+            self._established(snapshot, request, query_tokens, displaced, fresh, moment),
+            request.max_established,
+        )
+        unknowns = self._select(
+            self._unknowns(snapshot, request, query_tokens, displaced, fresh, moment),
+            request.max_unknowns,
+        )
+        self._record_text = fresh
 
         missing: list[str] = []
         if not request.reference.strip():
@@ -201,21 +251,23 @@ class FocusBuilder:
             missing=missing,
         )
 
-    @staticmethod
     def _established(
+        self,
         snapshot: WorldSnapshot,
         request: FocusRequest,
         query_tokens: set[str],
         displaced: set[str],
-    ) -> list[FocusItem]:
+        fresh: _RecordText,
+        moment: datetime,
+    ) -> list[_Candidate]:
         recency = _recency_bonus(snapshot, _ESTABLISHED_KINDS)
-        candidates: list[tuple[float, FocusItem]] = []
+        candidates: list[_Candidate] = []
         for kind in _ESTABLISHED_KINDS:
             for record in getattr(snapshot, KIND_COLLECTIONS[kind]).values():
-                if not record.is_valid_at() or record.id in displaced:
+                if not record.is_valid_at(moment) or record.id in displaced:
                     continue
                 status = record.provenance.epistemic_status
-                confidence = getattr(record, "confidence", None)
+                confidence = optional_field(record, "confidence")
                 # Agent-authored facts only enter the working set when they carry
                 # a high enough self-reported confidence. They still render with
                 # the `claim` label, so the Agent can see they are unverified.
@@ -225,62 +277,60 @@ class FocusBuilder:
                     continue
                 score = (
                     3.0 * TRUST_RANK.get(status, 1)
-                    + 5.0 * _lexical(_search_text(kind, record), query_tokens)
+                    + 5.0 * _lexical(self._text(kind, record, fresh)[1], query_tokens)
                     + (confidence if confidence is not None else 0.0)
                     + 0.5 * recency.get(record.id, 0.0)
                 )
-                candidates.append((score, _focus_item(kind, record, score=score)))
-        candidates.sort(key=lambda entry: (-entry[0], entry[1].id))
-        return [item for _, item in candidates[: request.max_established]]
+                candidates.append((score, kind, record, ""))
+        return candidates
 
-    @staticmethod
     def _unknowns(
+        self,
         snapshot: WorldSnapshot,
         request: FocusRequest,
         query_tokens: set[str],
         displaced: set[str],
-    ) -> list[FocusItem]:
+        fresh: _RecordText,
+        moment: datetime,
+    ) -> list[_Candidate]:
         recency = _recency_bonus(snapshot, (*_UNKNOWN_KINDS, *_LEAD_KINDS))
-        candidates: list[tuple[float, FocusItem]] = []
+        candidates: list[_Candidate] = []
         for kind in _UNKNOWN_KINDS:
             for record in getattr(snapshot, KIND_COLLECTIONS[kind]).values():
-                if not record.is_valid_at():
+                if not record.is_valid_at(moment):
                     continue
-                status = getattr(record, "status", None)
+                status = optional_field(record, "status")
                 if kind == "hypothesis" and status != "open":
                     continue
                 if kind == "constraint" and status != "active":
                     continue
-                confidence = getattr(record, "confidence", None)
+                confidence = optional_field(record, "confidence")
                 uncertainty = 1.0 - confidence if isinstance(confidence, float) else 1.0
                 weight = _UNKNOWN_KIND_WEIGHT.get(kind, 1.0)
                 score = weight * (
-                    5.0 * _lexical(_search_text(kind, record), query_tokens) + 2.0 * uncertainty
+                    5.0 * _lexical(self._text(kind, record, fresh)[1], query_tokens)
+                    + 2.0 * uncertainty
                 ) + 0.5 * recency.get(record.id, 0.0)
                 reason = {
                     "hypothesis": f"uncertainty={uncertainty:.2f}",
                     "constraint": "blocking constraint",
                     "failure": "failed attempt",
                 }.get(kind, "")
-                candidates.append(
-                    (score, _focus_item(kind, record, score=score, reason=reason))
-                )
+                candidates.append((score, kind, record, reason))
         for kind in _LEAD_KINDS:
             for record in getattr(snapshot, KIND_COLLECTIONS[kind]).values():
-                if not record.is_valid_at() or record.id in displaced:
+                if not record.is_valid_at(moment) or record.id in displaced:
                     continue
                 if record.provenance.epistemic_status != "claim":
                     continue
-                confidence = getattr(record, "confidence", None)
+                confidence = optional_field(record, "confidence")
                 if confidence is not None and confidence >= request.claim_threshold:
                     continue
                 uncertainty = 1.0 - confidence if isinstance(confidence, float) else 1.0
                 weight = _LEAD_KIND_WEIGHT.get(kind, 1.0)
                 score = weight * (
-                    5.0 * _lexical(_search_text(kind, record), query_tokens) + 2.0 * uncertainty
+                    5.0 * _lexical(self._text(kind, record, fresh)[1], query_tokens)
+                    + 2.0 * uncertainty
                 ) + 0.5 * recency.get(record.id, 0.0)
-                candidates.append(
-                    (score, _focus_item(kind, record, score=score, reason="unverified lead"))
-                )
-        candidates.sort(key=lambda entry: (-entry[0], entry[1].id))
-        return [item for _, item in candidates[: request.max_unknowns]]
+                candidates.append((score, kind, record, "unverified lead"))
+        return candidates

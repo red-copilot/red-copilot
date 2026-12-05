@@ -35,7 +35,11 @@ from ..runtime.executors import (
     prepare_shared_findings,
 )
 from ..agent_workspace import seed_notes_from_attempt, sync_agent_workspace
-from ..runtime.checkpoint import persist_control_state, run_action_owner
+from ..runtime.checkpoint import (
+    persist_control_state,
+    run_action_owner,
+    save_session_checkpoint,
+)
 from ..runtime.evidence import persist_objective_verdict
 from ..runtime.lifecycle import (
     RunLifecycle,
@@ -498,8 +502,10 @@ class BenchmarkRunner:
         session = executor.session
         async for event in session.events():
             decision = await executor.runtime.loop.process_event(session, event)
-            sync_agent_workspace(run_dir=planned.root, workspace=planned.workspace)
-            await persist_control_state(
+            # process_event has already written progress.json and published the
+            # Agent views for this event, so only the checkpoint is left to
+            # commit, as in the orchestrator event loop.
+            await save_session_checkpoint(
                 run_dir=planned.root,
                 session=session,
                 # Cheap single-row read (see orchestrator event loop).
@@ -532,7 +538,7 @@ class BenchmarkRunner:
                 await persist_control_state(
                     run_dir=planned.root,
                     session=executor.session,
-                    world_revision=world.snapshot.revision,
+                    world_revision=world.revision,
                     progress=executor.runtime.progress,
                     processed_event_ids=executor.runtime.loop.processed_event_ids,
                 )
@@ -766,7 +772,7 @@ class BenchmarkRunner:
                     "case_id": session.case_id,
                     "agent_id": agent.id,
                     "seed": seed,
-                    "world_revision": world.snapshot.revision,
+                    "world_revision": world.revision,
                 },
             )
             trace.emit(
@@ -828,15 +834,18 @@ class BenchmarkRunner:
 
         def refresh_session_views() -> None:
             """Re-render the world projection for the run and every session."""
+            # One read for every session's view, so they all show the same
+            # revision; the builders only read it.
+            snapshot = world.readonly_snapshot
             for planned in runtimes:
                 builder = planned.runtime.context_builder
                 focus = builder.build_focus(
-                    world.snapshot,
+                    snapshot,
                     reference=session.objective.description,
                 )
                 (planned.plan.root / "world.context.txt").write_text(
                     builder.render(
-                        world.snapshot,
+                        snapshot,
                         query=session.objective.description,
                         focus=focus,
                     ),
@@ -905,7 +914,7 @@ class BenchmarkRunner:
                                 run_id=trace.run_id,
                                 producer="benchmark_evaluator",
                                 captured_at=datetime.now(UTC),
-                                world_revision=world.snapshot.revision,
+                                world_revision=world.revision,
                                 kind="benchmark.submission.verdict",
                                 summary=(
                                     "platform "
@@ -959,7 +968,7 @@ class BenchmarkRunner:
                     ),
                     actor=f"benchmark:{session.benchmark}",
                 )
-            revision_after_feedback = world.snapshot.revision
+            revision_after_feedback = world.revision
             refresh_session_views()
 
             feedback_data = {
@@ -1027,7 +1036,7 @@ class BenchmarkRunner:
                 await persist_control_state(
                     run_dir=planned.root,
                     session=executor.session,
-                    world_revision=world.snapshot.revision,
+                    world_revision=world.revision,
                     progress=executor.runtime.progress,
                     processed_event_ids=executor.runtime.loop.processed_event_ids,
                 )
@@ -1072,7 +1081,7 @@ class BenchmarkRunner:
                 await persist_control_state(
                     run_dir=planned.root,
                     session=executor.session,
-                    world_revision=world.snapshot.revision,
+                    world_revision=world.revision,
                     progress=executor.runtime.progress,
                     budget_used=executor.result.metrics.as_dict(),
                     processed_event_ids=executor.runtime.loop.processed_event_ids,
@@ -1182,7 +1191,7 @@ class BenchmarkRunner:
                 persist_objective_verdict(
                     run_dir=run_dir,
                     run_id=run_id,
-                    world_revision=world.snapshot.revision,
+                    world_revision=world.revision,
                     producer_authority=benchmark_verifier_authority,
                     registry=registry,
                     progress=progress,
@@ -1195,7 +1204,7 @@ class BenchmarkRunner:
                 persist_objective_verdict(
                     run_dir=run_dir,
                     run_id=run_id,
-                    world_revision=world.snapshot.revision,
+                    world_revision=world.revision,
                     producer_authority=benchmark_verifier_authority,
                     registry=registry,
                     progress=progress,

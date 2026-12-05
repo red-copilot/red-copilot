@@ -34,6 +34,7 @@ from .runtime.checkpoint import (
     load_recovery_state,
     persist_control_state,
     run_action_owner,
+    save_session_checkpoint,
 )
 from .runtime.evidence import persist_objective_verdict
 from .runtime.lifecycle import (
@@ -354,7 +355,7 @@ class Orchestrator:
             try:
                 recovery_checkpoint, restored_progress = load_recovery_state(
                     run_dir,
-                    current_world_revision=world.snapshot.revision,
+                    current_world_revision=world.revision,
                     trace=trace,
                 )
                 if restored_progress.reconciled_actions:
@@ -516,7 +517,7 @@ class Orchestrator:
                     await persist_control_state(
                         run_dir=run_dir,
                         session=agent_session,
-                        world_revision=world.snapshot.revision,
+                        world_revision=world.revision,
                         progress=progress,
                         budget_used=_sum_usage(
                             recovered_usage,
@@ -541,7 +542,7 @@ class Orchestrator:
                         await persist_control_state(
                             run_dir=run_dir,
                             session=agent_session,
-                            world_revision=world.snapshot.revision,
+                            world_revision=world.revision,
                             progress=progress,
                             budget_used=_sum_usage(recovered_usage, result.metrics.as_dict()),
                             processed_event_ids=solver_loop.processed_event_ids,
@@ -549,8 +550,11 @@ class Orchestrator:
                         return result
                     async for event in agent_session.events():
                         decision = await solver_loop.process_event(agent_session, event)
-                        sync_agent_workspace(run_dir=run_dir, workspace=agent_workspace)
-                        await persist_control_state(
+                        # process_event has already written progress.json and
+                        # published the Agent views for this event, so only the
+                        # checkpoint is left to commit. Progress may lead it by
+                        # this one event; load_recovery_state accepts that skew.
+                        await save_session_checkpoint(
                             run_dir=run_dir,
                             session=agent_session,
                             # Cheap single-row read: the snapshot property
@@ -601,7 +605,7 @@ class Orchestrator:
                     await persist_control_state(
                         run_dir=run_dir,
                         session=agent_session,
-                        world_revision=world.snapshot.revision,
+                        world_revision=world.revision,
                         progress=progress,
                         budget_used=_sum_usage(recovered_usage, result.metrics.as_dict()),
                         processed_event_ids=solver_loop.processed_event_ids,
@@ -663,7 +667,7 @@ class Orchestrator:
                     persist_objective_verdict(
                         run_dir=run_dir,
                         run_id=run_id,
-                        world_revision=world.snapshot.revision,
+                        world_revision=world.revision,
                         producer_authority=task_verifier_authority,
                         registry=runtime.verifier_registry,
                         progress=progress,
@@ -680,7 +684,7 @@ class Orchestrator:
                     persist_objective_verdict(
                         run_dir=run_dir,
                         run_id=run_id,
-                        world_revision=world.snapshot.revision,
+                        world_revision=world.revision,
                         producer_authority=task_verifier_authority,
                         registry=runtime.verifier_registry,
                         progress=progress,

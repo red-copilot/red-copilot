@@ -484,3 +484,102 @@ def test_orchestrator_resumes_pi_session_in_existing_run(monkeypatch, tmp_path: 
     goal_events = [event for event in world.events()
                    if event.actor == "harness" and event.kind == "goal"]
     assert len({event.object["id"] for event in goal_events}) == 1
+
+
+def test_run_loop_writes_progress_and_publishes_views_once_per_event(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """One Agent event costs one progress write, one view sync and one checkpoint.
+
+    ``process_event`` ends every event with a durable progress write and a
+    published view of both Agent-facing files. The run loop used to repeat
+    both right after it and write progress.json again inside the checkpoint
+    call: four more fsyncs per event for files that had not changed.
+    """
+    import harness.orchestrator as orchestrator_module
+    import harness.progress as progress_module
+    import harness.runtime.bootstrap as bootstrap_module
+    from harness.solver_loop import SolverLoop
+
+    counters = {"progress": 0, "syncs": 0, "checkpoints": 0}
+    per_event: list[list[dict]] = []
+    views: list[tuple[bool, bool]] = []
+    real_write = progress_module.ProgressLedger.write
+    real_sync = orchestrator_module.sync_agent_workspace
+    real_save = orchestrator_module.save_session_checkpoint
+    real_persist = orchestrator_module.persist_control_state
+    real_process = SolverLoop.process_event
+
+    def counting_write(self, path):
+        counters["progress"] += 1
+        return real_write(self, path)
+
+    def counting_sync(**kwargs):
+        counters["syncs"] += 1
+        return real_sync(**kwargs)
+
+    async def counting_save(**kwargs):
+        counters["checkpoints"] += 1
+        return await real_save(**kwargs)
+
+    async def counting_persist(**kwargs):
+        counters["checkpoints"] += 1
+        return await real_persist(**kwargs)
+
+    async def counting_process(self, session, event, **kwargs):
+        per_event.append([dict(counters)])
+        return await real_process(self, session, event, **kwargs)
+
+    monkeypatch.setattr(progress_module.ProgressLedger, "write", counting_write)
+    monkeypatch.setattr(orchestrator_module, "sync_agent_workspace", counting_sync)
+    monkeypatch.setattr(bootstrap_module, "sync_agent_workspace", counting_sync)
+    monkeypatch.setattr(orchestrator_module, "save_session_checkpoint", counting_save)
+    monkeypatch.setattr(orchestrator_module, "persist_control_state", counting_persist)
+    monkeypatch.setattr(SolverLoop, "process_event", counting_process)
+
+    class _EventSession(_ProofSession):
+        async def events(self):
+            # The Agent's run dir is its workspace; the Harness run dir is its parent.
+            workspace, run_dir = self.run_dir, self.run_dir.parent
+            for index in range(3):
+                for kind in ("tool.call", "tool.result"):
+                    data = {"tool": "probe", "tool_call_id": f"call-{index}"}
+                    if kind == "tool.result":
+                        data["is_error"] = False
+                    yield AgentEvent(type=kind, event_id=f"{kind}-{index}", data=data)
+                    per_event[-1].append(dict(counters))
+                    views.append(
+                        tuple(
+                            (workspace / name).read_bytes() == (run_dir / name).read_bytes()
+                            for name in ("world.context.txt", "progress.json")
+                        )
+                    )
+
+    class _EventAdapter(_ProofAdapter):
+        async def start_session(self, context, **_kwargs):
+            return _EventSession(Path(context.run_dir))
+
+    monkeypatch.setattr(
+        orchestrator_module, "build_agent_adapter", lambda *_a, **_k: _EventAdapter()
+    )
+    task_path = Path("benchmarks/examples/hello/task.yaml")
+    agent_path = Path("agents/examples/pi.yaml")
+    result = Orchestrator(tmp_path / "runs").run(
+        task=load_task(task_path),
+        task_path=task_path,
+        agent=load_agent(agent_path),
+        agent_path=agent_path,
+        seed=42,
+        run_id="run_event_cost",
+    )
+
+    assert result["status"] == "finished"
+    assert all(len(event) == 2 for event in per_event), "every event was consumed"
+    assert len(per_event) == 6
+    for before, after in per_event:
+        assert {name: after[name] - before[name] for name in counters} == {
+            "progress": 1,
+            "syncs": 1,
+            "checkpoints": 1,
+        }
+    assert all(all(pair) for pair in views), "the Agent sees the files just written"

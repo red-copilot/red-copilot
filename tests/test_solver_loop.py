@@ -12,7 +12,7 @@ from harness.solver_loop import SolverLoop
 from harness.solver_policy import SolverAction
 from harness.trace import TraceRecorder
 from harness.verification import ActionVerdict, EvidenceRef, VerifierRegistry
-from harness.world import SQLiteWorldRepository
+from harness.world import Hypothesis, Observation, SQLiteWorldRepository
 
 
 class FakeSession:
@@ -1205,3 +1205,142 @@ def test_a_non_refusal_response_resets_the_refusal_streak(tmp_path: Path) -> Non
     assert last.action is SolverAction.CONTINUE
     assert progress.refusal_count == 2
     assert progress.consecutive_refusals == 1
+
+
+def test_solver_loop_projects_the_context_once_per_event(tmp_path: Path) -> None:
+    """The context projection is the per-event hot path, so it is written once.
+
+    It used to be written at the top of every event and again on every world
+    change, each write re-rendering the whole World. One write at the end of
+    the event leaves the same file for the Agent between events.
+    """
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    trace = TraceRecorder(tmp_path / "trace.jsonl", "run-once", "task-once")
+    session = FakeSession()
+    syncs: list[int] = []
+    loop = SolverLoop(
+        world=world,
+        progress=ProgressLedger(),
+        run_dir=tmp_path,
+        trace=trace,
+        actor="agent:test",
+        context_query="probe the service",
+        planned_world_revision=world.snapshot.revision,
+        sync_agent_views=lambda: syncs.append(1),
+    )
+    renders: list[int] = []
+    render = loop.context_builder.render
+    loop.context_builder.render = lambda snapshot, **kw: (  # type: ignore[method-assign]
+        renders.append(snapshot.revision),
+        render(snapshot, **kw),
+    )[1]
+
+    def projection_revision() -> int:
+        context = (tmp_path / "world.context.txt").read_text(encoding="utf-8")
+        return int(context.split("revision: ", 1)[1].splitlines()[0])
+
+    async def run() -> list[int]:
+        seen: list[int] = []
+        events = [
+            AgentEvent(
+                type="action.intent",
+                data={"description": "probe", "expected_observations": ["service is reachable"]},
+            ),
+            AgentEvent(type="tool.call", data={"tool": "probe", "tool_call_id": "call-1"}),
+            AgentEvent(
+                type="tool.result",
+                data={"tool": "probe", "tool_call_id": "call-1", "is_error": False},
+            ),
+            # No World mutation: the projection still refreshes its budget lines.
+            AgentEvent(
+                type="model.response",
+                data={"provider": "p", "model": "m", "stop_reason": "end_turn"},
+            ),
+        ]
+        for event in events:
+            await loop.process_event(session, event)
+            seen.append(world.revision)
+            assert projection_revision() == world.revision, "stale projection between events"
+        return seen
+
+    revisions = asyncio.run(run())
+
+    # Some events move the World and model.response does not: both still get
+    # exactly one projection, written after the event's own mutations.
+    assert any(a != b for a, b in zip(revisions, revisions[1:], strict=False))
+    assert revisions[3] == revisions[2]
+    assert len(renders) == len(revisions), "one render per event"
+    assert renders == revisions, "rendered after the event's own mutations"
+    assert len(syncs) == len(revisions), "one Agent-view sync per event"
+
+
+def test_solver_loop_projects_from_the_shared_snapshot_without_editing_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The per-event projection must neither copy the World nor edit it.
+
+    ``snapshot`` deep-copies every record for each caller. ``readonly_snapshot``
+    hands out the cache's own object instead, which is only sound because the
+    context builders read the World and never write to it.
+    """
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    world.upsert(
+        "observation",
+        Observation(id="obs-1", type="note", content={"summary": "service reachable"}),
+        actor="harness",
+    )
+    world.upsert(
+        "hypothesis",
+        Hypothesis(id="hyp-1", statement="the service is unauthenticated", confidence=0.4),
+        actor="agent:test",
+    )
+    loop = SolverLoop(
+        world=world,
+        progress=ProgressLedger(),
+        run_dir=tmp_path,
+        trace=TraceRecorder(tmp_path / "trace.jsonl", "run-shared", "task-shared"),
+        actor="agent:test",
+        context_query="probe the service",
+        planned_world_revision=world.snapshot.revision,
+    )
+
+    isolating_reads: list[int] = []
+    real_snapshot = SQLiteWorldRepository.snapshot
+
+    def counting_snapshot(self):
+        isolating_reads.append(self.revision)
+        return real_snapshot.fget(self)
+
+    monkeypatch.setattr(SQLiteWorldRepository, "snapshot", property(counting_snapshot))
+
+    live = world.readonly_snapshot
+    before = live.model_copy(deep=True)
+
+    async def run() -> None:
+        # No World mutation: the same object is reused and left as found.
+        await loop.process_event(
+            FakeSession(),
+            AgentEvent(
+                type="model.response",
+                data={"provider": "p", "model": "m", "stop_reason": "end_turn"},
+            ),
+        )
+        assert world.readonly_snapshot is live
+        assert live == before
+
+        # A World mutation: the append publishes a new object, and the one
+        # this reader still holds keeps showing the revision it read.
+        revision = live.revision
+        await loop.process_event(
+            FakeSession(),
+            AgentEvent(type="tool.call", data={"tool": "probe", "tool_call_id": "call-1"}),
+        )
+        assert world.revision > revision
+        assert live == before
+        assert world.readonly_snapshot is not live
+
+    asyncio.run(run())
+
+    context = (tmp_path / "world.context.txt").read_text(encoding="utf-8")
+    assert "obs-1" in context
+    assert isolating_reads == [], "the projection took an isolating copy of the World"

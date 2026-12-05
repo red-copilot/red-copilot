@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any, ClassVar
 
-from .models import WorldSnapshot
+from .models import WorldSnapshot, optional_field
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{3,}")
@@ -42,6 +43,12 @@ class WorldRetriever:
 
     def __init__(self, *, limits: dict[str, int] | None = None) -> None:
         self.limits = {**self.DEFAULT_LIMITS, **(limits or {})}
+        # Tokens per record, keyed by the record's own identity. The store
+        # replaces a changed record instead of editing it, so a record that
+        # survived since the last retrieval is the same object and its tokens
+        # survived with it. Rebuilt on every retrieve: it never holds more than
+        # the records of the snapshot last ranked.
+        self._record_tokens: dict[int, tuple[Any, frozenset[str]]] = {}
 
     @staticmethod
     def _tokens(value: str) -> set[str]:
@@ -82,22 +89,33 @@ class WorldRetriever:
             for index, item in enumerate(dated)
         }
 
+    def _tokens_for(
+        self, item: Any, fresh: dict[int, tuple[Any, frozenset[str]]]
+    ) -> frozenset[str]:
+        """Tokens of one record, shared with the next retrieval of the same object."""
+        key = id(item)
+        entry = self._record_tokens.get(key)
+        if entry is None or entry[0] is not item:
+            entry = (item, frozenset(self._tokens(self._serialized(item))))
+        fresh[key] = entry
+        return entry[1]
+
     def _score(
         self,
         *,
         kind: str,
         item: Any,
+        text_tokens: frozenset[str],
         query_tokens: set[str],
         recency: dict[str, float],
     ) -> float:
-        text_tokens = self._tokens(self._serialized(item))
         overlap = len(query_tokens & text_tokens)
         lexical = overlap / max(1, len(query_tokens))
 
-        confidence = getattr(item, "confidence", None)
+        confidence = optional_field(item, "confidence")
         confidence_bonus = float(confidence) if confidence is not None else 0.0
 
-        status = getattr(item, "status", None)
+        status = optional_field(item, "status")
         status_bonus = 0.5 if status in {"active", "open", "supported", "running"} else 0.0
 
         return (
@@ -115,11 +133,16 @@ class WorldRetriever:
         query: str | None = None,
     ) -> dict[str, list[Any]]:
         query_tokens = self._tokens(self._query_text(snapshot, query))
+        # One validity moment for the whole ranking: a record that expires
+        # mid-ranking is in or out everywhere, not depending on its position.
+        moment = datetime.now(UTC)
+        fresh: dict[int, tuple[Any, frozenset[str]]] = {}
         output: dict[str, list[Any]] = {}
 
         for kind in self.KIND_WEIGHTS:
             collection: dict[str, Any] = getattr(snapshot, kind)
-            valid = [item for item in collection.values() if item.is_valid_at()]
+            valid = [item for item in collection.values() if item.is_valid_at(moment)]
+            tokens = {item.id: self._tokens_for(item, fresh) for item in valid}
             recency = self._recency_bonus(valid)
             ranked = sorted(
                 valid,
@@ -127,6 +150,7 @@ class WorldRetriever:
                     -self._score(
                         kind=kind,
                         item=item,
+                        text_tokens=tokens[item.id],
                         query_tokens=query_tokens,
                         recency=recency,
                     ),
@@ -135,4 +159,5 @@ class WorldRetriever:
             )
             output[kind] = ranked[: self.limits.get(kind, len(ranked))]
 
+        self._record_tokens = fresh
         return output

@@ -65,6 +65,26 @@ def is_bookkeeping_record(record: object) -> bool:
     return getattr(record, "type", None) in BOOKKEEPING_OBSERVATION_TYPES
 
 
+# Field names per record class, filled on first sight. Reading ``model_fields``
+# costs a property call every time, so it is paid once per class.
+_RECORD_FIELDS: dict[type, frozenset[str]] = {}
+
+
+def optional_field(record: object, name: str) -> Any:
+    """A record's field, or None when its kind has no such field.
+
+    ``getattr(record, name, None)`` answers the same question, but a kind that
+    lacks the field pays an exception per read (25 times a plain read), and the
+    projections ask for ``confidence`` and ``status`` on every record of every
+    pass.
+    """
+    kind = type(record)
+    fields = _RECORD_FIELDS.get(kind)
+    if fields is None:
+        fields = _RECORD_FIELDS[kind] = frozenset(getattr(kind, "model_fields", ()))
+    return getattr(record, name, None) if name in fields else None
+
+
 def agent_actor(agent_id: str) -> str:
     """Canonical actor string for an agent's authored records."""
     return f"agent:{agent_id}"
