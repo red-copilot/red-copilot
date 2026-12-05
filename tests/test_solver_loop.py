@@ -8,7 +8,7 @@ from pathlib import Path
 from harness.orchestrator import Orchestrator
 from harness.progress import ProgressLedger
 from harness.session import AgentEvent
-from harness.solver_loop import SolverLoop
+from harness.solver_loop import MAX_PROCESSED_EVENT_IDS, SolverLoop
 from harness.solver_policy import SolverAction
 from harness.trace import TraceRecorder
 from harness.verification import ActionVerdict, EvidenceRef, VerifierRegistry
@@ -1344,3 +1344,33 @@ def test_solver_loop_projects_from_the_shared_snapshot_without_editing_it(
     context = (tmp_path / "world.context.txt").read_text(encoding="utf-8")
     assert "obs-1" in context
     assert isolating_reads == [], "the projection took an isolating copy of the World"
+
+
+def test_solver_loop_restores_processed_event_ids_within_the_cap(tmp_path: Path) -> None:
+    """Restored identities obey the bound of the live map: the oldest are dropped.
+
+    A resumed session replays its whole event file, so the identities a
+    checkpoint saved are what keep that replay from being new work. Past the
+    cap the oldest replayed events are consumed again, which is the same trade
+    the live map makes as it rolls.
+    """
+    world = SQLiteWorldRepository(tmp_path / "world.events.jsonl")
+    loop = SolverLoop(
+        world=world,
+        progress=ProgressLedger(),
+        run_dir=tmp_path,
+        trace=TraceRecorder(tmp_path / "trace.jsonl", "run-restore", "task-restore"),
+        actor="agent:test",
+        context_query="probe the service",
+        planned_world_revision=world.revision,
+    )
+    count = MAX_PROCESSED_EVENT_IDS + 5
+
+    loop.restore_processed_event_ids(
+        {f"evt-{index:06d}": f"print-{index}" for index in range(count)}
+    )
+
+    restored = loop.processed_event_ids
+    assert len(restored) == MAX_PROCESSED_EVENT_IDS
+    assert "evt-000004" not in restored
+    assert restored[f"evt-{count - 1:06d}"] == f"print-{count - 1}"

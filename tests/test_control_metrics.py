@@ -161,8 +161,13 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # history event; on a 3,000-event stream the tree before this change ran out
 # of its 180s wall budget at event 1,739 (174.8ms per event) where this tree
 # finishes all 3,000 in 73.3s. Re-measured from the tree rather than estimated.
+# Resume replay fix (RUN-02, 2026-12-05): +14 source lines, no module -
+# `SolverLoop.restore_processed_event_ids` (+12), which puts the dedupe
+# identities a checkpoint saved back into the loop's own map under its cap
+# where the old restore updated a copy, and the comment at its one caller (+2).
+# Re-measured from the tree rather than estimated.
 MAX_MODULES = 70
-MAX_SRC_LINES = 21_212
+MAX_SRC_LINES = 21_226
 
 
 def _module_names() -> set[str]:

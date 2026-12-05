@@ -364,7 +364,9 @@ class Orchestrator:
                     )
                 if not recovery_checkpoint.agent_session_id:
                     raise RuntimeError("checkpoint has no resumable Pi session ID")
-                solver_loop.processed_event_ids.update(
+                # The resumed session replays its event file from the start;
+                # these identities are what keep the replay from being new work.
+                solver_loop.restore_processed_event_ids(
                     recovery_checkpoint.processed_event_ids
                 )
                 recovered_usage = UsageMetrics(

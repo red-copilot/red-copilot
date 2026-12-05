@@ -409,13 +409,9 @@ class _ResumeAdapter:
         return _ResumeSession(context.run_dir)
 
 
-def _prepare_incomplete_pi_run(
-    runs_root: Path,
-    task_path: Path,
-    agent_path: Path,
-    *,
-    budget_used: dict | None = None,
-):
+def _bootstrap_incomplete_pi_run(
+    runs_root: Path, task_path: Path, agent_path: Path
+) -> tuple[object, object, Path, object]:
     task = load_task(task_path)
     agent = load_agent(agent_path)
     run_dir = runs_root / "run_incomplete"
@@ -434,17 +430,54 @@ def _prepare_incomplete_pi_run(
         budget_limits=task.budgets.model_dump(exclude_none=True),
         agent_workspace=workspace,
     )
+    return task, agent, run_dir, runtime
 
-    class _CheckpointSession:
-        async def checkpoint(self):
-            return AgentCheckpoint("checkpoint-existing", 0, 0, "pi-session-existing")
 
+class _CheckpointSession:
+    async def checkpoint(self):
+        return AgentCheckpoint("checkpoint-existing", 0, 0, "pi-session-existing")
+
+
+def _save_recovery_checkpoint(run_dir: Path, runtime, *, budget_used: dict | None = None) -> None:
     asyncio.run(save_session_checkpoint(
         run_dir=run_dir, session=_CheckpointSession(),
-        world_revision=runtime.world.snapshot.revision, progress=runtime.progress,
-        budget_used=budget_used or {}, processed_event_ids={},
+        world_revision=runtime.world.revision, progress=runtime.progress,
+        budget_used=budget_used or {},
+        processed_event_ids=runtime.loop.processed_event_ids,
     ))
+
+
+def _prepare_incomplete_pi_run(
+    runs_root: Path,
+    task_path: Path,
+    agent_path: Path,
+    *,
+    budget_used: dict | None = None,
+):
+    task, agent, run_dir, runtime = _bootstrap_incomplete_pi_run(runs_root, task_path, agent_path)
+    _save_recovery_checkpoint(run_dir, runtime, budget_used=budget_used)
     return task, agent, run_dir
+
+
+class _ReplayAdapter:
+    """A resumed session as the Pi adapter delivers it: the whole event file again."""
+
+    capabilities = RPC_AGENT_CAPABILITIES
+
+    def __init__(self, events: list[AgentEvent]) -> None:
+        self.events_to_deliver = events
+        self.resume_session_id = None
+
+    async def start_session(self, context, **_kwargs):
+        self.resume_session_id = context.resume_session_id
+        adapter = self
+
+        class _Session(_ResumeSession):
+            async def events(self):
+                for event in adapter.events_to_deliver:
+                    yield event
+
+        return _Session(Path(context.run_dir))
 def test_orchestrator_resumes_pi_session_in_existing_run(monkeypatch, tmp_path: Path) -> None:
     import harness.orchestrator as orchestrator_module
 
@@ -583,3 +616,82 @@ def test_run_loop_writes_progress_and_publishes_views_once_per_event(
             "checkpoints": 1,
         }
     assert all(all(pair) for pair in views), "the Agent sees the files just written"
+
+
+
+def test_resume_does_not_reprocess_events_the_checkpoint_already_holds(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A resumed session re-delivers its whole event stream; the loop skips what it consumed.
+
+    The Pi adapter starts a resumed session at the beginning of the Agent's
+    event file, so every event processed before the interruption arrives
+    again. The dedupe identities saved in the checkpoint are what tell the
+    loop they are old. They used to be restored onto the copy that
+    ``processed_event_ids`` returns, so each replayed event was consumed again
+    as new work: counted a second time against the event and tool-call
+    budgets and written into the World a second time.
+    """
+    import harness.orchestrator as orchestrator_module
+    from harness.progress import ProgressLedger
+
+    task_path = Path("benchmarks/examples/hello/task.yaml")
+    agent_path = Path("agents/examples/pi.yaml")
+    replayed = [
+        AgentEvent(
+            type="tool.call",
+            event_id="call-old",
+            data={"tool": "probe", "tool_call_id": "old-1"},
+        ),
+        AgentEvent(
+            type="tool.result",
+            event_id="result-old",
+            data={"tool": "probe", "tool_call_id": "old-1", "is_error": False},
+        ),
+    ]
+    fresh = [
+        AgentEvent(
+            type="model.response",
+            event_id="response-new",
+            data={"provider": "p", "model": "m", "stop_reason": "end_turn"},
+        )
+    ]
+    runs_root = tmp_path / "runs"
+    task, agent, run_dir, runtime = _bootstrap_incomplete_pi_run(runs_root, task_path, agent_path)
+
+    class _SilentSession:
+        async def observe(self, _observation):
+            return None
+
+    async def consume_before_interruption():
+        for event in replayed:
+            await runtime.loop.process_event(_SilentSession(), event)
+
+    asyncio.run(consume_before_interruption())
+    _save_recovery_checkpoint(run_dir, runtime)
+    before = runtime.progress
+
+    fake = _ReplayAdapter([*replayed, *fresh])
+    monkeypatch.setattr(
+        orchestrator_module, "build_agent_adapter", lambda *_a, **_k: fake
+    )
+    result = Orchestrator(runs_root).run(
+        task=task, task_path=task_path, agent=agent, agent_path=agent_path,
+        resume_run_dir=run_dir,
+    )
+
+    assert result["run_id"] == run_dir.name
+    assert fake.resume_session_id == "pi-session-existing"
+    ledger = ProgressLedger.model_validate_json(
+        (run_dir / "progress.json").read_text(encoding="utf-8")
+    )
+    assert ledger.event_count == before.event_count + len(fresh)
+    assert ledger.tool_calls == before.tool_calls
+    decisions = [
+        json.loads(line)
+        for line in (run_dir / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+        if '"solver.decision"' in line
+    ]
+    assert sum(row["data"].get("reason") == "duplicate_event" for row in decisions) == len(
+        replayed
+    )

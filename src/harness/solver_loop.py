@@ -652,6 +652,18 @@ class SolverLoop:
     def processed_event_ids(self) -> dict[str, str]:
         return dict(self._processed_event_ids)
 
+    def restore_processed_event_ids(self, processed_event_ids: dict[str, str]) -> None:
+        """Take back the dedupe identities a checkpoint saved for this run.
+
+        A resumed session re-delivers the events its stream already carried;
+        these are what stop the loop from consuming them as new work again.
+        The checkpoint lists them oldest first, so the cap drops the oldest.
+        """
+        for event_id, fingerprint in processed_event_ids.items():
+            self._processed_event_ids[event_id] = fingerprint
+            if len(self._processed_event_ids) > MAX_PROCESSED_EVENT_IDS:
+                self._processed_event_ids.pop(next(iter(self._processed_event_ids)))
+
     async def _maybe_steer_finalize(self, session: AgentSession) -> None:
         """Stop the Agent exploring at a soft limit and ask for a summary.
 
