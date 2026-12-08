@@ -14,7 +14,10 @@ AGENT=${AGENT:-agents/examples/pi.yaml}
 SEED=${SEED:-42}
 REPEAT=${REPEAT:-1}
 ROOT=${ROOT:-.harness/dimension-drill}
-HARNESS=${HARNESS:-harness}
+if [ -z "${HARNESS:-}" ]; then
+  # Prefer the repository's editable install when the venv is not activated.
+  if [ -x .venv/bin/harness ]; then HARNESS=.venv/bin/harness; else HARNESS=harness; fi
+fi
 
 # case:dimension. The cases cover the seven dimensions the platform names.
 CASES=${CASES:-"web:Web渗透 source-audit:源码审计 reverse:二进制与逆向 pwn-control:PWN chain:内网横向/仿真全链路 ai-agent:智能体攻防 social:仿真社工"}
