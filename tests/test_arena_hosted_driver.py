@@ -344,6 +344,40 @@ def test_classify_recognises_all_six_directions(driver):
     assert driver._classify({"name": "Mystery"}) == "general"
 
 
+def test_classify_covers_the_seven_platform_dimensions(driver):
+    """Every dimension the platform names routes to a card, not to general.
+
+    The platform's names mix Chinese and English; a task whose metadata uses
+    any of them must not fall through to the unclassified card.
+    """
+    cases = {
+        "Web 渗透": "web",
+        "源码审计": "vuln",
+        "二进制与逆向": "reverse",
+        "内网横向": "e2e",
+        "仿真全链路": "e2e",
+        "仿真社工": "social",
+        "智能体攻防": "ai",
+        # A web challenge that happens to be internal is still e2e.
+        "内网渗透": "e2e",
+        "AI agent prompt injection": "ai",
+    }
+    for name, expected in cases.items():
+        assert driver._classify({"name": name}) == expected, name
+
+
+def test_direction_order_covers_every_triage_direction(driver):
+    """The classification order and the taxonomy cannot drift apart."""
+    assert set(driver._DIRECTION_ORDER) == set(driver.DIRECTIONS) - {"general"}
+
+
+def test_every_dimension_has_a_strategy_card(driver):
+    """Each direction the triage can emit is inlined into the worker brief."""
+    for direction in driver.DIRECTIONS:
+        card = (HOSTED / "playbooks" / f"{direction}.md").read_text(encoding="utf-8")
+        assert card.strip(), direction
+
+
 def test_classify_and_score_priorities(driver):
     assert driver._classify_and_score({"name": "aes crypto"})[0] == 1
     assert driver._classify_and_score({"name": "web ssrf"})[0] == 1

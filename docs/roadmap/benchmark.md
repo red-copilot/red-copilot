@@ -13,7 +13,7 @@ Accept: exercise an authorized target-only environment with public egress disabl
 State: `harness preflight` (with `--tsec`), topology, credential and network-profile checks plus bounded task-tree validation are implemented and never pull images or contact services. Target-only reachability and public-egress denial run in CI (`tests/test_network_profiles_docker.py`) after the probe image build, and passed locally against `harness-isolation-probe:ci`.
 
 ### BEN-03 [!] P1 — Cross-domain evaluation (descoped 2026-10-13)
-Per-domain pass@k reporting lived in the removed suite tooling. Nine synthetic offline fixtures across general, coding, file, Web, Pwn, Reverse, Crypto, Forensics and Misc remain as regression fixtures with independent verifiers and fixed seeds (`tests/test_benchmark_fixtures.py`); they are smoke contracts, not performance evidence, and a periodic report over real benchmark tasks is not an acceptance path.
+Per-domain pass@k reporting lived in the removed suite tooling. Nine synthetic offline fixtures across general, coding, file, Web, Pwn, Reverse, Crypto, Forensics and Misc remain as regression fixtures (BEN-10 added five dimension drills for the hosted platform's weak dimensions) with independent verifiers and fixed seeds (`tests/test_benchmark_fixtures.py`); they are smoke contracts, not performance evidence, and a periodic report over real benchmark tasks is not an acceptance path.
 
 ### BEN-04 [!] P2 — Reproducibility (descoped 2026-10-13)
 Manifest and artifact-hash reporting lived in the removed evaluation tooling. Output sanitization for benchmark adapters, reduction of run-result exceptions to a class plus a details-omitted marker, and TSec flag extraction that no longer harvests prompt placeholders remain in the runtime and are covered by `tests/test_tsec_adapter.py`.
@@ -87,6 +87,29 @@ milestone.
 State: pending. The replayed metrics in `runtime/results.py` and RUN-10 context telemetry are
 the inputs; no milestone model exists. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md),
 defect D6.
+
+### BEN-10 [~] P2 — Seven-dimension offline coverage
+Deliver: every dimension the hosted platform names has a triage direction, a strategy card, a
+read-only knowledge page and at least one offline drill with an independent verifier, so a weak
+dimension is visible as a failing drill instead of an unknown.
+Accept: a task whose metadata names any of the seven dimensions routes to its card rather than the
+general fallback; every drill's verifier accepts a solution derived from the fixture's own data and
+rejects a decoy; no expected answer is readable from the files the Agent sees; `harness validate`
+passes for every drill.
+State: implemented. `social` and `ai` are new triage directions with `playbooks/social.md` and
+`playbooks/ai.md`; `源码审计` routes to `vuln`, `内网横向` and `仿真全链路` to `e2e`, `二进制与逆向`
+to `reverse`, and `Web 渗透` to `web`; the hard-coded order that drove classification is now checked
+against `DIRECTIONS` in `tests/test_arena_hosted_driver.py`. Knowledge pages:
+`knowledge/categories/social-engineering.md`, `knowledge/categories/ai-agents.md` and
+`knowledge/methodology/source-audit.md`. Drills under `benchmarks/examples/`: `social` (OSINT-derived
+reset answer), `ai-agent` (prompt injection against a simulated assistant whose secret lives only
+in the verifier), `source-audit` (two labeled sinks plus safe decoys, exact file/line/kind),
+`pwn-control` (canary plus saved return address in a modelled frame) and `chain` (pivot token, XOR
+payload, internal key, final flag). Evidence: `tests/test_benchmark_fixtures.py` derives each good
+answer from the fixture data and checks the verifier rejects the decoy, plus three anti-cheat tests;
+`scripts/dimension-drill.sh` runs one task per dimension against a real agent and writes a
+per-dimension pass rate. Outstanding: the first real-agent drill run (needs Docker and model
+credentials), and the same coverage for the two TSec families that are not on the hosted platform.
 
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

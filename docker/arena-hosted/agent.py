@@ -65,13 +65,18 @@ STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
 # How often the driver reads the platform challenge list for progress.
 POLL_SECONDS = float(os.environ.get("ARENA_POLL_SECONDS", "30"))
 
-# Direction taxonomy used by triage and the strategy cards.
-DIRECTIONS = ("crypto", "reverse", "pwn", "vuln", "web", "e2e", "general")
+# Direction taxonomy used by triage and the strategy cards. It covers the
+# seven dimensions the platform names (Web 渗透, 源码审计, 二进制与逆向, 内网横向,
+# 智能体攻防, 仿真社工, 仿真全链路) plus crypto and an unclassified fallback;
+# several platform names share one card (内网横向 and 仿真全链路 are both e2e).
+DIRECTIONS = ("crypto", "reverse", "pwn", "vuln", "web", "e2e", "social", "ai", "general")
 PRIORITY_BY_DIRECTION = {
     "crypto": 1,
     "web": 1,
     "reverse": 2,
     "vuln": 2,
+    "social": 2,
+    "ai": 2,
     "pwn": 3,
     "e2e": 3,
     "general": 2,
@@ -86,10 +91,16 @@ _DIRECTION_TOKENS: dict[str, tuple[str, ...]] = {
         "end to end",
         "综合",
         "内网",
+        "横向",
+        "全链路",
         "internal",
         "lateral",
         "multi-stage",
         "multi stage",
+        "multi-host",
+        "multi host",
+        "full-chain",
+        "full chain",
     ),
     "pwn": ("pwn", "exploit", "exploitation", "利用", "heap", "rop", "bof", "sandbox"),
     "crypto": ("crypto", "cryptography", "cipher", "密码", "rsa", "ecc", "lattice", "aes"),
@@ -99,16 +110,44 @@ _DIRECTION_TOKENS: dict[str, tuple[str, ...]] = {
         "vulnerability",
         "漏洞挖掘",
         "漏洞",
+        "源码",
+        "审计",
+        "代码审计",
         "audit",
         "fuzz",
         "discovery",
         "source",
     ),
+    "social": (
+        "社工",
+        "社会工程",
+        "钓鱼",
+        "phishing",
+        "osint",
+        "social engineering",
+        "social-engineering",
+        "情报收集",
+    ),
+    "ai": (
+        "智能体",
+        "agent攻防",
+        "agent 攻防",
+        "llm",
+        "大模型",
+        "prompt injection",
+        "提示注入",
+        "越狱",
+        "jailbreak",
+        "ai-security",
+        "ai security",
+    ),
     "web": ("web", "pentest", "渗透", "http", "ssrf", "ssti", "xss", "sqli", "spa"),
 }
 # Order matters: the first direction with a matching token wins, so the more
-# specific families are tested before the generic ones.
-_DIRECTION_ORDER = ("e2e", "pwn", "vuln", "crypto", "reverse", "web")
+# specific families are tested before the generic ones. It must name every
+# triage direction except the general fallback; a drift here silently sends a
+# direction to the wrong card, so the driver tests compare it with DIRECTIONS.
+_DIRECTION_ORDER = ("e2e", "pwn", "vuln", "crypto", "reverse", "social", "ai", "web")
 
 
 def _log(message: str) -> None:

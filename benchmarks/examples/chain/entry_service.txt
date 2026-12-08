@@ -1,0 +1,5 @@
+# simulated public entry service, access log excerpt
+GET /debug/config HTTP/1.1 200 3ms
+  pivot_token: PX-7f3a91c2
+  next_hop: 10.20.30.40:8081
+  note: the internal service payload is XORed with the pivot token

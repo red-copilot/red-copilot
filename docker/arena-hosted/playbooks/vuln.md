@@ -1,4 +1,9 @@
-# Vulnerability discovery strategy card
+# Vulnerability discovery and source-audit strategy card
+
+This card answers both 源码审计 (source audit) and bug-class discovery. An
+audit answer is a location plus a proof: the file, the line of the dangerous
+call, and the input that reaches it. Reporting a safe look-alike counts
+against you.
 
 1. Map the attack surface before reading code: `rg --files | head -200`,
    dependency manifests, and the entrypoints that parse untrusted input.

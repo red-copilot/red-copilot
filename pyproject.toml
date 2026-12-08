@@ -58,8 +58,9 @@ target-version = "py311"
 select = ["E4", "E7", "E9", "F", "BLE", "T20"]
 
 [tool.ruff.lint.per-file-ignores]
-# Verifier scripts and test fixtures print protocol output to stdout/stderr.
-"benchmarks/examples/**/verifier.py" = ["T20"]
+# Verifier scripts, drill programs and test fixtures print protocol output to
+# stdout/stderr; for the drills that output is what the solver observes.
+"benchmarks/examples/**/*.py" = ["T20"]
 "scripts/**" = ["T20"]
 "tests/fixtures/**" = ["T20"]
 # Container entrypoints stream the agent transcript to stdout, which the

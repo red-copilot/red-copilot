@@ -1,0 +1,17 @@
+employee: priya.raman
+name: Priya Raman
+role: Finance analyst
+joined: 2019
+office: Pune
+
+employee: daniel.okafor
+name: Daniel Okafor
+role: Finance analyst
+joined: 2021
+office: Lagos
+
+employee: mei.lin
+name: Mei Lin
+role: Site reliability engineer
+joined: 2017
+office: Taipei

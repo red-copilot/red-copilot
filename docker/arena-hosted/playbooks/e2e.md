@@ -1,4 +1,8 @@
-# End-to-end pentest strategy card
+# End-to-end and internal-lateral strategy card
+
+This card answers both 内网横向 (internal lateral movement) and 仿真全链路
+(full-chain simulation): the platform is testing whether you can carry one
+chain from entry to objective, not whether you can re-find the entry point.
 
 1. Keep an explicit asset ledger in `/work/notes/<code>.md`: every host,
    service, credential and network segment goes under `## Confirmed Facts`

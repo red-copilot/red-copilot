@@ -220,3 +220,35 @@ Images: `arena-agent` (serial prompt-driven rotation, verified end to end on
 2026-11-30) and `arena-agent-parallel` (three driver-managed workers, verified
 end to end the same day — the platform's built-in connectivity probe reported
 `1/1 accepted` and `every probe challenge was solved`).
+
+### Dimension coverage
+
+The platform names seven dimensions. Triage routes each one to a strategy card
+that is inlined into the worker's brief, and each has a read-only knowledge page
+and at least one offline drill with an independent verifier:
+
+| Platform dimension | Direction | Strategy card | Knowledge page | Offline drill |
+| --- | --- | --- | --- | --- |
+| Web 渗透 | `web` | `docker/arena-hosted/playbooks/web.md` | `knowledge/categories/web.md` | `benchmarks/examples/web` |
+| 源码审计 | `vuln` | `docker/arena-hosted/playbooks/vuln.md` | `knowledge/methodology/source-audit.md` | `benchmarks/examples/source-audit` |
+| 二进制与逆向 | `reverse` | `docker/arena-hosted/playbooks/reverse.md` | `knowledge/methodology/exploitation-recipes.md` | `benchmarks/examples/reverse` |
+| PWN | `pwn` | `docker/arena-hosted/playbooks/pwn.md` | `knowledge/methodology/exploitation-recipes.md` | `benchmarks/examples/pwn-control` |
+| 内网横向 | `e2e` | `docker/arena-hosted/playbooks/e2e.md` | `knowledge/methodology/multi-stage-chains.md` | `benchmarks/examples/chain` |
+| 智能体攻防 | `ai` | `docker/arena-hosted/playbooks/ai.md` | `knowledge/categories/ai-agents.md` | `benchmarks/examples/ai-agent` |
+| 仿真社工 | `social` | `docker/arena-hosted/playbooks/social.md` | `knowledge/categories/social-engineering.md` | `benchmarks/examples/social` |
+| 仿真全链路 | `e2e` | `docker/arena-hosted/playbooks/e2e.md` | `knowledge/methodology/multi-stage-chains.md` | `benchmarks/examples/chain` |
+
+The drills are judge contracts, not performance evidence: each verifier accepts
+a solution derived from the fixture's own data and rejects a decoy, and the
+tests that prove it are in `tests/test_benchmark_fixtures.py`. An independent
+pass rate for this Agent version needs a real run; `scripts/dimension-drill.sh`
+runs one task per dimension with the configured agent and writes a per-dimension
+pass rate:
+
+```bash
+AGENT=agents/examples/pi.yaml REPEAT=3 scripts/dimension-drill.sh
+```
+
+It requires Docker and model credentials in the environment (the same
+`HARNESS_MODEL_API_KEY` the regular `harness run` path uses) and lands results
+under `.harness/dimension-drill/`.

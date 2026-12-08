@@ -1,0 +1,8 @@
+# exported team chat, 2026-02-11
+priya.raman: my first pet was Milo, a very loud beagle who hates the mail
+daniel.okafor: my first pet was Rex, a rescue that ate my headphones
+mei.lin: I never had a pet, the office plants are enough
+
+# helpdesk template (public)
+# Password resets ask for: the first pet's name and the year you joined,
+# written together with no spaces or punctuation (example: Spot2024).

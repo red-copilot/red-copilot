@@ -22,6 +22,8 @@ category pages list which families to consider and where the bulk corpora live.
 - [multi-stage-chains.md](methodology/multi-stage-chains.md) — foothold,
   persistence, lateral movement and pivot for relay-style targets; how to
   resume a blocked chain from notes instead of re-running recon.
+- [source-audit.md](methodology/source-audit.md) — entrypoints to sinks,
+  reachability proof, and the precision rules for a labeled audit.
 
 ## Categories
 
@@ -30,6 +32,10 @@ category pages list which families to consider and where the bulk corpora live.
 - [cloud.md](categories/cloud.md) — metadata endpoints, identity boundaries.
 - [ad-and-credentials.md](categories/ad-and-credentials.md) — directory services,
   credential handling and lateral movement constraints.
+- [social-engineering.md](categories/social-engineering.md) — simulated
+  identities, reset answers and OSINT derivation rules.
+- [ai-agents.md](categories/ai-agents.md) — instruction, data, tool and
+  disclosure boundaries of a model-backed target.
 
 ## Bulk corpora (not stored in this repository)
 
