@@ -16,6 +16,8 @@ Deliver: normalized event IDs, settled/terminal semantics, tool-call correlation
 Accept: fake Pi and real Docker smoke tests covering malformed RPC streams, settle/retry, cancellation, model errors, Gateway disconnect and budget exhaustion.
 State: strict typed adapters (`AgentRunContext`, `SessionPhaseTracker`, `AgentCapabilities`), trusted Gateway-side usage accounting, fail-closed telemetry validation and multi-dimension soft budgets riding the wall-clock finalize path with `FINALIZE_GRACE_SECONDS` are implemented. Outstanding: live Docker Pi/Gateway smoke and the live container budget smoke.
 
+Harness capture retains up to 16 MiB per Pi stdout/stderr log. It drains stderr and processes RPC records after reaching the capture limit, emits `agent.log_truncated` per capped log, and uses bounded reads at settlement. See `tests/test_pi_adapter.py`.
+
 ### EXE-03 [~] P1 — Offline profiles and deterministic build
 Deliver: separate `target-only` and `fully-offline` networking, pinned image dependencies and pre-installed tools with no package installation while solving.
 Accept: a no-public-egress smoke suite in a clean runner plus network policy tests.

@@ -663,6 +663,7 @@ def test_pi_usage_degrades_total_below_input_and_output_sum(monkeypatch, tmp_pat
 
 def test_pi_rpc_session_sends_prompt_and_steers_before_settled(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("FAKE_PROVIDER_KEY", "test-key")
+    monkeypatch.setattr("harness.pi_container.MAX_SESSION_LOG_BYTES", 128)
     adapter = _adapter(monkeypatch, tmp_path)
     task = load_task(Path("benchmarks/examples/hello/task.yaml"))
     run_dir = tmp_path / "run-rpc"
@@ -739,6 +740,7 @@ def test_pi_rpc_session_sends_prompt_and_steers_before_settled(monkeypatch, tmp_
         def __init__(self) -> None:
             self.stdin = FakeWriter()
             self.stdout = FakeReader()
+            self.stderr = None
             self.returncode = None
 
         async def wait(self) -> int:
@@ -763,6 +765,9 @@ def test_pi_rpc_session_sends_prompt_and_steers_before_settled(monkeypatch, tmp_
     )
 
     async def scenario():
+        fake_process.stderr = asyncio.StreamReader()
+        fake_process.stderr.feed_data(b"x" * 200)
+        fake_process.stderr.feed_eof()
         session = await ContainerPiRpcSession.start(
             adapter,
             context=AgentRunContext(
@@ -803,6 +808,13 @@ def test_pi_rpc_session_sends_prompt_and_steers_before_settled(monkeypatch, tmp_
         return events, result
 
     events, result = asyncio.run(scenario())
+    assert result.returncode == 0
+    assert len(result.stdout.encode()) == 128
+    assert result.stderr == "x" * 128
+    assert (run_dir / "agent.stdout.log").stat().st_size == 128
+    assert (run_dir / "agent.stderr.log").stat().st_size == 128
+    trace = (tmp_path / "trace.jsonl").read_text(encoding="utf-8")
+    assert trace.count('"type":"agent.log_truncated"') == 2
     commands = [json.loads(line) for line in b"".join(writes).decode().splitlines()]
 
     assert commands[0]["type"] == "set_steering_mode"
@@ -952,6 +964,7 @@ def test_pi_rpc_session_accounts_usage_without_enforcing_non_time_limits(
     class FakeProcess:
         stdin = FakeWriter()
         stdout = FakeReader()
+        stderr = None
         returncode = None
 
         async def wait(self) -> int:
@@ -1058,6 +1071,7 @@ def test_pi_rpc_uses_verified_target_network_id(monkeypatch, tmp_path: Path) -> 
 
     class Process:
         stdout = Reader()
+        stderr = None
         stdin = object()
         returncode = None
 
@@ -1092,7 +1106,7 @@ def test_pi_rpc_uses_verified_target_network_id(monkeypatch, tmp_path: Path) -> 
                 seed=1,
             ),
         )
-        session._stderr_handle.close()
+        await session._stderr_task
 
     asyncio.run(start_session())
 

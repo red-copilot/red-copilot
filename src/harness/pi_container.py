@@ -31,7 +31,7 @@ from .budget import (
 )
 from .models import AgentSpec, TaskSpec
 from .pi_adapter import PiAdapter
-from .secureio import open_beneath, open_regular_file, read_regular_text
+from .secureio import open_beneath, open_regular_file, read_regular_text_prefix
 from .session import (
     RPC_AGENT_CAPABILITIES,
     AgentCapabilities,
@@ -58,6 +58,7 @@ RPC_FRESH_HANDSHAKE_TIMEOUT = 1.0
 # Bounded ingestion of the Agent's own typed event file.
 MAX_AGENT_EVENT_CHUNK_BYTES = 1024 * 1024
 MAX_AGENT_EVENT_LINE_BYTES = 256 * 1024
+MAX_SESSION_LOG_BYTES = 16 * 1024 * 1024
 
 
 def _container_name(run_dir: Path) -> str:
@@ -108,7 +109,8 @@ class ContainerPiRpcSession:
         )
         self._gateway_event_offset = int(context.resume_gateway_event_offset or 0)
         self.process: asyncio.subprocess.Process | None = None
-        self._stderr_handle = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stopped_logs: set[Path] = set()
         self._write_lock = asyncio.Lock()
         self._pending_observations: list[AgentObservation] = []
         self._prompt_sent = False
@@ -155,9 +157,9 @@ class ContainerPiRpcSession:
         try:
             await session._start()
         except Exception:
-            if session._stderr_handle is not None:
-                session._stderr_handle.close()
-                session._stderr_handle = None
+            if session._stderr_task is not None:
+                session._stderr_task.cancel()
+                await asyncio.gather(session._stderr_task, return_exceptions=True)
             await asyncio.to_thread(
                 subprocess.run,
                 ["docker", "rm", "-f", session.container_name],
@@ -265,7 +267,6 @@ class ContainerPiRpcSession:
             },
         )
         await asyncio.to_thread(self.adapter._docker, create_command, cwd=task_dir)
-        self._stderr_handle = open_regular_file(self.stderr_path, "ab")
         self.process = await asyncio.create_subprocess_exec(
             "docker",
             "start",
@@ -274,10 +275,11 @@ class ContainerPiRpcSession:
             cwd=task_dir,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=self._stderr_handle,
+            stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
             limit=64 * 1024 * 1024,
         )
+        self._stderr_task = asyncio.create_task(self._drain_stderr())
         self._started = time.monotonic()
         if context.resume_session_id:
             await self._wait_for_session_identity(
@@ -466,8 +468,7 @@ class ContainerPiRpcSession:
                 break
             self._rpc_line += 1
             raw = line.decode("utf-8", errors="replace")
-            with open_regular_file(self.raw_path, "a") as output:
-                output.write(raw)
+            self._capture_log(self.raw_path, line)
             try:
                 record = json.loads(raw)
             except json.JSONDecodeError:
@@ -597,10 +598,13 @@ class ContainerPiRpcSession:
                 returncode = await asyncio.wait_for(self.process.wait(), timeout=5)
             except TimeoutError:
                 returncode = -1
-        await drain_task
-        if self._stderr_handle is not None:
-            self._stderr_handle.close()
-            self._stderr_handle = None
+        drains = [drain_task]
+        if self._stderr_task is not None:
+            drains.append(self._stderr_task)
+        try:
+            await asyncio.wait_for(asyncio.gather(*drains), timeout=5)
+        except TimeoutError:
+            self.adapter.trace.emit("agent.log_drain_timeout")
         await asyncio.to_thread(
             subprocess.run,
             ["docker", "rm", "-f", self.container_name],
@@ -612,8 +616,8 @@ class ContainerPiRpcSession:
             returncode=returncode,
             timed_out=self._timed_out,
             budget_exceeded=self._budget_exceeded,
-            stdout=read_regular_text(self.raw_path),
-            stderr=read_regular_text(self.stderr_path),
+            stdout=self._read_log(self.raw_path),
+            stderr=self._read_log(self.stderr_path),
             metrics=self._metrics,
         )
         self.adapter.trace.emit(
@@ -827,8 +831,37 @@ class ContainerPiRpcSession:
         if self.process is None or self.process.stdout is None:
             return
         while line := await self.process.stdout.readline():
-            with open_regular_file(self.raw_path, "ab") as output:
-                output.write(line)
+            self._capture_log(self.raw_path, line)
+
+    async def _drain_stderr(self) -> None:
+        assert self.process is not None
+        if self.process.stderr is not None:
+            while chunk := await self.process.stderr.read(64 * 1024):
+                self._capture_log(self.stderr_path, chunk)
+
+    def _capture_log(self, path: Path, chunk: bytes) -> None:
+        if path in self._stopped_logs:
+            return
+        try:
+            with open_regular_file(path, "ab") as output:
+                remaining = max(0, MAX_SESSION_LOG_BYTES - output.tell())
+                output.write(chunk[:remaining])
+        except OSError:
+            self.adapter.trace.emit("agent.log_unavailable", data={"file": path.name})
+        else:
+            if len(chunk) <= remaining:
+                return
+            self.adapter.trace.emit(
+                "agent.log_truncated", data={"file": path.name, "limit_bytes": MAX_SESSION_LOG_BYTES}
+            )
+        self._stopped_logs.add(path)
+
+    @staticmethod
+    def _read_log(path: Path) -> str:
+        try:
+            return read_regular_text_prefix(path, max_bytes=MAX_SESSION_LOG_BYTES)
+        except OSError:
+            return ""
 
 
 class ContainerPiAdapter(PiAdapter):
