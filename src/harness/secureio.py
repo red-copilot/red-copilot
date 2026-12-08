@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
-from typing import IO, Literal, overload
+from typing import IO, Any, Literal, overload
 
 _DEFAULT_READ_LIMIT = 64 * 1024 * 1024
 
@@ -24,6 +24,41 @@ def fsync_directory(path: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _open_regular_at(
+    path: Path,
+    mode: str,
+    *,
+    dir_fd: int | None = None,
+    encoding: str | None = "utf-8",
+    errors: str = "strict",
+) -> IO[Any]:
+    flags_by_mode = {
+        "r": os.O_RDONLY,
+        "rb": os.O_RDONLY,
+        "a": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+        "ab": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+        "w": os.O_WRONLY | os.O_CREAT,
+        "wb": os.O_WRONLY | os.O_CREAT,
+    }
+    flags = flags_by_mode[mode] | os.O_NOFOLLOW
+    flags |= getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags, 0o600, dir_fd=dir_fd)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"expected a regular file: {path}")
+        if mode[0] != "r" and info.st_nlink != 1:
+            raise OSError(f"expected a file with exactly one link: {path}")
+        if mode[0] == "w":
+            os.ftruncate(descriptor, 0)
+        if "b" in mode:
+            return os.fdopen(descriptor, mode)
+        return os.fdopen(descriptor, mode, encoding=encoding, errors=errors)
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 @overload
@@ -55,27 +90,7 @@ def open_regular_file(
 ) -> IO[str] | IO[bytes]:
     if not hasattr(os, "O_NOFOLLOW"):
         raise OSError("platform does not support no-follow Agent file access")
-    flags = {
-        "r": os.O_RDONLY,
-        "a": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-        "w": os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-        "rb": os.O_RDONLY,
-        "ab": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-        "wb": os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-    }[mode]
-    flags |= os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    if mode in {"r", "rb"}:
-        flags |= getattr(os, "O_NONBLOCK", 0)
-    descriptor = os.open(path, flags, 0o600)
-    try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise OSError(f"expected a regular file: {path}")
-        if "b" in mode:
-            return os.fdopen(descriptor, mode)
-        return os.fdopen(descriptor, mode, encoding=encoding, errors=errors)
-    except BaseException:
-        os.close(descriptor)
-        raise
+    return _open_regular_at(path, mode, encoding=encoding, errors=errors)
 
 
 def read_regular_text(
@@ -182,26 +197,6 @@ def open_beneath(
             os.close(directory_fd)
             directory_fd = child_fd
 
-        flags_by_mode = {
-            "r": os.O_RDONLY,
-            "rb": os.O_RDONLY,
-            "a": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-            "ab": os.O_WRONLY | os.O_APPEND | os.O_CREAT,
-            "w": os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-            "wb": os.O_WRONLY | os.O_TRUNC | os.O_CREAT,
-        }
-        flags = flags_by_mode[mode] | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-        if mode in {"r", "rb"}:
-            flags |= getattr(os, "O_NONBLOCK", 0)
-        descriptor = os.open(parts[-1], flags, 0o600, dir_fd=directory_fd)
-        try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-                raise OSError(f"expected a regular workspace file: {relative_path}")
-            if "b" in mode:
-                return os.fdopen(descriptor, mode)
-            return os.fdopen(descriptor, mode, encoding="utf-8")
-        except BaseException:
-            os.close(descriptor)
-            raise
+        return _open_regular_at(Path(parts[-1]), mode, dir_fd=directory_fd)
     finally:
         os.close(directory_fd)

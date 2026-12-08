@@ -31,7 +31,7 @@ from .budget import (
 )
 from .models import AgentSpec, TaskSpec
 from .pi_adapter import PiAdapter
-from .secureio import open_regular_file, read_regular_text
+from .secureio import open_beneath, open_regular_file, read_regular_text
 from .session import (
     RPC_AGENT_CAPABILITIES,
     AgentCapabilities,
@@ -216,11 +216,13 @@ class ContainerPiRpcSession:
         else:
             primary_network = "none"
 
-        self.event_path.write_text("", encoding="utf-8")
-        self.raw_path.write_text("", encoding="utf-8")
-        self.stderr_path.write_text("", encoding="utf-8")
-        self.feedback_path.touch(exist_ok=True)
-        self.control_path.touch(exist_ok=True)
+        # A prior Agent session may have replaced entries in this workspace.
+        for path in (self.event_path, self.raw_path, self.stderr_path):
+            with open_beneath(run_dir, Path(path.name), "wb"):
+                pass
+        for path in (self.feedback_path, self.control_path):
+            with open_beneath(run_dir, Path(path.name), "ab"):
+                pass
         (run_dir / "pi-sessions").mkdir(parents=True, exist_ok=True)
         (run_dir / "home").mkdir(parents=True, exist_ok=True)
         self.adapter._prepare_agent_dir(

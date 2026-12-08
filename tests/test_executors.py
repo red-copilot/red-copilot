@@ -847,6 +847,18 @@ class RestartableSession:
         )
 
 
+def test_restart_archives_regular_transcript_when_other_input_is_unreadable(tmp_path: Path) -> None:
+    from harness.benchmark.runner import _archive_session_transcript
+
+    (tmp_path / "agent.stdout.log").write_bytes(b"previous session\n")
+    (tmp_path / "events.jsonl").mkdir()
+
+    _archive_session_transcript(workspace=tmp_path, attempt=1)
+
+    assert (tmp_path / "agent.stdout.restart-1.log").read_bytes() == b"previous session\n"
+    assert not (tmp_path / "events.restart-1.jsonl").exists()
+
+
 def test_long_session_is_restarted_with_a_carry_forward_brief(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from ..agent import AgentResult, AgentRunContext, build_agent_adapter
 from ..models import AgentSpec, BudgetSpec, TaskSpec
+from ..secureio import open_beneath
 from ..session import AgentObservation, AgentSession
 from ..solver_loop import missing_summary_sections
 from ..trace import TraceRecorder, sanitize_observability_data
@@ -250,10 +251,16 @@ def _archive_session_transcript(*, workspace: Path, attempt: int) -> None:
         ("agent.stdout.log", f"agent.stdout.restart-{attempt}.log"),
         ("events.jsonl", f"events.restart-{attempt}.jsonl"),
     ):
-        source = workspace / name
-        if not source.is_file():
+        try:
+            with (
+                open_beneath(workspace, Path(name), "rb") as source,
+                open_beneath(workspace, Path(archived), "wb") as destination,
+            ):
+                shutil.copyfileobj(source, destination)
+        except FileNotFoundError:
             continue
-        shutil.copyfile(source, workspace / archived)
+        except OSError as exc:
+            _logger.warning("could not archive Pi transcript %s: %s", name, type(exc).__name__)
 
 
 _CONTEXT_BRIEF_SECTIONS = ("Established facts", "Ruled out", "Open intents")

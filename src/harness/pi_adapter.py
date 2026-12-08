@@ -9,6 +9,7 @@ from typing import Any
 
 from .agent import AgentError
 from .models import AgentSpec, TaskSpec
+from .secureio import open_beneath
 from .trace import TraceRecorder, head_tail_clip
 
 
@@ -291,16 +292,12 @@ class PiAdapter:
         agent_dir = run_dir / "pi-agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         if self.pi.harness_extension:
-            extensions_dir = agent_dir / "extensions"
-            extensions_dir.mkdir(parents=True, exist_ok=True)
-            asset = (
-                Path(__file__).resolve().parent
-                / "pi_assets"
-                / "harness-context.ts"
-            )
-            (extensions_dir / "harness-context.ts").write_text(
-                asset.read_text(encoding="utf-8"), encoding="utf-8"
-            )
+            asset = Path(__file__).resolve().with_name("pi_assets") / "harness-context.ts"
+            source = asset.read_text(encoding="utf-8")
+            with open_beneath(
+                run_dir, Path("pi-agent/extensions/harness-context.ts"), "w", create_parents=True
+            ) as handle:
+                handle.write(source)
         if gateway_url and gateway_token:
             models = {
                 "providers": {
@@ -312,10 +309,8 @@ class PiAdapter:
                     }
                 }
             }
-            (agent_dir / "models.json").write_text(
-                json.dumps(models, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            with open_beneath(run_dir, Path("pi-agent/models.json"), "w") as handle:
+                handle.write(json.dumps(models, ensure_ascii=False, indent=2) + "\n")
         return agent_dir
 
     def _pi_args(

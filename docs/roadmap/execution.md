@@ -7,6 +7,8 @@ Deliver: documented threat model plus enforceable mounts, secret isolation, root
 Accept: integration tests attempt to mutate protected state, obtain secrets, escape the allowed workspace and contact denied destinations; failures are observable.
 State: per-run `agent-workspace/` separation, no-follow file access, a verifier-free bounded task snapshot, blanked Docker proxy defaults, a cap-dropped container with an explicit capability baseline plus `cap_add` opt-in, shared `build_container_command` limits and six enforced network profiles are implemented. The isolation-probe boundary test runs in CI (`tests/test_container_boundary.py`, executed after the probe image build) and passed locally against `harness-isolation-probe:ci`; since EXE-09 it asserts the mount, capability and environment boundary instead of a non-root container UID.
 
+Pi startup and restart use workspace-relative, no-follow file access for log initialization, Pi configuration and transcript archiving. Writable files are validated before truncation. `tests/test_pi_adapter.py` checks which logs are cleared or preserved, and `tests/test_executors.py` checks that unreadable archives do not prevent a restart.
+
 ### EXE-02 [~] P1 — Adapter/session contract and budgets
 Deliver: normalized event IDs, settled/terminal semantics, tool-call correlation and per-run token/tool/wall-clock/cost accounting without double charging through both Gateway and Pi.
 Accept: fake Pi and real Docker smoke tests covering malformed RPC streams, settle/retry, cancellation, model errors, Gateway disconnect and budget exhaustion.

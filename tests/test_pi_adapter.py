@@ -146,6 +146,8 @@ def test_pi_rpc_command_can_select_a_checkpointed_session(monkeypatch, tmp_path:
 
 def test_pi_gateway_writes_container_visible_provider(monkeypatch, tmp_path: Path) -> None:
     adapter = _adapter(monkeypatch, tmp_path)
+    (tmp_path / "pi-agent").mkdir()
+    (tmp_path / "pi-agent" / "models.json").write_text("old configuration", encoding="utf-8")
     agent_dir = adapter._prepare_agent_dir(
         run_dir=tmp_path,
         gateway_url="http://harness-gateway:8765",
@@ -1042,6 +1044,10 @@ def test_pi_rpc_uses_verified_target_network_id(monkeypatch, tmp_path: Path) -> 
     task = load_task(Path("benchmarks/examples/hello/task.yaml"))
     run_dir = tmp_path / "run-strict-rpc"
     run_dir.mkdir()
+    reset_logs = ("events.jsonl", "agent.stdout.log", "agent.stderr.log")
+    retained_logs = ("agent.feedback.jsonl", "agent.control.jsonl")
+    for name in (*reset_logs, *retained_logs):
+        (run_dir / name).write_bytes(b"previous session\n")
     agent_task_dir = tmp_path / "agent-task"
     agent_task_dir.mkdir()
     docker_commands = []
@@ -1090,6 +1096,10 @@ def test_pi_rpc_uses_verified_target_network_id(monkeypatch, tmp_path: Path) -> 
 
     asyncio.run(start_session())
 
+    for name in reset_logs:
+        assert (run_dir / name).read_bytes() == b""
+    for name in retained_logs:
+        assert (run_dir / name).read_bytes() == b"previous session\n"
     create = next(command for command in docker_commands if "--network" in command)
     assert create[create.index("--network") + 1] == "b" * 64
     # A fresh session first inspects for a container left by a previous session
