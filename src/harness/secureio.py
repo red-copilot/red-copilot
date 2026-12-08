@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Literal, overload
 
@@ -168,35 +170,37 @@ def poll_regular_chunk(
         return data, effective + len(data), current
 
 
-def open_beneath(
-    root: Path,
-    relative_path: Path,
-    mode: str,
-    *,
-    create_parents: bool = False,
-) -> IO[str]:
-    """Open an Agent workspace file without following any path component symlink."""
+@contextmanager
+def open_directory_beneath(root: Path, relative_path: Path, *, create: bool = False) -> Iterator[int]:
+    """Hold a directory descriptor without following workspace symlinks."""
     if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
         raise OSError("platform does not support safe workspace path traversal")
-    if relative_path.is_absolute() or not relative_path.parts:
-        raise OSError("workspace path must be relative and name a file")
-    parts = relative_path.parts
-    if any(part in {".", ".."} for part in parts):
+    if relative_path.is_absolute() or ".." in relative_path.parts:
         raise OSError("workspace path traversal is not allowed")
     directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     directory_fd = os.open(root, directory_flags)
     try:
-        for part in parts[:-1]:
+        for part in relative_path.parts:
             try:
                 child_fd = os.open(part, directory_flags, dir_fd=directory_fd)
             except FileNotFoundError:
-                if not create_parents:
+                if not create:
                     raise
                 os.mkdir(part, mode=0o700, dir_fd=directory_fd)
                 child_fd = os.open(part, directory_flags, dir_fd=directory_fd)
             os.close(directory_fd)
             directory_fd = child_fd
 
-        return _open_regular_at(Path(parts[-1]), mode, dir_fd=directory_fd)
+        yield directory_fd
     finally:
         os.close(directory_fd)
+
+
+def open_beneath(
+    root: Path, relative_path: Path, mode: str, *, create_parents: bool = False
+) -> IO[Any]:
+    """Open an Agent workspace file without following any path component symlink."""
+    if not relative_path.name or relative_path.name == "..":
+        raise OSError("workspace path must name a file")
+    with open_directory_beneath(root, relative_path.parent, create=create_parents) as directory_fd:
+        return _open_regular_at(Path(relative_path.name), mode, dir_fd=directory_fd)

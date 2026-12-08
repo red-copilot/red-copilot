@@ -9,6 +9,8 @@ State: per-run `agent-workspace/` separation, no-follow file access, a verifier-
 
 Pi startup and restart use workspace-relative, no-follow file access for log initialization, Pi configuration and transcript archiving. Writable files are validated before truncation. `tests/test_pi_adapter.py` checks which logs are cleared or preserved, and `tests/test_executors.py` checks that unreadable archives do not prevent a restart.
 
+Prior-run note import uses descriptor-relative directory and file access for both historical layouts. It copies bounded untrusted text into a private temporary file and renames it within the opened destination directory. See `tests/test_agent_workspace.py`.
+
 ### EXE-02 [~] P1 — Adapter/session contract and budgets
 Deliver: normalized event IDs, settled/terminal semantics, tool-call correlation and per-run token/tool/wall-clock/cost accounting without double charging through both Gateway and Pi.
 Accept: fake Pi and real Docker smoke tests covering malformed RPC streams, settle/retry, cancellation, model errors, Gateway disconnect and budget exhaustion.

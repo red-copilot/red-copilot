@@ -133,3 +133,17 @@ def test_seed_notes_from_attempt_survives_a_notes_only_attempt(tmp_path: Path) -
     assert written  # notes were carried even though no summary existed
     carried = " ".join(path.read_text(encoding="utf-8") for path in written)
     assert "reverse shell" in carried
+
+
+def test_seed_notes_from_direct_workspace_skips_oversized_notes(tmp_path: Path) -> None:
+    from harness.agent_workspace import MAX_PRIOR_NOTE_BYTES, seed_notes_from_attempt
+
+    prior = _attempt(tmp_path, summary="report", notes={"ok.md": "kept"}) / "agent-workspace"
+    (prior / "notes" / "large.md").write_bytes(b"x" * (MAX_PRIOR_NOTE_BYTES + 1))
+    workspace = tmp_path / "next"
+    workspace.mkdir()
+
+    written = seed_notes_from_attempt(workspace=workspace, previous_run_dir=prior)
+
+    assert [path.name for path in written] == ["prior-summary.md", "01-ok.md"]
+    assert [path.read_text() for path in written] == ["report", "kept"]

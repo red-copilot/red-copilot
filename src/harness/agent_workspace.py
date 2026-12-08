@@ -9,8 +9,9 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
+from uuid import uuid4
 
-from .secureio import open_beneath, read_regular_text
+from .secureio import open_beneath, open_directory_beneath
 
 _logger = logging.getLogger(__name__)
 
@@ -35,116 +36,76 @@ def create_agent_workspace(run_dir: Path) -> Path:
     return workspace
 
 
-def seed_notes_from_summary(*, workspace: Path, previous_run_dir: Path) -> Path:
-    """Carry a previous run's report into this run's notes as a read-only seed.
+def _read_seed(root: Path, relative: Path, limit: int) -> str:
+    with open_beneath(root, relative, "rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"prior note exceeds {limit} bytes: {relative}")
+    return data.decode("utf-8", errors="replace")
 
-    The note is agent-owned material, not authoritative state: it is written
-    into the writable notes directory so the Agent can read it at session
-    start, and the Harness never reads it back as evidence.
-    """
-    source = _previous_summary_path(previous_run_dir)
-    notes = workspace / "notes"
-    notes.mkdir(mode=0o700, exist_ok=True)
-    try:
-        text = read_regular_text(source, max_bytes=MAX_PRIOR_SUMMARY_BYTES)
-    except FileNotFoundError as exc:
-        raise ValueError(f"seed notes require an existing summary: {source}") from exc
-    target = notes / PRIOR_SUMMARY_NAME
-    if target.is_symlink():
-        raise ValueError("prior summary target cannot be a symlink")
-    descriptor, temp_name = tempfile.mkstemp(prefix=f".{PRIOR_SUMMARY_NAME}.", dir=notes)
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temp_name, 0o600)
-        os.replace(temp_name, target)
-    finally:
-        if os.path.exists(temp_name):
-            os.unlink(temp_name)
-    return target
+
+def _write_seed(workspace: Path, relative: Path, text: str) -> Path:
+    with open_directory_beneath(workspace, relative.parent, create=True) as directory_fd:
+        temporary = f".seed-{uuid4().hex}"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC
+        descriptor = os.open(temporary, flags, 0o600, dir_fd=directory_fd)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, relative.name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
+        except BaseException:
+            os.unlink(temporary, dir_fd=directory_fd)
+            raise
+    return workspace / relative
+
+
+def seed_notes_from_summary(*, workspace: Path, previous_run_dir: Path) -> Path:
+    """Carry a previous report from either supported layout as untrusted notes."""
+    for source in (Path("agent.summary.md"), Path("agent-workspace/agent.summary.md")):
+        try:
+            text = _read_seed(previous_run_dir, source, MAX_PRIOR_SUMMARY_BYTES)
+        except FileNotFoundError:
+            continue
+        return _write_seed(workspace, Path("notes") / PRIOR_SUMMARY_NAME, text)
+    raise ValueError(f"seed notes require an existing summary: {previous_run_dir}")
 
 
 def seed_notes_from_attempt(*, workspace: Path, previous_run_dir: Path) -> list[Path]:
-    """Carry a previous attempt's working notes into this attempt.
-
-    The final summary only exists when the previous session reached its
-    finalize step; the notes the Agent wrote while working are the real
-    long-term memory across retries (stage ledger, credentials, ruled-out
-    paths). Every note the previous attempt wrote is copied into
-    ``notes/prior-notes/`` read-only-in-spirit; the summary keeps its
-    ``prior-summary.md`` name. Missing pieces are skipped, never fatal.
-    """
-    notes = workspace / "notes"
-    notes.mkdir(mode=0o700, exist_ok=True)
+    """Carry a prior report and a bounded set of notes as untrusted input."""
     written: list[Path] = []
     try:
         written.append(
-            seed_notes_from_summary(
-                workspace=workspace, previous_run_dir=previous_run_dir
-            )
+            seed_notes_from_summary(workspace=workspace, previous_run_dir=previous_run_dir)
         )
-    except (FileNotFoundError, ValueError, OSError):
-        # A carry-over is optional; the new run must still start.
+    except (ValueError, OSError):
         _logger.warning("could not seed notes from the prior run")
 
-    workspace_root = (
-        previous_run_dir
-        if (previous_run_dir / "notes").is_dir()
-        else previous_run_dir / "agent-workspace"
-    )
-    source_notes = workspace_root / "notes"
-    if not source_notes.is_dir():
+    for source in (Path("notes"), Path("agent-workspace/notes")):
+        try:
+            with open_directory_beneath(previous_run_dir, source) as directory_fd:
+                names = sorted(os.listdir(directory_fd))
+        except OSError:
+            continue
+        break
+    else:
         return written
-    target_dir = notes / PRIOR_NOTES_DIRNAME
-    target_dir.mkdir(mode=0o700, exist_ok=True)
+
     copied = 0
-    for source in sorted(source_notes.glob("*.md")):
+    for name in names:
         if copied >= MAX_PRIOR_NOTES_FILES:
             break
-        if source.is_symlink() or not source.is_file():
+        if not name.endswith(".md"):
             continue
+        destination = Path("notes") / PRIOR_NOTES_DIRNAME / f"{copied + 1:02d}-{name}"
         try:
-            text = read_regular_text(source, max_bytes=MAX_PRIOR_NOTE_BYTES)
-        except (OSError, ValueError):
+            text = _read_seed(previous_run_dir, source / name, MAX_PRIOR_NOTE_BYTES)
+            written.append(_write_seed(workspace, destination, text))
+        except (ValueError, OSError):
             continue
-        destination = target_dir / f"{copied + 1:02d}-{source.name}"
-        if destination.is_symlink():
-            continue
-        descriptor, temp_name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=target_dir)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(text)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.chmod(temp_name, 0o600)
-            os.replace(temp_name, destination)
-        finally:
-            if os.path.exists(temp_name):
-                os.unlink(temp_name)
-        written.append(destination)
         copied += 1
     return written
-
-
-def _previous_summary_path(previous_run_dir: Path) -> Path:
-    """The prior report, whether the caller named the run or its workspace.
-
-    A benchmark run keeps the Agent workspace one level down (``agent-workspace``)
-    while a task run writes into the run directory itself, so an operator
-    pointing ``--seed-notes-from`` at a completed run should not have to know
-    which layout produced it.
-    """
-    run_dir = Path(previous_run_dir)
-    candidates = (
-        run_dir / "agent.summary.md",
-        run_dir / "agent-workspace" / "agent.summary.md",
-    )
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
-    return candidates[0]
 
 
 def validate_agent_task_inputs(*, task_dir: Path, verifier_entrypoint: str) -> None:
