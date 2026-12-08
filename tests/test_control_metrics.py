@@ -166,8 +166,10 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # identities a checkpoint saved back into the loop's own map under its cap
 # where the old restore updated a copy, and the comment at its one caller (+2).
 # Re-measured from the tree rather than estimated.
+# Arena core audit (VER-03): bounded SQLite snapshot and replay in the
+# existing audit path. Re-measured at 21,336 source lines, with no new module.
 MAX_MODULES = 70
-MAX_SRC_LINES = 21_226
+MAX_SRC_LINES = 21_336
 
 
 def _module_names() -> set[str]:

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from harness.audit import audit_run
 from harness.benchmark import core_arena
 from harness.benchmark.base import (
     BenchmarkCase,
@@ -17,6 +21,7 @@ from harness.benchmark.base import (
     Submission,
     SubmissionResult,
 )
+from harness.cli import app
 from harness.models import AgentSpec, BudgetSpec, ObjectiveSpec
 
 
@@ -155,6 +160,71 @@ def test_platform_evaluation_closes_the_objective(
     assert (tmp_path / "run" / "world.context.txt").is_file()
     assert (tmp_path / "run" / "result.json").is_file()
     assert (tmp_path / "run" / "core.db").is_file()
+    assert audit_run(tmp_path / "run").status == "consistent"
+
+
+def test_core_audit_reads_committed_wal_without_changing_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = core_arena.EventLog
+    logs = []
+
+    class OpenLog(original):
+        def close(self) -> None:
+            logs.append(self)
+
+    monkeypatch.setattr(core_arena, "EventLog", OpenLog)
+    root = tmp_path / "run"
+    try:
+        _run(tmp_path, session=FakeSession([]), adapter=FakeBenchmarkAdapter(), monkeypatch=monkeypatch)
+        names = ("core.db", "core.db-wal", "core.db-shm", "result.json")
+        before = {name: (root / name).read_bytes() for name in names}
+        audited = audit_run(root)
+        assert audited.status == "consistent", audited.issues
+        assert "core.db-wal" in audited.inputs
+        assert {name: (root / name).read_bytes() for name in names} == before
+    finally:
+        for log in logs:
+            original.close(log)
+
+
+def test_core_audit_reports_projection_drift_and_missing_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(tmp_path, session=FakeSession([]), adapter=FakeBenchmarkAdapter(), monkeypatch=monkeypatch)
+    root = tmp_path / "run"
+    result = root / "result.json"
+    data = json.loads(result.read_text())
+    data["success"] = True
+    result.write_text(json.dumps(data))
+
+    audited = audit_run(root)
+    assert audited.status == "contradictory"
+    assert [(issue.code, issue.field) for issue in audited.issues] == [
+        ("terminal_result_mismatch", "success")
+    ]
+    assert CliRunner().invoke(app, ["audit-run", str(root)]).exit_code == 1
+
+    (root / "core.db").rename(root / "saved.db")
+    assert CliRunner().invoke(app, ["audit-run", str(root)]).exit_code == 2
+    assert audit_run(root).issues[0].file == "core.db"
+
+
+def test_core_audit_reports_a_damaged_hash_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run(tmp_path, session=FakeSession([]), adapter=FakeBenchmarkAdapter(), monkeypatch=monkeypatch)
+    root = tmp_path / "run"
+    connection = sqlite3.connect(root / "core.db")
+    try:
+        connection.execute("UPDATE core_event SET record_hash = 'damaged' WHERE seq = 1")
+        connection.commit()
+    finally:
+        connection.close()
+
+    audited = audit_run(root)
+    assert audited.status == "contradictory"
+    assert audited.issues[0].code == "invalid_core_ledger"
 
 
 def test_a_rejected_submission_never_closes_the_objective(

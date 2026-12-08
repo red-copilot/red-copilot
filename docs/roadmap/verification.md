@@ -17,6 +17,8 @@ Deliver: content-addressed artifact references, provenance and redaction, revisi
 Accept: audit flags missing evidence, mismatched verdicts and hash corruption; replay yields the same verdict history; no secrets persisted.
 State: implemented; audit treats the highest-revision verdict before terminal completion as authoritative and reports lower-revision verdicts as superseded (see `tests/test_audit.py`).
 
+Arena `audit-run` checks a bounded private snapshot of `core.db` and its committed WAL, verifies the hash chain, and compares the replayed terminal state, cost, score and submission counts with `result.json`. Diagnostic traces are optional for this path. See `tests/test_core_arena.py`.
+
 ### VER-04 [x] P2 — Online/offline verifier parity
 Deliver: one verifier protocol for local tasks and benchmark adapters, sandboxed where required.
 Accept: shared contract tests for success, failure, unavailable verifier, timeout and inconsistent evaluator responses; fail closed when verification is unavailable.

@@ -99,13 +99,18 @@ class EventLog:
     "admit action + reserve budget" is all-or-nothing.
     """
 
-    def __init__(self, path: Path | str, *, run_id: str) -> None:
+    def __init__(self, path: Path | str, *, run_id: str, read_only: bool = False) -> None:
         if not run_id:
             raise InvalidEvent("run_id is required")
         self.path = Path(path)
         self.run_id = run_id
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        if read_only:
+            uri = self.path.absolute().as_uri() + "?mode=ro"
+            self._conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+            self._conn.execute("PRAGMA trusted_schema=OFF")
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, isolation_level=None)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")
@@ -200,11 +205,11 @@ class EventLog:
         return tuple(appended)
 
     # -- reads ----------------------------------------------------------
-    def records(self, *, since_seq: int = 0) -> tuple[Event, ...]:
+    def records(self, *, since_seq: int = 0, limit: int = -1) -> tuple[Event, ...]:
         with self._lock:
             rows = self._conn.execute(
-                f"SELECT {_COLUMNS} FROM core_event WHERE seq > ? ORDER BY seq",
-                (since_seq,),
+                f"SELECT {_COLUMNS} FROM core_event WHERE seq > ? ORDER BY seq LIMIT ?",
+                (since_seq, limit),
             ).fetchall()
         return tuple(_event_from_row(row) for row in rows)
 
@@ -212,17 +217,19 @@ class EventLog:
         with self._lock:
             return self._head()
 
-    def verify(self) -> None:
+    def verify(self, records: Iterable[Event] | None = None) -> None:
         """Recompute the sequence and hash chain; raise on any drift."""
         previous = GENESIS_HASH
         expected_seq = 1
-        for event in self.records():
+        for event in self.records() if records is None else records:
             if event.seq != expected_seq:
                 raise EventCorruption(
                     f"sequence gap at {event.seq}: expected {expected_seq}"
                 )
             if event.prev_hash != previous:
                 raise EventCorruption(f"hash chain broken at seq {event.seq}")
+            if event.run_id != self.run_id or event.trust_tier != trust_tier(event.kind):
+                raise EventCorruption(f"event metadata mismatch at seq {event.seq}")
             recomputed = content_hash(
                 NewEvent(
                     kind=event.kind,
@@ -234,7 +241,7 @@ class EventLog:
                     correlation_id=event.correlation_id,
                     event_id=event.event_id,
                     occurred_at=event.occurred_at,
-                ),
+                ).normalized(),
                 event_id=event.event_id,
             )
             if event.content_hash != recomputed:

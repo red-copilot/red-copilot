@@ -7,11 +7,15 @@ import json
 import math
 import os
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .core import CoreError, Effects, EventLog, build_view
 from .secureio import open_beneath, open_regular_file
 from .world.models import is_agent_actor
 
@@ -322,9 +326,109 @@ def _add_if_diff(
         )
 
 
+def _input_identity(path: Path) -> tuple[int, int, int, int, int] | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _audit_core(root: Path) -> AuditReport:
+    """Verify a bounded private snapshot so SQLite never writes beside the inputs."""
+    report = AuditReport(run_id=root.name or None, status="incomplete")
+    issues = report.issues
+    remaining = MAX_INPUT_BYTES
+    try:
+        with TemporaryDirectory() as directory:
+            snapshot = Path(directory)
+            names = ("result.json", "core.db", "core.db-wal")
+            identities = {name: _input_identity(root / name) for name in names}
+            for name in names:
+                try:
+                    raw, metadata = _read(root / name, name, remaining)
+                except _AuditInputError as exc:
+                    if name == "core.db-wal" and exc.code == "missing_required_file":
+                        continue
+                    raise
+                report.inputs[name] = metadata
+                remaining -= len(raw)
+                if metadata["changed_during_read"]:
+                    _add(issues, "input_changed_during_read", "warning", name)
+                    return report
+                if name != "result.json":
+                    (snapshot / name).write_bytes(raw)
+                    continue
+                result = _json(raw, name, issues)
+                if result is None:
+                    return report
+                run_id = result.get("run_id")
+                if not isinstance(run_id, str) or not run_id:
+                    _add(issues, "run_id_missing", "warning", name, field="run_id")
+                    return report
+                report.run_id = run_id
+
+            for name in names:
+                if _input_identity(root / name) != identities[name]:
+                    _add(issues, "input_changed_during_read", "warning", name)
+                    return report
+            with closing(EventLog(snapshot / "core.db", run_id=run_id, read_only=True)) as log:
+                records = log.records(limit=MAX_TRACE_EVENTS + 1)
+                if len(records) > MAX_TRACE_EVENTS:
+                    _add(issues, "event_limit_exceeded", "warning", "core.db")
+                    return report
+                log.verify(records)
+                view = build_view(records, effects=Effects(log))
+    except _AuditInputError as exc:
+        _add(issues, exc.code, "warning", exc.file)
+        return report
+    except OSError:
+        _add(issues, "input_read_error", "warning", "core.db")
+        return report
+    except (sqlite3.Error, CoreError, TypeError, ValueError, KeyError, RecursionError):
+        _add(issues, "invalid_core_ledger", "error", "core.db")
+        report.status = "contradictory"
+        return report
+
+    report.counts = {"events": view.event_count, "objective_verdicts": int(view.verdict is not None)}
+    if view.terminal_reason is None or view.verdict is None:
+        _add(issues, "core_run_unfinished", "warning", "core.db")
+        return report
+    if records[-1].kind != "run.terminal" or sum(r.kind == "run.terminal" for r in records) != 1:
+        _add(issues, "invalid_core_terminal", "error", "core.db")
+    submissions = [obs for obs in view.observations if obs.kind == "benchmark.submission"]
+    scores = [
+        obs.payload.get("score") for obs in view.observations
+        if obs.kind == "benchmark.evaluation" and obs.payload.get("success") is True
+    ]
+    success = view.objective_closed()
+    status = "solved" if success else "ended"
+    if view.terminal_reason == "harness_error":
+        status = "error"
+    expected = {
+        "status": status,
+        "success": success,
+        "reason": view.terminal_reason,
+        "terminal_reason": view.terminal_reason,
+        "verdict": str(view.verdict.status),
+        "metrics": view.charged.as_dict(),
+        "score": scores[-1] if scores else 0.0,
+        "submissions_attempted": len(submissions),
+        "submissions_accepted": sum(obs.payload.get("accepted") is True for obs in submissions),
+    }
+    for field, value in expected.items():
+        actual = result.get(field)
+        if type(actual) is not type(value) or not _same(actual, value):
+            _add(issues, "terminal_result_mismatch", "error", "result.json", field=field)
+    report.status = "contradictory" if issues else "consistent"
+    return report
+
+
 def audit_run(run_dir: str | Path) -> AuditReport:
     """Audit fixed run artifacts without modifying them or following references."""
     root = Path(run_dir)
+    if any((root / name).exists() or (root / name).is_symlink() for name in ("core.db", "core.db-wal")):
+        return _audit_core(root)
     issues: list[AuditIssue] = []
     inputs: dict[str, dict[str, Any]] = {}
     raw_files: dict[str, bytes] = {}
@@ -357,6 +461,8 @@ def audit_run(run_dir: str | Path) -> AuditReport:
         if "result.json" in raw_files
         else None
     )
+    if result is not None and {"case_id", "terminal_reason", "verdict"} <= result.keys():
+        return _audit_core(root)
     trace = (
         _jsonl(raw_files["trace.jsonl"], "trace.jsonl", issues, max_events=MAX_TRACE_EVENTS)
         if "trace.jsonl" in raw_files
