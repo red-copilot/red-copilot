@@ -203,8 +203,9 @@ progress, the `start` response); per-challenge notes under
 All workers in one container share `/work/notes`. The brief lists the other
 workers' note files with the challenge's direction and advertises
 `_families.md` when the Agent has written one. The driver only lists filenames;
-it never reads note contents, clusters tasks or decides that two challenges are
-the same family. That semantic judgement and the family-level distillation stay
+it never reads another worker's note contents (the current challenge's own note
+is still inlined for its worker), clusters tasks or decides that two
+challenges are the same family. That semantic judgement and the family-level distillation stay
 with the Agent, which is told that reading another worker's note never
 authorizes working on or submitting for its challenge. The TSec path has a
 separate same-challenge shared-findings channel for competing executors; this

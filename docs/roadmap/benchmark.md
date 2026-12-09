@@ -162,7 +162,8 @@ note directory (filenames and the direction of the challenge each belongs to)
 and advertises an Agent-written `_families.md`; the Agent decides whether two
 tasks are structurally similar and distills reusable tactics.
 Accept: the brief lists only notes for challenges in this attempt, excludes the
-current code, caps the list, and never reads note contents; the prompt allows
+current code, caps the list, and never reads another worker's note contents
+(the current challenge's own note is still inlined for its worker); the prompt allows
 reading another note for technique but forbids working on or submitting for
 that code; `_families.md` is written by the Agent and only advertised by the
 driver; tests cover the filtering and the content boundary.
@@ -172,7 +173,8 @@ with a direction label from the attempt's challenge list and reports whether
 the file or another worker's note exists. `prompt.md` tells workers to read
 family-level patterns and append generalizable ones to `_families.md`, with no
 flags, credentials or other challenge's answer, and to submit only for their
-own code. The driver never parses a note. Evidence:
+own code. The driver never parses another worker's or the family note; the current
+challenge's own note is still inlined for its worker. Evidence:
 `tests/test_arena_hosted_driver.py` covers the listing, the current-code
 exclusion, the cap, the family pointer and the "no note content in the brief"
 boundary. Effect on solve time is pending the next hosted attempt; this is the
