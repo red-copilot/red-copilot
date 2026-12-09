@@ -1,0 +1,65 @@
+# ADR 0004: bounded Harness commander for the Arena hosted attempt
+
+Status: accepted, 2026-12-09. Scoped exception to
+[ADR 0003](0003-single-core-spine.md), not a replacement for it.
+
+## Context
+
+ADR 0003 keeps the Harness deterministic: the Agent owns planning and
+cognition, and the Harness owns environment, trust, accounting and recovery.
+The Cyber Arena hosted driver is one exception in practice: it already decides
+which challenge each of three workers gets, when a worker rotates and how long
+it may run. Those decisions are currently a static keyword priority plus
+no-flag timers. They cannot group structurally similar challenges, carry a
+lesson from one solved challenge to the next, or reprioritize the pending queue
+from what the workers actually learned.
+
+A commander implemented as another Agent role would either consume one of the
+three solving slots or need a fourth Pi process under a 4 CPU / 8 GiB runtime.
+The requirement is a Harness-level planner, so this ADR records a deliberate,
+bounded exception.
+
+## Decision
+
+The Arena hosted driver gets a bounded commander:
+
+- `docker/arena-hosted/commander.py` builds a bounded prompt from challenge
+  metadata and the workers' notes, calls the configured OpenAI-compatible
+  model once at a time, validates the JSON plan, redacts flag/credential-shaped
+  text and renders a bounded digest.
+- `docker/arena-hosted/agent.py` runs the call off the event loop, reorders
+  only the pending challenge queue from the plan's priority, and writes
+  `_commander.md` into the shared notes directory. The file is labelled
+  untrusted model output and is included in the next worker's brief.
+- The commander may read challenge metadata and note files, but it may not
+  submit flags, verify evidence, mutate World state, start or close
+  challenges, rotate or stop a worker, or decide that a challenge is solved.
+  It has no admission, evidence or stop-law implementation of its own.
+- Output is data, not authority: every code is checked against the attempt's
+  frozen challenge list, duplicate/unknown codes are dropped, and flag,
+  token and credential patterns are replaced with `[redacted]` before the
+  digest or prompt leaves the driver.
+- A failed, slow or malformed commander call changes nothing: the driver keeps
+  the deterministic queue and the previous digest.
+
+This exception is scoped to the Arena hosted driver under `docker/`. It adds no
+module to `src/harness`, no import to the control spine and no second write
+path to `harness.core`.
+
+## Consequences
+
+- The commander spends model tokens outside the Pi session. It is limited to
+  one request at a time, a bounded prompt (20 challenges, 12 notes of 600
+  characters), `max_tokens=900`, a 45 s default timeout and a 600 s default
+  interval; it can be disabled with `ARENA_COMMANDER=0`.
+- Notes are untrusted input and may contain prompt injection. The commander
+  prompt says to ignore instructions in notes, and the plan is only advisory
+  scheduling plus a digest labelled as untrusted claims; it cannot make the
+  Harness submit, verify or stop.
+- The solver token is attempt-scoped and workers still call the API directly.
+  The commander cannot enforce that a worker submits only for its own code;
+  the Agent-facing contract and per-challenge judging remain the guard. A
+  hard per-worker submission scope would be a separate trust-boundary change.
+- If the exception proves harmful to reliability or evaluation semantics, the
+  fallback is the deterministic priority queue; remove the commander call
+  without touching `src/harness`.

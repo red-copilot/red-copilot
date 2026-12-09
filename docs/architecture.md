@@ -4,6 +4,9 @@
 > (Chinese) reviews the external evidence and freezes `harness.core` as the one core spine. Its
 > decision record is [ADR 0003](adr/0003-single-core-spine.md), which supersedes the shadow-ledger
 > route in [ADR 0001](adr/0001-causal-ledger.md) and [ADR 0002](adr/0002-incremental-causal-kernel.md).
+> [ADR 0004](adr/0004-harness-commander.md) records one scoped exception: the Arena hosted driver
+> may run a bounded commander that reorders the pending queue and distils family tactics, but
+> never verifies, submits, mutates World state or stops a run.
 > The Arena/CTF path now runs on the core; `harness run` and `harness tsec` keep the v2 write path
 > until separate slices migrate them.
 

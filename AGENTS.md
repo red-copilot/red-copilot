@@ -13,7 +13,11 @@ shared blackboard); they import nothing from `harness`, are unreachable from the
 CI, and must not be coupled to the production package. Cognition belongs to the Agent, not the
 Harness: the runtime only keeps deterministic infrastructure and the bounded stop law
 (`solver_policy.py`, `budget.py`, `extract.py`, `progress.py`), all of which must stay testable
-without model credentials. Tests live in `tests/` as `test_<module>.py`, kept to the
+without model credentials. The one scoped exception is the Arena hosted commander
+([ADR 0004](docs/adr/0004-harness-commander.md)): a bounded advisory planner in
+`docker/arena-hosted/` that may reorder the pending queue and distil family tactics from notes,
+but never verifies, submits, mutates World state or stops a run; the default rule is unchanged
+everywhere else. Tests live in `tests/` as `test_<module>.py`, kept to the
 trust-boundary, recovery, isolation, verification and control-law paths. Fixtures sit under
 `benchmarks/examples/`; agent configs under `agents/examples/`; the markdown skill catalogue
 under `skills/examples/` and `skills/offensive/` (each skill is `<skill-id>/SKILL.md`, read by
@@ -207,7 +211,7 @@ merging completed requested work unless a required review or branch protection b
 ### Engineering rules
 - Python modular monolith. No premature microservices, mandatory DAG, neural world model, or vector database.
 - Keep the Pi agent's reasoning loop separate from Harness run control. Domain state in World; ephemeral control state in Runtime; objective verdicts in Verification.
-- Cognition belongs to the Agent. Do not reintroduce harness-side planning, skill ranking, frontier projections or role choreography; the Harness supplies environment, trust, accounting and recovery. Knowledge is read-only markdown read by the Agent, never parsed or indexed by the Harness.
+- Cognition belongs to the Agent. Do not reintroduce harness-side planning, skill ranking, frontier projections or role choreography; the Harness supplies environment, trust, accounting and recovery. The scoped exception is the Arena hosted commander ([ADR 0004](docs/adr/0004-harness-commander.md)): it may prioritize the pending queue and distil family tactics from worker notes, with code validation and secret redaction, and it never verifies, submits, mutates World state or stops a run. Knowledge is read-only markdown read by the Agent, never parsed or indexed by the Harness.
 - Preserve backward-compatible import paths and event schemas until a versioned migration and tests exist.
 - Keep TSec integration under benchmark adapters. Test offline operation; no install-at-runtime assumptions.
 - Claims, tool exits, action-effect verification and goal completion are distinct.

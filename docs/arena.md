@@ -223,6 +223,23 @@ the deferred `mcp__vshell__*` tools, then `add_listener` â†’ `generate_client` â
 zero MCP calls; this ordering exists to make the C2 path the default rather
 than an afterthought.
 
+Bounded Harness commander (2026-12-09, [ADR 0004](adr/0004-harness-commander.md)).
+The driver may run one commander call at a time, off the worker loop: it reads
+the challenge metadata and the shared notes (20 challenges and 12 notes of
+600 characters at most), asks the configured model for structurally similar
+families and a pending-queue priority, validates every code against the
+attempt's frozen challenge list, redacts flag/credential-shaped text, writes a
+bounded `_commander.md` and reorders only the pending queue. The digest is
+labelled untrusted model output in the next worker's brief. It never submits,
+verifies, mutates World state, starts/closes a challenge, rotates a worker or
+decides success; a failed, slow or malformed call leaves the deterministic
+queue unchanged. Knobs: `ARENA_COMMANDER=0` disables it,
+`ARENA_COMMANDER_INTERVAL_SECONDS` (default 600) and
+`ARENA_COMMANDER_TIMEOUT_SECONDS` (default 45). It spends model tokens outside
+the Pi session, so the call is capped at `max_tokens=900`. This is the one
+scoped exception to "cognition belongs to the Agent"; the package under
+`src/harness` is unchanged.
+
 Queue discipline (2026-12-09). Rotation is scheduling, not failure: a rotated
 challenge does not spend one of its `MAX_RETRIES` attempts, and only a start
 failure or a worker that exits on its own counts as one. A start failure is

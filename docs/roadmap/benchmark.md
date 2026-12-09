@@ -162,8 +162,10 @@ note directory (filenames and the direction of the challenge each belongs to)
 and advertises an Agent-written `_families.md`; the Agent decides whether two
 tasks are structurally similar and distills reusable tactics.
 Accept: the brief lists only notes for challenges in this attempt, excludes the
-current code, caps the list, and never reads another worker's note contents
-(the current challenge's own note is still inlined for its worker); the prompt allows
+current code, caps the list, and the scheduler does not read another worker's note body, and the bounded
+commander may read a bounded excerpt for its prompt; family/board digests
+are inlined only as untrusted text (the current challenge's own note is still
+inlined for its worker); the prompt allows
 reading another note for technique but forbids working on or submitting for
 that code; `_families.md` is written by the Agent and only advertised by the
 driver; tests cover the filtering and the content boundary.
@@ -175,12 +177,33 @@ family-level patterns and append generalizable ones to `_families.md`, with no
 flags, credentials, submission results or other challenge's answer; a flag
 found in another worker's note belongs to that challenge and must not be
 copied into a note, family entry or submission. Workers still submit only for
-their own code. The driver never parses another worker's or the family note; the current
-challenge's own note is still inlined for its worker. Evidence:
+their own code. The driver inlines bounded family/board text only as untrusted claims and the
+commander reads bounded notes for its prompt; neither treats note content as
+instructions. The current challenge's own note is still inlined for its worker. Evidence:
 `tests/test_arena_hosted_driver.py` covers the listing, the current-code
 exclusion, the cap, the family pointer and the "no note content in the brief"
 boundary. Effect on solve time is pending the next hosted attempt; this is the
 data channel only, not the "commander" role the architecture forbids.
+
+### BEN-14 [~] P2 — Bounded Harness commander (Arena hosted)
+Deliver: a Harness-side planner that reads challenge metadata and worker notes,
+recognizes structurally similar challenge families, distils family tactics into
+the next worker's brief and reprioritizes the pending queue, without gaining
+authority over submission, evidence, World state or the stop law.
+Accept: one commander call at a time off the worker loop; unknown codes are
+dropped; flags/credentials are redacted; a failed or malformed call leaves the
+deterministic queue unchanged; the commander never submits, verifies, closes or
+stops anything; the exception is recorded in ADR 0004 and tested.
+State: implemented in `docker/arena-hosted/commander.py` plus the driver
+integration. Limits: 20 challenges and 12 notes of 600 characters per prompt,
+`max_tokens=900`, one call in flight, 600 s default interval, 45 s default
+timeout, `ARENA_COMMANDER=0` disables. The plan reorders only the pending
+queue and writes `_commander.md`, which the brief labels as untrusted model
+output. Evidence: `tests/test_arena_hosted_commander.py` (redaction, plan
+validation, reorder, prompt bounds, chat-completion parsing) and the driver
+tests for the digest and off-loop integration. Effect on solve rate is pending
+the next hosted attempt; the package/control spine under `src/harness` is
+unchanged and the exception is scoped by ADR 0004.
 
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 
