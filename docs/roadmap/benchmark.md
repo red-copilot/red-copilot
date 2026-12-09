@@ -172,8 +172,10 @@ with a direction label from the attempt's challenge list and reports whether
 `_families.md` exists; `_brief()` includes them only when the Agent has written
 the file or another worker's note exists. `prompt.md` tells workers to read
 family-level patterns and append generalizable ones to `_families.md`, with no
-flags, credentials or other challenge's answer, and to submit only for their
-own code. The driver never parses another worker's or the family note; the current
+flags, credentials, submission results or other challenge's answer; a flag
+found in another worker's note belongs to that challenge and must not be
+copied into a note, family entry or submission. Workers still submit only for
+their own code. The driver never parses another worker's or the family note; the current
 challenge's own note is still inlined for its worker. Evidence:
 `tests/test_arena_hosted_driver.py` covers the listing, the current-code
 exclusion, the cap, the family pointer and the "no note content in the brief"

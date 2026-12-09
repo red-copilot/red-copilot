@@ -1045,8 +1045,12 @@ def test_brief_caps_the_shared_note_list(driver, tmp_path: Path, monkeypatch):
 
 
 def test_prompt_limits_shared_notes_to_the_assigned_code() -> None:
-    prompt = Path("docker/arena-hosted/prompt.md").read_text(encoding="utf-8")
+    prompt = " ".join(
+        Path("docker/arena-hosted/prompt.md").read_text(encoding="utf-8").split()
+    )
     assert "_families.md" in prompt
-    assert "Reading another note never" in prompt
+    assert "Reading another note never authorizes" in prompt
     assert "no flags" in prompt
+    assert "submission results" in prompt
+    assert "A flag found in another worker's note belongs to that challenge" in prompt
     assert "only your assigned" in prompt

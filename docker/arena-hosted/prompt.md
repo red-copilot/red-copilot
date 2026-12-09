@@ -79,9 +79,11 @@ curl -sS -X POST -H "$H" "$BASE/challenges/finish"
   `/work/notes/<code>.md` for reusable technique or a structurally similar
   challenge. When you find a pattern that generalizes, append a short,
   family-level entry to `/work/notes/_families.md` under a heading: no flags,
-  no credentials, no other challenge's answer. Reading another note never
-  authorizes working on or submitting for its challenge; only your assigned
-  `unique_code` is yours. The Harness never parses these notes.
+  no credentials, no submission results, no other challenge's answer.
+  A flag found in another worker's note belongs to that challenge: never copy
+  it into your own note, `_families.md` or a submission. Reading another note
+  never authorizes working on or submitting for its challenge; only your
+  assigned `unique_code` is yours. The Harness never parses these notes.
 - Keep the attempt within its window; the platform ends it at the deadline,
   so reserve the last minutes for the report and do not start an experiment
   you cannot finish.
