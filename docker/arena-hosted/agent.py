@@ -62,6 +62,13 @@ MAX_SESSION_RESTARTS = 3
 SOLVER_PREFIX = "/openapi/v1"
 # Operator-visible warning threshold for a silent worker stream.
 STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
+# A worker silent this long is treated as stuck, not merely slow: every
+# command is supposed to be bounded, so 10 minutes of no stream output means
+# the process is holding a slot without making progress.
+STALL_RESTART_SECONDS = float(os.environ.get("ARENA_STALL_RESTART_SECONDS", "600"))
+# A start failure is retried after this cooldown; a close may still be
+# settling, so retrying immediately only burns retries and drops the task.
+START_RETRY_SECONDS = 5.0
 # How often the driver reads the platform challenge list for progress.
 POLL_SECONDS = float(os.environ.get("ARENA_POLL_SECONDS", "30"))
 
@@ -245,6 +252,12 @@ def _help_text() -> str:
 
 class SolverError(RuntimeError):
     pass
+
+
+def _is_capacity_error(exc: SolverError) -> bool:
+    """True when the platform still holds the slot the previous close released."""
+    text = str(exc).casefold()
+    return "409" in text or "environment_limit" in text
 
 
 def _solver_url(base: str, path: str) -> str:
@@ -832,14 +845,24 @@ def main() -> int:
     retries: dict[str, int] = {}
     ran = False
 
+    start_retry_at: dict[str, float] = {}
+
     def spawn(slot: int) -> bool:
         """Pick the next challenge for a slot and queue its start off the loop."""
-        while queue:
+        attempts = 0
+        limit = len(queue)
+        while queue and attempts < limit:
             entry = queue.pop(0)
+            attempts += 1
             code = _code(entry)
             if not code or code in used or _completed(entry):
                 continue
             if retries.get(code, 0) >= MAX_RETRIES:
+                continue
+            if start_retry_at.get(code, 0.0) > time.monotonic():
+                # The previous close or start is still settling; keep the
+                # challenge and try a different one from the queue.
+                queue.append(entry)
                 continue
             # Reserved while the start is in flight, so no second slot asks
             # for the same challenge.
@@ -862,9 +885,16 @@ def main() -> int:
             except SolverError as exc:
                 _log(f"start {code} failed: {exc}")
                 used.discard(code)
-                retries[code] = retries.get(code, 0) + 1
-                # The slot moves on to its next challenge. Every failure cost
-                # a solver round trip, so this cannot spin.
+                start_retry_at[code] = time.monotonic() + START_RETRY_SECONDS
+                if _is_capacity_error(exc):
+                    # A 409 means a close is still settling. It is not the
+                    # challenge's fault, so keep it without spending a retry;
+                    # the cooldown keeps the slot from spinning on it.
+                    queue.insert(0, entry)
+                else:
+                    retries[code] = retries.get(code, 0) + 1
+                    if retries[code] < MAX_RETRIES:
+                        queue.append(entry)
                 spawn(slot)
                 continue
             prompt = _initial_prompt() + _brief(entry, info)
@@ -873,6 +903,9 @@ def main() -> int:
             except OSError as exc:
                 _log(f"worker {slot} failed to start: {type(exc).__name__}")
                 used.discard(code)
+                start_retry_at[code] = time.monotonic() + START_RETRY_SECONDS
+                queue.append(entry)
+                spawn(slot)
                 continue
             agent.send(
                 {
@@ -886,16 +919,25 @@ def main() -> int:
             ran = True
             _log(f"worker {slot} -> {code} ({_name(entry)})")
 
-    def requeue(worker: Worker, front: bool = False) -> None:
+    def requeue(worker: Worker, front: bool = False, *, failed: bool = False) -> None:
+        """Return a challenge to the queue.
+
+        A rotation is normal scheduling and must not spend one of the
+        challenge's failure retries; otherwise three rotations silently drop a
+        task that was never broken. Only a start failure or a dead worker
+        counts as a failure.
+        """
         used.discard(worker.code)
-        retries[worker.code] = retries.get(worker.code, 0) + 1
-        if retries[worker.code] <= MAX_RETRIES:
-            # A rotated challenge keeps its (possibly improved) priority; it
-            # goes behind its peers rather than immediately starving them.
-            queue.append(worker.entry)
-            queue[:] = _queue_order(queue)
-            if front:
-                queue.insert(0, queue.pop(queue.index(worker.entry)))
+        if failed:
+            retries[worker.code] = retries.get(worker.code, 0) + 1
+            if retries[worker.code] >= MAX_RETRIES:
+                return
+        # A rotated challenge keeps its (possibly improved) priority; it goes
+        # behind its peers rather than immediately starving them.
+        queue.append(worker.entry)
+        queue[:] = _queue_order(queue)
+        if front:
+            queue.insert(0, queue.pop(queue.index(worker.entry)))
 
     def begin_handoff(worker: Worker, action: str) -> None:
         _begin_handoff(worker, action, time.monotonic(), conclude_seconds)
@@ -912,6 +954,7 @@ def main() -> int:
                 _log(f"worker {worker.slot} restart failed: {type(exc).__name__}")
                 done = _stop_worker(workers, worker.slot)
                 requeue(done)
+                spawn(worker.slot)
                 return
             agent.send(
                 {
@@ -941,8 +984,11 @@ def main() -> int:
     progress_poll: concurrent.futures.Future | None = None
     last_poll = time.monotonic()
     try:
-        while workers or starting:
+        while workers or starting or queue:
             settle_starts()
+            for idle in range(parallel):
+                if idle not in workers and idle not in starting:
+                    spawn(idle)
             now = time.monotonic()
             if now >= deadline:
                 _log("window nearly elapsed; closing the attempt")
@@ -953,8 +999,8 @@ def main() -> int:
                 if stream is not None:
                     fds[stream.fileno()] = slot
             if not fds:
-                # Only starts are in flight: nothing to read until one lands.
-                time.sleep(0.05)
+                # No worker stream to read yet; pace the retry loop.
+                time.sleep(0.2)
                 ready = []
             else:
                 # A short timeout while a start is in flight, so a started
@@ -1005,6 +1051,16 @@ def main() -> int:
                         finish_handoff(worker)
                     continue
                 silent = now - worker.last_event
+                if silent >= STALL_RESTART_SECONDS:
+                    _log(
+                        f"worker {slot} silent for {int(silent)}s; restarting a "
+                        "worker that is holding its slot without progress"
+                    )
+                    done = _stop_worker(workers, slot)
+                    control.submit(solver.close, done.code)
+                    requeue(done)
+                    spawn(slot)
+                    continue
                 if silent >= STALL_WARN_SECONDS and not worker.warned:
                     _log(
                         f"worker {slot} silent for {int(silent)}s; a blocking command "
@@ -1019,7 +1075,7 @@ def main() -> int:
                     continue
                 _log(f"worker {slot} exited on its own")
                 done = _stop_worker(workers, slot)
-                requeue(done, front=True)
+                requeue(done, front=True, failed=True)
                 spawn(slot)
 
             now = time.monotonic()

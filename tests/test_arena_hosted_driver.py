@@ -709,10 +709,13 @@ for line in sys.stdin:
 class _FakeSolver:
     """Solver double: logs the wall-clock bounds of every call and can stall."""
 
-    def __init__(self, entries, *, delays=None, fail_start=None):
+    def __init__(self, entries, *, delays=None, fail_start=None, start_failures=None,
+                 failure_message="start refused"):
         self.entries = entries
         self.delays = delays or {}
         self.fail_start = fail_start
+        self.start_failures = dict(start_failures or {})
+        self.failure_message = failure_message
         self.calls: list[list] = []  # [kind, detail, began, ended]
         self._lock = threading.Lock()
 
@@ -731,7 +734,12 @@ class _FakeSolver:
     def start(self, code):
         self._call("start", code)
         if self.fail_start is not None:
-            raise self.fail_start("start refused")
+            budget = self.start_failures.get(code)
+            if budget is None:
+                raise self.fail_start(self.failure_message)
+            if budget > 0:
+                self.start_failures[code] = budget - 1
+                raise self.fail_start(self.failure_message)
         return {"unique_code": code}
 
     def close(self, code):
@@ -757,6 +765,8 @@ def _drive(driver, monkeypatch, tmp_path, *, entries, wall, delay=0.02, **option
         entries,
         delays=options.pop("delays", None),
         fail_start=driver.SolverError if options.pop("fail_start", False) else None,
+        start_failures=options.pop("start_failures", None),
+        failure_message=options.pop("failure_message", "start refused"),
     )
 
     def raw(method, path):
@@ -878,12 +888,90 @@ def test_attempt_closes_when_no_challenge_can_be_started(driver, monkeypatch, tm
         monkeypatch,
         tmp_path,
         entries=[_challenge("c1"), _challenge("c2")],
-        wall=2,
+        wall=4,
         fail_start=True,
         env={"ARENA_PARALLEL": 1},
+        module={"START_RETRY_SECONDS": 0.05},
     )
 
     assert code == 0 and arrivals == []
-    # The first poll is the challenge listing the driver triages at startup.
-    assert [call[0] for call in calls] == ["poll", "start", "start", "finish"]
+    # Each challenge gets MAX_RETRIES start attempts before it is dropped;
+    # the attempt closes as soon as the queue is exhausted, not at the deadline.
+    starts = [call for call in calls if call[0] == "start"]
+    assert len(starts) == 2 * driver.MAX_RETRIES
+    assert {call[1] for call in starts} == {"c1", "c2"}
+    assert calls[0][0] == "poll"  # the startup challenge listing
+    assert calls[-1][0] == "finish"
     assert "no worker could be started" in capsys.readouterr().out
+
+
+def test_capacity_start_failure_retries_without_dropping_the_challenge(
+    driver, monkeypatch, tmp_path
+):
+    """A 409 is a settling close, not a broken challenge: keep it and retry.
+
+    The driver used to increment the failure count and move on without putting
+    the challenge back. Three such races dropped every queued challenge and
+    left a single worker running.
+    """
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1")],
+        wall=3,
+        fail_start=True,
+        start_failures={"c1": 1},
+        failure_message="POST /challenges/start -> HTTP 409: environment_limit",
+        env={"ARENA_PARALLEL": 1},
+        module={"START_RETRY_SECONDS": 0.2},
+    )
+
+    starts = [call for call in calls if call[0] == "start" and call[1] == "c1"]
+    assert code == 0 and len(starts) == 2, "the 409 was not retried"
+    assert arrivals, "the worker never started after the retry"
+
+
+def test_ordinary_start_failure_is_requeued_and_retried(driver, monkeypatch, tmp_path):
+    """One failed start must not delete the challenge from the queue."""
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1")],
+        wall=3,
+        fail_start=True,
+        start_failures={"c1": 1},
+        failure_message="start refused",
+        env={"ARENA_PARALLEL": 1},
+        module={"START_RETRY_SECONDS": 0.2},
+    )
+
+    starts = [call for call in calls if call[0] == "start" and call[1] == "c1"]
+    assert code == 0 and len(starts) == 2, "the failed challenge was dropped"
+    assert arrivals, "the worker never started after the retry"
+
+
+def test_rotation_does_not_spend_a_challenge_retry(driver, monkeypatch, tmp_path):
+    """Three rotations must not delete a healthy challenge.
+
+    Rotation is scheduling, not failure. Counting it against MAX_RETRIES
+    dropped challenges that had never failed a start; with two challenges and
+    one slot, the survivor kept being retried after the third rotation.
+    """
+    code, calls, _ = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1"), _challenge("c2")],
+        wall=6,
+        env={
+            "ARENA_PARALLEL": 1,
+            "ARENA_ROTATE_SECONDS": "0.3",
+            "ARENA_CONCLUDE_SECONDS": "0.1",
+        },
+    )
+
+    starts = [call for call in calls if call[0] == "start" and call[1] == "c1"]
+    assert code == 0
+    assert len(starts) >= 4, f"c1 was dropped after {len(starts)} rotations"

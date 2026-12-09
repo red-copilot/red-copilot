@@ -123,12 +123,19 @@ pwn/e2e and challenges tagged `offline` or carrying `catalogEnvironment.network 
 the base (capped at 3600); `_restart_turns_for` raises pwn/e2e from the new base 40 to 50, and
 `ARENA_SESSION_RESTART_TURNS` overrides the base from the environment. `playbooks/e2e.md`,
 `prompt.md` and the per-challenge brief now put the VShell `tool_search` first, with chisel/ssh as
-the explicit fallback. Evidence: `tests/test_arena_hosted_driver.py` covers the rotation/restart
-rules, offline detection, the extended restart parameter and the e2e brief. Trigger: the
-2026-12-09 pre-test attempt `01a259d2` made 13,004 bash calls, one `tool_search` and zero MCP calls
-in 54 minutes while pwn/e2e workers were stopped and restarted every ~15 minutes; it still reached
-6/10 (6,500 points), so the change targets depth, not a basic capability gap. Outstanding: the
-next hosted attempt with this image to measure time-to-first-flag per dimension and MCP call count.
+the explicit fallback. Queue discipline: rotation no longer spends a retry (only a failed start or
+a dead worker does), a start failure is retried after `START_RETRY_SECONDS`, a `409
+environment_limit` is requeued without a retry, idle slots are refilled each loop, and a worker
+silent for `ARENA_STALL_RESTART_SECONDS` (default 600) is closed and requeued. Evidence:
+`tests/test_arena_hosted_driver.py` covers the rotation/restart rules, offline detection, the
+extended restart parameter, the e2e brief, capacity/ordinary start retries and the
+rotation-does-not-spend-a-retry regression. Trigger: the 2026-12-09 pre-test attempt `01a259d2`
+made 13,004 bash calls, one `tool_search` and zero MCP calls in 54 minutes while pwn/e2e workers
+were stopped and restarted every ~15 minutes; it still reached 6/10 (6,500 points), so the change
+targets depth, not a basic capability gap. The attempt also ended with one of three slots running:
+the start-failure path never put the challenge back in the queue, so a burst of races after a
+close emptied it. Outstanding: the next hosted attempt with this image to measure time-to-first-flag
+per dimension, MCP call count and idle-slot time.
 
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

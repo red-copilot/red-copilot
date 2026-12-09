@@ -212,6 +212,18 @@ the deferred `mcp__vshell__*` tools, then `add_listener` â†’ `generate_client` â
 zero MCP calls; this ordering exists to make the C2 path the default rather
 than an afterthought.
 
+Queue discipline (2026-12-09). Rotation is scheduling, not failure: a rotated
+challenge does not spend one of its `MAX_RETRIES` attempts, and only a start
+failure or a worker that exits on its own counts as one. A start failure is
+retried after `START_RETRY_SECONDS`; a `409 environment_limit` is treated as a
+capacity race with a close that is still settling, so the same challenge is
+kept and retried without spending a retry. Each loop refills idle slots from
+the queue, and a worker silent for `ARENA_STALL_RESTART_SECONDS` (default 600)
+is closed and requeued instead of only logging a warning. In the 2026-12-09
+pre-test, a burst of start failures after a close dropped every queued
+challenge and left one of three slots running; these rules keep the other two
+slots fed.
+
 Solver calls never run on the driver loop (2026-12-05). Every solver call
 blocks for up to 30 s, and the loop is what drains the workers and answers
 their settles, so a call made on it froze all three workers for its whole
