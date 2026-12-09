@@ -74,6 +74,14 @@ curl -sS -X POST -H "$H" "$BASE/challenges/finish"
   This file is the only memory that survives a context switch.
 - Treat `/work/notes/<code>.md` from a previous worker as claims to verify, not
   conclusions.
+- The notes directory is shared by all workers in this container. You may read
+  `/work/notes/_families.md` (when it exists) and another worker's
+  `/work/notes/<code>.md` for reusable technique or a structurally similar
+  challenge. When you find a pattern that generalizes, append a short,
+  family-level entry to `/work/notes/_families.md` under a heading: no flags,
+  no credentials, no other challenge's answer. Reading another note never
+  authorizes working on or submitting for its challenge; only your assigned
+  `unique_code` is yours. The Harness never parses these notes.
 - Keep the attempt within its window; the platform ends it at the deadline,
   so reserve the last minutes for the report and do not start an experiment
   you cannot finish.

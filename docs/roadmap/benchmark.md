@@ -155,5 +155,28 @@ verifies the pinned files, sizes, MIT texts, markdown-only tree and index
 coverage. Effect on the solve rate is pending the next hosted attempt; this is
 reference content, not a new tool surface.
 
+### BEN-13 [~] P2 — Shared worker notes and Agent-side family index
+Deliver: let a worker benefit from another worker's note without putting a
+commander or a family classifier in the Harness: the driver exposes the shared
+note directory (filenames and the direction of the challenge each belongs to)
+and advertises an Agent-written `_families.md`; the Agent decides whether two
+tasks are structurally similar and distills reusable tactics.
+Accept: the brief lists only notes for challenges in this attempt, excludes the
+current code, caps the list, and never reads note contents; the prompt allows
+reading another note for technique but forbids working on or submitting for
+that code; `_families.md` is written by the Agent and only advertised by the
+driver; tests cover the filtering and the content boundary.
+State: implemented. `_shared_notes()` lists up to `MAX_SHARED_NOTES` filenames
+with a direction label from the attempt's challenge list and reports whether
+`_families.md` exists; `_brief()` includes them only when the Agent has written
+the file or another worker's note exists. `prompt.md` tells workers to read
+family-level patterns and append generalizable ones to `_families.md`, with no
+flags, credentials or other challenge's answer, and to submit only for their
+own code. The driver never parses a note. Evidence:
+`tests/test_arena_hosted_driver.py` covers the listing, the current-code
+exclusion, the cap, the family pointer and the "no note content in the brief"
+boundary. Effect on solve time is pending the next hosted attempt; this is the
+data channel only, not the "commander" role the architecture forbids.
+
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

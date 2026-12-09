@@ -441,6 +441,37 @@ def _read_notes(code: str) -> str:
     return text[:MAX_NOTES_CHARS].rstrip() + "\n[note truncated for the brief]"
 
 
+# The shared note index is bounded like the rest of the brief; it lists
+# filenames and directions only, never note contents.
+MAX_SHARED_NOTES = 12
+
+
+def _shared_notes(
+    current_code: str, directions: dict[str, str]
+) -> tuple[list[str], bool]:
+    """List other workers' note files without reading them.
+
+    The Harness knows which challenge each note belongs to from the attempt's
+    challenge list, so it can add a direction label; the semantic "these two
+    are the same family" judgement stays with the Agent. ``_families.md`` is
+    written by the Agent itself and is only advertised, never parsed.
+    """
+    notes_dir = _notes_dir()
+    rows: list[str] = []
+    for path in sorted(notes_dir.glob("*.md")):
+        code = path.stem
+        if code == current_code or code == "_families":
+            continue
+        direction = directions.get(code)
+        if direction is None:
+            continue
+        rows.append(f"`{path}` ({direction})")
+        if len(rows) >= MAX_SHARED_NOTES:
+            break
+    families = (notes_dir / "_families.md").is_file()
+    return rows, families
+
+
 def _read_playbook(direction: str) -> str:
     """Return one direction strategy card, or an empty string when absent."""
     path = _playbook_dir() / f"{direction}.md"
@@ -481,7 +512,12 @@ def _initial_prompt() -> str:
     return "\n".join(sections)
 
 
-def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
+def _brief(
+    entry: dict[str, Any],
+    start_info: dict[str, Any],
+    *,
+    directions: dict[str, str] | None = None,
+) -> str:
     code = _code(entry)
     priority, direction = _classify_and_score(entry)
     lines = [
@@ -509,6 +545,23 @@ def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
         lines.append(
             "- If this direction stalls, open `/opt/arena/knowledge/third-party/README.md` "
             "and read only the matching page and section; ignore install/download lines."
+        )
+    shared, families = _shared_notes(code, directions or {})
+    if families:
+        lines.append(
+            "- Shared family notes: other workers wrote "
+            f"`{_notes_dir()}/_families.md`; read it for reusable technique only, "
+            "never for flags or another challenge's answer."
+        )
+    if shared:
+        lines.extend(
+            [
+                "",
+                "## Other workers' notes (technique only)",
+                "- Read one only when its challenge looks structurally similar. "
+                "Reading it never authorizes working on or submitting for that code.",
+                *[f"- {row}" for row in shared],
+            ]
         )
     safe = {
         key: value
@@ -834,6 +887,11 @@ def main() -> int:
         except (SolverError, json.JSONDecodeError) as exc:
             _log(f"challenge list unavailable ({attempt}/5): {exc}")
             time.sleep(5)
+    challenge_directions = {
+        _code(entry): _classify_and_score(entry)[1]
+        for entry in entries
+        if _code(entry)
+    }
     queue: list[dict[str, Any]] = _queue_order(
         [entry for entry in entries if not _completed(entry)]
     )
@@ -902,7 +960,7 @@ def main() -> int:
                         queue.append(entry)
                 spawn(slot)
                 continue
-            prompt = _initial_prompt() + _brief(entry, info)
+            prompt = _initial_prompt() + _brief(entry, info, directions=challenge_directions)
             try:
                 agent = PiRpc(slot)
             except OSError as exc:
@@ -968,7 +1026,10 @@ def main() -> int:
                     "mode": "all",
                 }
             )
-            agent.prompt(_initial_prompt() + _brief(worker.entry, {}))
+            agent.prompt(
+                _initial_prompt()
+                + _brief(worker.entry, {}, directions=challenge_directions)
+            )
             worker.reset_session(agent)
             worker.session_restarts += 1
             _log(

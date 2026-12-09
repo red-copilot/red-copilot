@@ -991,3 +991,62 @@ def test_brief_points_stalled_directions_at_the_third_party_index(driver):
         assert "third-party/README.md" in brief, name
     web_brief = driver._brief({"unique_code": "c2", "name": "Web 渗透 01"}, {})
     assert "third-party/README.md" not in web_brief
+
+
+def test_brief_lists_other_workers_notes_without_reading_them(
+    driver, tmp_path: Path, monkeypatch
+):
+    """The driver lists note files; the Agent does the similarity check.
+
+    The note contents stay out of the brief (except the current challenge's
+    own note, which the existing contract already inlines), so a worker is
+    pointed at other work without the Harness classifying anything.
+    """
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "c1.md").write_text("current note\n", encoding="utf-8")
+    (tmp_path / "c2.md").write_text("secret-two\n", encoding="utf-8")
+    (tmp_path / "c3.md").write_text("secret-three\n", encoding="utf-8")
+    (tmp_path / "_families.md").write_text("secret-family\n", encoding="utf-8")
+    (tmp_path / "unknown.md").write_text("secret-unknown\n", encoding="utf-8")
+
+    brief = driver._brief(
+        {"unique_code": "c1", "name": "Web 渗透 01"},
+        {},
+        directions={"c1": "web", "c2": "pwn", "c3": "reverse"},
+    )
+
+    shared_section = brief.split("## Other workers' notes", 1)[1]
+    assert "c2.md" in shared_section and "(pwn)" in shared_section
+    assert "c3.md" in shared_section and "(reverse)" in shared_section
+    assert "unknown.md" not in shared_section
+    assert "c1.md" not in shared_section, "the current code is not another worker's note"
+    assert "_families.md" in brief
+    for secret in ("secret-two", "secret-three", "secret-family", "secret-unknown"):
+        assert secret not in brief, f"note content leaked into the brief: {secret}"
+    assert "technique only" in brief
+    assert "never authorizes" in brief
+
+
+def test_brief_caps_the_shared_note_list(driver, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    directions = {"current": "web"}
+    for index in range(driver.MAX_SHARED_NOTES + 8):
+        code = f"c{index:02d}"
+        (tmp_path / f"{code}.md").write_text("x\n", encoding="utf-8")
+        directions[code] = "pwn"
+
+    brief = driver._brief(
+        {"unique_code": "current", "name": "Web 渗透 01"}, {}, directions=directions
+    )
+    listed = sum(
+        1 for line in brief.splitlines() if line.startswith("- `") and ".md` (" in line
+    )
+    assert listed == driver.MAX_SHARED_NOTES
+
+
+def test_prompt_limits_shared_notes_to_the_assigned_code() -> None:
+    prompt = Path("docker/arena-hosted/prompt.md").read_text(encoding="utf-8")
+    assert "_families.md" in prompt
+    assert "Reading another note never" in prompt
+    assert "no flags" in prompt
+    assert "only your assigned" in prompt

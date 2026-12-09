@@ -199,6 +199,16 @@ three-environment limit. Per challenge the driver calls
 Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
 progress, the `start` response); per-challenge notes under
 `/work/notes/<unique_code>.md` are the memory that survives a rotation.
+
+All workers in one container share `/work/notes`. The brief lists the other
+workers' note files with the challenge's direction and advertises
+`_families.md` when the Agent has written one. The driver only lists filenames;
+it never reads note contents, clusters tasks or decides that two challenges are
+the same family. That semantic judgement and the family-level distillation stay
+with the Agent, which is told that reading another worker's note never
+authorizes working on or submitting for its challenge. The TSec path has a
+separate same-challenge shared-findings channel for competing executors; this
+Arena index is the cross-challenge, note-level equivalent, not a planner.
 `ARENA_PARALLEL=1` restores a single worker; values above 3 are clamped
 because the platform rejects a fourth environment with
 `409 environment_limit`.
