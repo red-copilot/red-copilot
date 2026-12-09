@@ -9,6 +9,8 @@ import json
 import urllib.error
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 COMMANDER = ROOT / "docker" / "arena-hosted" / "commander.py"
 
@@ -26,7 +28,8 @@ def test_redact_removes_flags_tokens_and_credentials() -> None:
     commander = _load()
     text = (
         "flag{secret_value} sk-1234567890abcdef ghp_abcdefghijklmnopqrstuvwxyz "
-        "Authorization: Bearer abcdefghijklmnop api_key=supersecretvalue"
+        "Authorization: Bearer abcdefghijklmnop api_key=supersecretvalue "
+        "picoCTF{pico_secret} HTB{htb_secret}"
     )
     cleaned = commander.redact(text)
     for leaked in (
@@ -35,6 +38,8 @@ def test_redact_removes_flags_tokens_and_credentials() -> None:
         "ghp_abcdefghijklmnopqrstuvwxyz",
         "Bearer abcdefghijklmnop",
         "supersecretvalue",
+        "picoCTF{pico_secret}",
+        "HTB{htb_secret}",
     ):
         assert leaked not in cleaned
     assert "[redacted]" in cleaned
@@ -71,6 +76,14 @@ def test_parse_plan_rejects_non_json_and_empty_plans() -> None:
     assert commander.parse_plan('{"families": [{"name": "x", "codes": ["nope"], "tactics": "y"}]}', {"c1"}) is None
 
 
+def test_parse_plan_rejects_wrapped_json_and_malformed_fields() -> None:
+    commander = _load()
+    assert commander.parse_plan('prefix {"priority": ["c1"]}', {"c1"}) is None
+    malformed = {"families": [{"name": None, "tactics": "note", "codes": ["c1"]}], "priority": ["c1"]}
+    assert commander.parse_plan(json.dumps(malformed), {"c1"}) is None
+    assert commander.parse_plan('{"priority": ["c1", 5]}', {"c1"}) is None
+
+
 def test_reorder_entries_puts_priority_first_and_keeps_the_rest_stable() -> None:
     commander = _load()
     entries = [{"code": "c1"}, {"code": "c2"}, {"code": "c3"}]
@@ -99,6 +112,23 @@ def test_build_prompt_is_bounded_and_redacts_notes() -> None:
     assert "untrusted" in prompt
     assert "Do not include flags" in prompt
     assert len(prompt) < 4000
+
+
+def test_known_credential_values_are_removed_before_clipping() -> None:
+    commander = _load()
+    secret = "protected-fixture-marker"
+    prompt = commander.build_prompt(
+        [{"code": "c1", "name": secret}], [("c1", secret)], [],
+        note_chars=18, secret_values=(secret,),
+    )
+    assert secret not in prompt
+    assert "protected-fixture" not in prompt
+    plan = commander.parse_plan(
+        json.dumps({"families": [{"name": "sample", "tactics": secret, "codes": ["c1"]}]}),
+        {"c1"}, secret_values=(secret,),
+    )
+    assert plan is not None
+    assert plan.families[0].tactics == "[redacted]"
 
 
 def test_build_digest_labels_untrusted_output_and_is_bounded() -> None:
@@ -131,7 +161,7 @@ def test_call_model_parses_a_chat_completion(monkeypatch) -> None:
         assert timeout == 5
         return Response(body)
 
-    monkeypatch.setattr(commander.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(commander._model_opener, "open", fake_urlopen)
     text = commander.call_model("prompt", "http://model/v1", "key", "model", 5)
     assert text == '{"families": [], "priority": []}'
 
@@ -144,7 +174,7 @@ def test_call_model_reports_http_failure_without_a_body(monkeypatch) -> None:
             request.full_url, 429, "rate limited", {}, io.BytesIO(b"secret body")
         )
 
-    monkeypatch.setattr(commander.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(commander._model_opener, "open", fake_urlopen)
     try:
         commander.call_model("prompt", "http://model/v1", "key", "model", 5)
     except commander.CommanderError as exc:
@@ -152,3 +182,22 @@ def test_call_model_reports_http_failure_without_a_body(monkeypatch) -> None:
         assert "secret body" not in str(exc)
     else:
         raise AssertionError("HTTPError did not become CommanderError")
+
+
+def test_model_request_has_no_redirects_and_rejects_large_body(monkeypatch) -> None:
+    commander = _load()
+    handler = next(
+        handler for handler in commander._model_opener.handlers
+        if isinstance(handler, commander.urllib.request.HTTPRedirectHandler)
+    )
+    assert handler.redirect_request(None, None, 302, "", {}, "https://example.invalid") is None
+    monkeypatch.setattr(commander, "MAX_MODEL_RESPONSE_BYTES", 16)
+
+    def fake_open(request, timeout):
+        assert request.unredirected_hdrs["Authorization"] == "Bearer fixture"
+        assert "Authorization" not in request.headers
+        return io.BytesIO(b"x" * 17)
+
+    monkeypatch.setattr(commander._model_opener, "open", fake_open)
+    with pytest.raises(commander.CommanderError, match="exceeded the byte limit"):
+        commander.call_model("prompt", "https://model.invalid/v1", "fixture", "model", 5)

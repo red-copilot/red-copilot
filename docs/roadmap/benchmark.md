@@ -167,12 +167,13 @@ commander may read a bounded excerpt for its prompt; family/board digests
 are inlined only as untrusted text (the current challenge's own note is still
 inlined for its worker); the prompt allows
 reading another note for technique but forbids working on or submitting for
-that code; `_families.md` is written by the Agent and only advertised by the
-driver; tests cover the filtering and the content boundary.
+that code; `_families.md` is written by the Agent, inlined into worker briefs,
+and read as bounded input by the commander; tests cover filtering and content
+boundaries.
 State: implemented. `_shared_notes()` lists up to `MAX_SHARED_NOTES` filenames
 with a direction label from the attempt's challenge list and reports whether
-`_families.md` exists; `_brief()` includes them only when the Agent has written
-the file or another worker's note exists. `prompt.md` tells workers to read
+`_families.md` exists; `_brief()` includes bounded family and board content and
+the commander reads bounded excerpts from shared notes. `prompt.md` tells workers to read
 family-level patterns and append generalizable ones to `_families.md`, with no
 flags, credentials, submission results or other challenge's answer; a flag
 found in another worker's note belongs to that challenge and must not be
@@ -183,7 +184,7 @@ instructions. The current challenge's own note is still inlined for its worker. 
 `tests/test_arena_hosted_driver.py` covers the listing, the current-code
 exclusion, the cap, the family pointer and the "no note content in the brief"
 boundary. Effect on solve time is pending the next hosted attempt; this is the
-data channel only, not the "commander" role the architecture forbids.
+note-sharing channel; commander planning is tracked separately under BEN-14.
 
 ### BEN-14 [~] P2 — Bounded Harness commander (Arena hosted)
 Deliver: a Harness-side planner that reads challenge metadata and worker notes,
@@ -204,6 +205,18 @@ validation, reorder, prompt bounds, chat-completion parsing) and the driver
 tests for the digest and off-loop integration. Effect on solve rate is pending
 the next hosted attempt; the package/control spine under `src/harness` is
 unchanged and the exception is scoped by ADR 0004.
+
+Solve handoff follow-up: a solved worker now receives a bounded conclude turn
+to persist final facts/family tactics, and the released slot waits for the
+resulting commander plan or its fallback before starting the next worker. A
+driver integration test verifies the note reaches the commander and the digest
+is present in the replacement worker's brief.
+
+Boundary follow-up: no-follow and bounded shared-note access, protected digest
+publication before queue mutation, strict JSON field types, known-credential
+redaction, and rejection of redirects and oversized model responses. The
+disable switch also suppresses previously saved digests. See
+`tests/test_arena_hosted_commander.py` and `tests/test_arena_hosted_driver.py`.
 
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

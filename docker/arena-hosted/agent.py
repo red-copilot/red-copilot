@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import concurrent.futures
 import json
+import math
 import os
 import select
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -25,6 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -81,13 +84,20 @@ POLL_SECONDS = float(os.environ.get("ARENA_POLL_SECONDS", "30"))
 # Bounded Harness commander (ADR 0004). It reads notes and asks the configured
 # model for family clusters and a queue priority; it never submits, verifies or
 # stops anything. One call at a time, off the loop.
-COMMANDER_ENABLED = os.environ.get("ARENA_COMMANDER", "1") != "0"
-COMMANDER_INTERVAL_SECONDS = float(
-    os.environ.get("ARENA_COMMANDER_INTERVAL_SECONDS", "600")
-)
-COMMANDER_TIMEOUT_SECONDS = float(
-    os.environ.get("ARENA_COMMANDER_TIMEOUT_SECONDS", "45")
-)
+def _commander_settings() -> tuple[bool, float, float]:
+    if os.environ.get("ARENA_COMMANDER", "1") == "0":
+        return False, 600.0, 45.0
+    try:
+        interval = float(os.environ.get("ARENA_COMMANDER_INTERVAL_SECONDS", "600"))
+        timeout = float(os.environ.get("ARENA_COMMANDER_TIMEOUT_SECONDS", "45"))
+    except ValueError:
+        return False, 600.0, 45.0
+    if not all(math.isfinite(value) and value > 0 for value in (interval, timeout)):
+        return False, 600.0, 45.0
+    return True, interval, timeout
+
+
+COMMANDER_ENABLED, COMMANDER_INTERVAL_SECONDS, COMMANDER_TIMEOUT_SECONDS = _commander_settings()
 COMMANDER_NOTE_CHARS = 600
 COMMANDER_MAX_NOTES = 12
 COMMANDER_DIGEST_CHARS = 3000
@@ -451,34 +461,85 @@ def _queue_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _read_notes(code: str) -> str:
     """Return the challenge's existing note, truncated for the brief."""
-    path = _notes_dir() / f"{code}.md"
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return ""
-    if len(text) <= MAX_NOTES_CHARS:
-        return text
-    return text[:MAX_NOTES_CHARS].rstrip() + "\n[note truncated for the brief]"
+    return _read_shared_text(f"{code}.md", MAX_NOTES_CHARS, marker="[note truncated for the brief]")
 
 
 # The shared note index is bounded like the rest of the brief; it lists
 # filenames and directions only, never note contents.
 MAX_SHARED_NOTES = 12
-# The Agent-written family digest and board are inlined as bounded, untrusted
-# text: the Harness reads them but never parses or acts on them.
+# The family digest and board are bounded, untrusted text. Workers consume
+# them as claims; the commander may summarize their technique for scheduling.
 MAX_FAMILY_CHARS = 3000
 MAX_BOARD_CHARS = 1500
 
 
-def _read_shared_text(name: str, limit: int) -> str:
-    path = _notes_dir() / name
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
+def _read_shared_text(
+    name: str,
+    limit: int,
+    *,
+    marker: str = "[truncated]",
+    complete_only: bool = False,
+    tail: bool = False,
+    redact_for_model: bool = False,
+) -> str:
+    if not name or Path(name).name != name or name in {".", ".."}:
         return ""
-    if len(text) <= limit:
+    try:
+        directory = os.open(_notes_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return ""
+                # Read an extra flag-length of overlap before selecting a tail
+                # excerpt, so redaction can see a flag crossing the excerpt edge.
+                byte_limit = 4 * limit + (1024 if tail and redact_for_model else 0)
+                offset = max(0, info.st_size - byte_limit) if tail else 0
+                if offset:
+                    os.lseek(handle.fileno(), offset, os.SEEK_SET)
+                data = handle.read(byte_limit + 1)
+        finally:
+            os.close(directory)
+    except (OSError, ValueError):
+        return ""
+    text = data[:byte_limit].decode("utf-8", errors="replace").strip()
+    truncated = bool(offset) or len(data) > byte_limit or len(text) > limit
+    if redact_for_model:
+        text = commander.redact(text, _commander_secrets())
+    if not truncated:
         return text
-    return text[:limit].rstrip() + "\n[truncated]"
+    if complete_only:
+        return ""
+    if not tail:
+        return text[:limit].rstrip() + "\n" + marker
+    marker = "[earlier content omitted]\n"
+    body_limit = max(0, limit - len(marker))
+    return marker + text[-body_limit:].lstrip()
+
+
+def _write_commander_digest(digest: str) -> None:
+    directory = os.open(_notes_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+    temporary = f".commander-{uuid.uuid4().hex}.tmp"
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        descriptor = os.open(temporary, flags, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(digest)
+            os.replace(temporary, "_commander.md", src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def _commander_secrets() -> tuple[str, ...]:
+    return tuple(
+        os.environ.get(name, "").strip()
+        for name in ("MODEL_API_KEY", "ARENA_SOLVER_TOKEN", "BENCHMARK_TOKEN")
+    )
 
 
 def _shared_notes(
@@ -487,9 +548,9 @@ def _shared_notes(
     """List other workers' note files without reading them.
 
     The Harness knows which challenge each note belongs to from the attempt's
-    challenge list, so it can add a direction label; the semantic "these two
-    are the same family" judgement stays with the Agent. ``_families.md`` is
-    written by the Agent itself and is only advertised, never parsed.
+    challenge list, so it can add a direction label. This helper only lists
+    filenames; the separate commander path reads bounded note excerpts and
+    proposes family groupings. ``_families.md`` remains Agent-written input.
     """
     notes_dir = _notes_dir()
     rows: list[str] = []
@@ -599,7 +660,7 @@ def _brief(
                 *[f"- {row}" for row in shared],
             ]
         )
-    family = _read_shared_text("_families.md", MAX_FAMILY_CHARS)
+    family = _read_shared_text("_families.md", MAX_FAMILY_CHARS, tail=True)
     if family:
         lines.extend(
             [
@@ -610,7 +671,7 @@ def _brief(
                 family,
             ]
         )
-    board = _read_shared_text("_board.md", MAX_BOARD_CHARS)
+    board = _read_shared_text("_board.md", MAX_BOARD_CHARS, tail=True)
     if board:
         lines.extend(
             [
@@ -619,7 +680,9 @@ def _brief(
                 board,
             ]
         )
-    commander_digest = _read_shared_text("_commander.md", COMMANDER_DIGEST_CHARS)
+    commander_digest = (
+        _read_shared_text("_commander.md", COMMANDER_DIGEST_CHARS) if COMMANDER_ENABLED else ""
+    )
     if commander_digest:
         lines.extend(
             [
@@ -984,6 +1047,8 @@ def main() -> int:
     commander_future: concurrent.futures.Future | None = None
     commander_last = time.monotonic()
     commander_unavailable_logged = False
+    commander_refresh_requested = False
+    commander_waiting_slots: set[int] = set()
 
     def commander_payload() -> tuple[
         list[dict[str, Any]], list[tuple[str, str]], list[dict[str, Any]]
@@ -1010,13 +1075,28 @@ def main() -> int:
                 }
             )
         notes: list[tuple[str, str]] = []
-        for path in sorted(_notes_dir().glob("*.md")):
-            code = path.stem
-            if code == "_commander":
-                continue
-            if code not in challenge_directions and code not in {"_families", "_board"}:
-                continue
-            text = _read_shared_text(path.name, COMMANDER_NOTE_CHARS)
+        def note_recency(code: str) -> tuple[int, int, str]:
+            if not code or Path(code).name != code or code in {".", ".."}:
+                return (1, 0, code)
+            try:
+                info = os.stat(_notes_dir() / f"{code}.md", follow_symlinks=False)
+            except OSError:
+                return (1, 0, code)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return (1, 0, code)
+            return (0, -info.st_mtime_ns, code)
+
+        challenge_codes = sorted(challenge_directions, key=note_recency)
+        shared_codes = ["_board", "_families", *challenge_codes]
+        for code in shared_codes:
+            is_digest = code in {"_families", "_board"}
+            text = _read_shared_text(
+                f"{code}.md",
+                COMMANDER_NOTE_CHARS,
+                complete_only=not is_digest,
+                tail=is_digest,
+                redact_for_model=True,
+            )
             if text:
                 notes.append((code, text))
             if len(notes) >= COMMANDER_MAX_NOTES:
@@ -1048,6 +1128,7 @@ def main() -> int:
             active,
             max_notes=COMMANDER_MAX_NOTES,
             note_chars=COMMANDER_NOTE_CHARS,
+            secret_values=_commander_secrets(),
         )
         commander_last = now
         commander_future = commander_pool.submit(
@@ -1056,34 +1137,40 @@ def main() -> int:
         _log("commander plan requested")
 
     def apply_commander_plan() -> None:
-        nonlocal commander_future
+        nonlocal commander_future, commander_refresh_requested
         if commander_future is None or not commander_future.done():
             return
         future = commander_future
         commander_future = None
+        # A solve may have happened while this request was in flight. Its note
+        # was not part of the old snapshot, so request a fresh plan before
+        # releasing the solved worker's slot.
+        if commander_refresh_requested:
+            commander_refresh_requested = False
+            start_commander(time.monotonic())
+            return
         try:
             raw = future.result()
         except Exception as exc:  # noqa: BLE001 - commander failure must not stop the run
             _log(f"commander failed: {type(exc).__name__}")
             return
         try:
-            plan = commander.parse_plan(raw, set(challenge_directions))
+            plan = commander.parse_plan(
+                raw, set(challenge_directions), secret_values=_commander_secrets()
+            )
         except Exception as exc:  # noqa: BLE001 - a malformed plan is not fatal
             _log(f"commander plan parse failed: {type(exc).__name__}")
             return
         if plan is None:
             _log("commander plan rejected")
             return
-        queue[:] = commander.reorder_entries(queue, plan.priority)
-        digest = commander.build_digest(plan)
-        path = _notes_dir() / "_commander.md"
-        temporary = path.with_name("._commander.md.tmp")
+        pending = commander.reorder_entries(queue, plan.priority)
         try:
-            temporary.write_text(digest, encoding="utf-8")
-            os.replace(temporary, path)
+            _write_commander_digest(commander.build_digest(plan))
         except OSError as exc:
             _log(f"commander digest write failed: {type(exc).__name__}")
             return
+        queue[:] = pending
         _log(
             f"commander plan applied: {len(plan.families)} families; "
             f"priority {', '.join(plan.priority[:5])}"
@@ -1113,6 +1200,19 @@ def main() -> int:
             return True
         return False
 
+    def retry_worker_launch(slot: int, entry: dict[str, Any], reason: str) -> None:
+        """Release a started challenge and retry a worker launch a bounded number of times."""
+        code = _code(entry)
+        _log(f"worker {slot} failed to start: {reason}")
+        used.discard(code)
+        start_retry_at[code] = time.monotonic() + START_RETRY_SECONDS
+        retries[code] = retries.get(code, 0) + 1
+        # Start succeeded, so close before a retry can start this code again.
+        control.submit(solver.close, code)
+        if retries[code] < MAX_RETRIES:
+            queue.append(entry)
+        spawn(slot)
+
     def settle_starts() -> None:
         """Adopt the workers whose challenge has started; move past the failures."""
         nonlocal ran
@@ -1139,24 +1239,27 @@ def main() -> int:
                         queue.append(entry)
                 spawn(slot)
                 continue
-            prompt = _initial_prompt() + _brief(entry, info, directions=challenge_directions)
             try:
+                prompt = _initial_prompt() + _brief(
+                    entry, info, directions=challenge_directions
+                )
                 agent = PiRpc(slot)
             except OSError as exc:
-                _log(f"worker {slot} failed to start: {type(exc).__name__}")
-                used.discard(code)
-                start_retry_at[code] = time.monotonic() + START_RETRY_SECONDS
-                queue.append(entry)
-                spawn(slot)
+                retry_worker_launch(slot, entry, type(exc).__name__)
                 continue
-            agent.send(
-                {
-                    "id": f"arena-steering-{uuid.uuid4().hex}",
-                    "type": "set_steering_mode",
-                    "mode": "all",
-                }
-            )
-            agent.prompt(prompt)
+            try:
+                agent.send(
+                    {
+                        "id": f"arena-steering-{uuid.uuid4().hex}",
+                        "type": "set_steering_mode",
+                        "mode": "all",
+                    }
+                )
+                agent.prompt(prompt)
+            except OSError as exc:
+                agent.close()
+                retry_worker_launch(slot, entry, type(exc).__name__)
+                continue
             workers[slot] = Worker(slot, entry, agent)
             ran = True
             _log(f"worker {slot} -> {code} ({_name(entry)})")
@@ -1185,30 +1288,37 @@ def main() -> int:
         _begin_handoff(worker, action, time.monotonic(), conclude_seconds)
 
     def finish_handoff(worker: Worker) -> None:
+        nonlocal commander_refresh_requested
         action = worker.pending or "rotate"
         if action == "restart":
             # Same challenge, same environment, fresh Pi session carrying the
             # note the worker just wrote.
             worker.agent.close()
+            agent: PiRpc | None = None
             try:
                 agent = PiRpc(worker.slot)
+                agent.send(
+                    {
+                        "id": f"arena-steering-{uuid.uuid4().hex}",
+                        "type": "set_steering_mode",
+                        "mode": "all",
+                    }
+                )
+                agent.prompt(
+                    _initial_prompt()
+                    + _brief(worker.entry, {}, directions=challenge_directions)
+                )
             except OSError as exc:
+                if agent is not None:
+                    agent.close()
                 _log(f"worker {worker.slot} restart failed: {type(exc).__name__}")
                 done = _stop_worker(workers, worker.slot)
+                control.submit(solver.close, done.code)
+                # A Pi session restart failure is infrastructure recovery, not
+                # evidence that the challenge itself failed.
                 requeue(done)
                 spawn(worker.slot)
                 return
-            agent.send(
-                {
-                    "id": f"arena-steering-{uuid.uuid4().hex}",
-                    "type": "set_steering_mode",
-                    "mode": "all",
-                }
-            )
-            agent.prompt(
-                _initial_prompt()
-                + _brief(worker.entry, {}, directions=challenge_directions)
-            )
             worker.reset_session(agent)
             worker.session_restarts += 1
             _log(
@@ -1220,6 +1330,16 @@ def main() -> int:
         # Queued ahead of any start spawn issues below, so the environment is
         # released before the next one is requested.
         control.submit(solver.close, done.code)
+        if action == "solved":
+            # The conclude turn has now had a chance to persist the solved
+            # challenge's evidence and family tactic. Let the commander read
+            # that fresh note before creating the replacement worker's brief.
+            commander_waiting_slots.add(done.slot)
+            if commander_future is not None:
+                commander_refresh_requested = True
+            else:
+                start_commander(time.monotonic())
+            return
         requeue(done)
         spawn(worker.slot)
 
@@ -1228,12 +1348,21 @@ def main() -> int:
 
     progress_poll: concurrent.futures.Future | None = None
     last_poll = time.monotonic()
+    attempt_finish_future: concurrent.futures.Future | None = None
     try:
-        while workers or starting or queue:
+        while workers or starting or queue or commander_waiting_slots:
             settle_starts()
             apply_commander_plan()
+            if commander_future is None:
+                for slot in sorted(commander_waiting_slots):
+                    commander_waiting_slots.discard(slot)
+                    spawn(slot)
             for idle in range(parallel):
-                if idle not in workers and idle not in starting:
+                if (
+                    idle not in workers
+                    and idle not in starting
+                    and idle not in commander_waiting_slots
+                ):
                     spawn(idle)
             now = time.monotonic()
             if (
@@ -1264,6 +1393,8 @@ def main() -> int:
                 if worker is None:
                     continue
                 for raw in worker.agent.read_available():
+                    if workers.get(slot) is not worker:
+                        break
                     line = raw.decode("utf-8", "replace")
                     worker.last_event = time.monotonic()
                     if worker.warned:
@@ -1283,15 +1414,30 @@ def main() -> int:
                     worker.settled = True
                     if worker.pending:
                         finish_handoff(worker)
-                        continue
+                        break
                     worker.turns += 1
                     worker.session_turns += 1
                     if worker.turns >= MAX_TURNS:
                         _log(f"worker {slot} reached its turn cap; rotating")
                         begin_handoff(worker, "rotate")
                     else:
-                        worker.agent.prompt(_continuation_prompt(worker.turns, worker.entry))
+                        try:
+                            worker.agent.prompt(
+                                _continuation_prompt(worker.turns, worker.entry)
+                            )
+                        except OSError as exc:
+                            _log(
+                                f"worker {slot} continuation failed: {type(exc).__name__}"
+                            )
+                            done = _stop_worker(workers, slot)
+                            control.submit(solver.close, done.code)
+                            requeue(done, front=True, failed=True)
+                            spawn(slot)
+                            break
                         worker.settled = False
+                    # One settled event completes one turn. Any further settled
+                    # lines already drained in this read batch are stale.
+                    break
 
             now = time.monotonic()
             for slot in list(workers):
@@ -1355,21 +1501,21 @@ def main() -> int:
                     _log(f"progress poll failed: {exc}")
                     latest = {}
                 progress_poll = None
+                if latest:
+                    # Keep commander state aligned with the latest platform
+                    # progress rather than the startup challenge snapshot.
+                    entries[:] = list(latest.values())
                 for slot in list(workers):
                     worker = workers[slot]
                     entry = latest.get(worker.code)
                     if entry is None:
                         continue
                     if _completed(entry):
-                        _log(f"worker {slot} solved {worker.code}; rotating")
-                        _stop_worker(workers, slot)
-                        control.submit(solver.close, worker.code)
-                        spawn(slot)
-                        if (
-                            commander_future is None
-                            and now - commander_last >= 60
-                        ):
-                            start_commander(now)
+                        _log(f"worker {slot} solved {worker.code}; saving notes")
+                        if worker.pending:
+                            worker.pending = "solved"
+                        else:
+                            begin_handoff(worker, "solved")
                         continue
                     correct = _correct(entry)
                     if correct > worker.last_correct:
@@ -1391,10 +1537,13 @@ def main() -> int:
             )
         # Queued behind any close issued above, so every environment is
         # released before the attempt itself is.
-        control.submit(_finish_attempt)
+        attempt_finish_future = control.submit(_finish_attempt)
     finally:
         for worker in list(workers.values()):
             worker.agent.close()
+        if attempt_finish_future is None:
+            # A driver-side exception must not leave the platform attempt live.
+            attempt_finish_future = control.submit(_finish_attempt)
         # The queued closes and the finish request still reach the platform.
         control.shutdown(wait=True)
         polls.shutdown(wait=False)

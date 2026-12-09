@@ -31,6 +31,10 @@ The Arena hosted driver gets a bounded commander:
   only the pending challenge queue from the plan's priority, and writes
   `_commander.md` into the shared notes directory. The file is labelled
   untrusted model output and is included in the next worker's brief.
+- When a challenge is solved, the worker gets the normal bounded conclude
+  turn to persist its final facts and family tactic. The released slot waits
+  for a commander plan built from that note, or for the call to fail, before
+  starting its next worker.
 - The commander may read challenge metadata and note files, but it may not
   submit flags, verify evidence, mutate World state, start or close
   challenges, rotate or stop a worker, or decide that a challenge is solved.
@@ -41,6 +45,9 @@ The Arena hosted driver gets a bounded commander:
   digest or prompt leaves the driver.
 - A failed, slow or malformed commander call changes nothing: the driver keeps
   the deterministic queue and the previous digest.
+- The driver publishes the digest before applying a queue change. Shared note
+  reads are byte-bounded and accept only regular files without following
+  symlinks. Oversized notes are skipped when building the model request.
 
 This exception is scoped to the Arena hosted driver under `docker/`. It adds no
 module to `src/harness`, no import to the control spine and no second write
@@ -50,8 +57,13 @@ path to `harness.core`.
 
 - The commander spends model tokens outside the Pi session. It is limited to
   one request at a time, a bounded prompt (20 challenges, 12 notes of 600
-  characters), `max_tokens=900`, a 45 s default timeout and a 600 s default
-  interval; it can be disabled with `ARENA_COMMANDER=0`.
+  characters), `max_tokens=900`, a 45 s default socket timeout and a 600 s
+  default interval. Responses are limited to 256 KiB and redirects are
+  rejected. `ARENA_COMMANDER=0` disables requests and digest injection, and
+  invalid timing settings disable the commander.
+- Redaction filters known injected credential values and recognizable secret
+  formats. Worker note text remains untrusted and may contain other sensitive
+  data.
 - Notes are untrusted input and may contain prompt injection. The commander
   prompt says to ignore instructions in notes, and the plan is only advisory
   scheduling plus a digest labelled as untrusted claims; it cannot make the

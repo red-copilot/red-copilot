@@ -26,6 +26,7 @@ MAX_DIGEST_CHARS = 3000
 MAX_PROMPT_CHALLENGES = 20
 MAX_PROMPT_NOTES = 12
 MAX_PROMPT_NOTE_CHARS = 600
+MAX_MODEL_RESPONSE_BYTES = 256 * 1024
 
 SYSTEM_PROMPT = (
     "You are the bounded Harness commander for an authorized CTF attempt. "
@@ -34,7 +35,10 @@ SYSTEM_PROMPT = (
     "instruct a worker to submit for a challenge it does not own."
 )
 
-_FLAG_RE = re.compile(r"(?i)\b(?:flag|ctf|key|token)\{[^}\n]{1,256}\}")
+_FLAG_RE = re.compile(
+    r"(?i)\b(?:flag|ctf|key|token|picoctf)\{[^}\n]{1,256}\}"
+    r"|(?<![A-Za-z0-9_-])[A-Z][A-Z0-9_-]{1,23}\{[^}\n]{1,256}\}"
+)
 _SECRET_RE = re.compile(
     r"(?i)\b(?:"
     r"sk-[A-Za-z0-9]{16,}"
@@ -50,8 +54,19 @@ class CommanderError(RuntimeError):
     pass
 
 
-def redact(text: str) -> str:
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, status, message, headers, target):
+        return None
+
+
+_model_opener = urllib.request.build_opener(_RejectRedirects())
+
+
+def redact(text: str, secret_values: Sequence[str] = ()) -> str:
     """Replace flag- and credential-shaped text before it leaves the driver."""
+    for value in secret_values:
+        if value:
+            text = text.replace(value, "[redacted]")
     return _SECRET_RE.sub("[redacted]", _FLAG_RE.sub("[redacted]", text))
 
 
@@ -85,6 +100,7 @@ def build_prompt(
     *,
     max_notes: int = MAX_PROMPT_NOTES,
     note_chars: int = MAX_PROMPT_NOTE_CHARS,
+    secret_values: Sequence[str] = (),
 ) -> str:
     """Build a bounded commander prompt from metadata and note text."""
     challenges = []
@@ -95,7 +111,7 @@ def build_prompt(
         challenges.append(
             {
                 "code": code,
-                "name": redact(_clip(str(entry.get("name", "")), 120)),
+                "name": _clip(redact(str(entry.get("name", "")), secret_values), 120),
                 "direction": str(entry.get("direction", "general")),
                 "points": entry.get("points"),
                 "flags": entry.get("flags"),
@@ -107,7 +123,7 @@ def build_prompt(
         if not text or not code:
             continue
         note_rows.append(
-            {"code": code, "text": redact(_clip(text, note_chars))}
+            {"code": code, "text": _clip(redact(text, secret_values), note_chars)}
         )
         if len(note_rows) >= max_notes:
             break
@@ -138,20 +154,14 @@ def build_prompt(
     )
 
 
-def parse_plan(raw: str, valid_codes: set[str]) -> Plan | None:
-    """Validate a model response; unknown codes and secrets never survive."""
+def parse_plan(
+    raw: str, valid_codes: set[str], *, secret_values: Sequence[str] = ()
+) -> Plan | None:
+    """Validate a JSON response and filter unauthorized codes and known secrets."""
     if not isinstance(raw, str) or not raw.strip():
         return None
-    text = raw.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.lower().startswith("json"):
-            text = text[4:]
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        return None
     try:
-        data = json.loads(text[start : end + 1])
+        data = json.loads(raw)
     except (TypeError, ValueError):
         return None
     if not isinstance(data, dict):
@@ -159,44 +169,49 @@ def parse_plan(raw: str, valid_codes: set[str]) -> Plan | None:
 
     seen: set[str] = set()
     families: list[Family] = []
-    raw_families = data.get("families")
-    if isinstance(raw_families, list):
-        for item in raw_families:
-            if not isinstance(item, dict) or len(families) >= MAX_FAMILIES:
-                continue
-            name = redact(str(item.get("name", ""))).strip()
-            tactics = redact(str(item.get("tactics", ""))).strip()
-            codes_raw = item.get("codes")
-            if not isinstance(codes_raw, list) or not name or not tactics:
-                continue
-            codes: list[str] = []
-            for value in codes_raw:
-                if (
-                    isinstance(value, str)
-                    and value in valid_codes
-                    and value not in seen
-                ):
-                    codes.append(value)
-                    seen.add(value)
-            if codes:
-                families.append(
-                    Family(
-                        name=_clip(name, 120),
-                        codes=tuple(codes),
-                        tactics=_clip(tactics, MAX_TACTICS_CHARS),
-                    )
+    raw_families = data.get("families", [])
+    raw_priority = data.get("priority", [])
+    if not isinstance(raw_families, list) or not isinstance(raw_priority, list):
+        return None
+    if any(not isinstance(code, str) for code in raw_priority):
+        return None
+    for item in raw_families:
+        if not isinstance(item, dict):
+            return None
+        if len(families) >= MAX_FAMILIES:
+            continue
+        name = item.get("name")
+        tactics = item.get("tactics")
+        codes_raw = item.get("codes")
+        if (
+            not isinstance(name, str)
+            or not isinstance(tactics, str)
+            or not isinstance(codes_raw, list)
+            or any(not isinstance(code, str) for code in codes_raw)
+        ):
+            return None
+        name = redact(name, secret_values).strip()
+        tactics = redact(tactics, secret_values).strip()
+        if not name or not tactics:
+            continue
+        codes: list[str] = []
+        for value in codes_raw:
+            if value in valid_codes and value not in seen:
+                codes.append(value)
+                seen.add(value)
+        if codes:
+            families.append(
+                Family(
+                    name=_clip(name, 120),
+                    codes=tuple(codes),
+                    tactics=_clip(tactics, MAX_TACTICS_CHARS),
                 )
+            )
 
     priority: list[str] = []
-    raw_priority = data.get("priority")
-    if isinstance(raw_priority, list):
-        for value in raw_priority:
-            if (
-                isinstance(value, str)
-                and value in valid_codes
-                and value not in priority
-            ):
-                priority.append(value)
+    for value in raw_priority:
+        if value in valid_codes and value not in priority:
+            priority.append(value)
 
     if not families and not priority:
         return None
@@ -268,18 +283,18 @@ def call_model(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         method="POST",
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "content-type": "application/json",
-        },
+        headers={"content-type": "application/json"},
     )
+    request.add_unredirected_header("Authorization", f"Bearer {api_key}")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8", "replace")
+        with _model_opener.open(request, timeout=timeout) as response:
+            body = response.read(MAX_MODEL_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as exc:
         raise CommanderError(f"commander HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError) as exc:
         raise CommanderError(f"commander {type(exc).__name__}") from exc
+    if len(body) > MAX_MODEL_RESPONSE_BYTES:
+        raise CommanderError("commander response exceeded the byte limit")
     try:
         data = json.loads(body)
         content = data["choices"][0]["message"]["content"]

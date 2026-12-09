@@ -201,15 +201,15 @@ progress, the `start` response); per-challenge notes under
 `/work/notes/<unique_code>.md` are the memory that survives a rotation.
 
 All workers in one container share `/work/notes`. The brief lists the other
-workers' note files with the challenge's direction and advertises
-`_families.md` when the Agent has written one. The driver only lists filenames;
-it never reads another worker's note contents (the current challenge's own note
-is still inlined for its worker), clusters tasks or decides that two
-challenges are the same family. That semantic judgement and the family-level distillation stay
-with the Agent, which is told that reading another worker's note never
-authorizes working on or submitting for its challenge. The TSec path has a
-separate same-challenge shared-findings channel for competing executors; this
-Arena index is the cross-challenge, note-level equivalent, not a planner.
+workers' note files with the challenge's direction and inlines bounded
+`_families.md` and `_board.md` text as untrusted claims. The hosted commander
+also reads bounded excerpts from those shared notes to identify candidate
+families and distil tactics; it cannot verify their claims. Workers may read
+another note for technique, but may not work on or submit for that challenge.
+The current challenge's own note is still inlined for its worker. The TSec path
+has a separate same-challenge shared-findings channel for competing executors.
+These hosted notes remain Markdown; they are not ingested into the structured
+World graph under `src/harness`.
 `ARENA_PARALLEL=1` restores a single worker; values above 3 are clamped
 because the platform rejects a fourth environment with
 `409 environment_limit`.
@@ -233,7 +233,10 @@ bounded `_commander.md` and reorders only the pending queue. The digest is
 labelled untrusted model output in the next worker's brief. It never submits,
 verifies, mutates World state, starts/closes a challenge, rotates a worker or
 decides success; a failed, slow or malformed call leaves the deterministic
-queue unchanged. Knobs: `ARENA_COMMANDER=0` disables it,
+queue unchanged. When a challenge is solved, its worker gets a bounded conclude
+turn to persist facts and family tactics; the replacement slot waits for the
+commander result (or failure/timeout) before building its brief. Knobs:
+`ARENA_COMMANDER=0` disables it,
 `ARENA_COMMANDER_INTERVAL_SECONDS` (default 600) and
 `ARENA_COMMANDER_TIMEOUT_SECONDS` (default 45). It spends model tokens outside
 the Pi session, so the call is capped at `max_tokens=900`. This is the one

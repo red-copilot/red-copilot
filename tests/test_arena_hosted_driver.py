@@ -687,7 +687,7 @@ def test_worker_commands_are_json_line_delimited(driver):
 # answered with one settle after a short delay; ``limit`` makes it exit early.
 _FAKE_PI = """\
 import json, sys, time
-log, delay, limit = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
+log, delay, limit, messages = sys.argv[1], float(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 seen = 0
 for line in sys.stdin:
     try:
@@ -697,6 +697,8 @@ for line in sys.stdin:
     if command.get("type") not in ("prompt", "steer"):
         continue
     seen += 1
+    with open(messages, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(command.get("message", ""), ensure_ascii=False) + "\\n")
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(f"{time.monotonic()}\\n")
     if limit and seen >= limit:
@@ -710,12 +712,14 @@ class _FakeSolver:
     """Solver double: logs the wall-clock bounds of every call and can stall."""
 
     def __init__(self, entries, *, delays=None, fail_start=None, start_failures=None,
-                 failure_message="start refused"):
+                 failure_message="start refused", solve_after_poll=None):
         self.entries = entries
         self.delays = delays or {}
         self.fail_start = fail_start
         self.start_failures = dict(start_failures or {})
         self.failure_message = failure_message
+        self.solve_after_poll = solve_after_poll
+        self.poll_count = 0
         self.calls: list[list] = []  # [kind, detail, began, ended]
         self._lock = threading.Lock()
 
@@ -729,6 +733,12 @@ class _FakeSolver:
 
     def challenges(self):
         self._call("poll")
+        with self._lock:
+            self.poll_count += 1
+            if self.solve_after_poll is not None and self.poll_count >= self.solve_after_poll[1]:
+                for entry in self.entries:
+                    if entry["unique_code"] == self.solve_after_poll[0]:
+                        entry["correct_flag_count"] = entry.get("flag_count", 1)
         return [dict(entry) for entry in self.entries]
 
     def start(self, code):
@@ -759,6 +769,7 @@ def _challenge(code: str, points: int = 100) -> dict:
 def _drive(driver, monkeypatch, tmp_path, *, entries, wall, delay=0.02, **options):
     """Run the real driver loop against a fake solver and a scripted Pi."""
     log = tmp_path / "prompts.log"
+    messages = tmp_path / "messages.jsonl"
     script = tmp_path / "fake_pi.py"
     script.write_text(_FAKE_PI, encoding="utf-8")
     solver = _FakeSolver(
@@ -767,6 +778,7 @@ def _drive(driver, monkeypatch, tmp_path, *, entries, wall, delay=0.02, **option
         fail_start=driver.SolverError if options.pop("fail_start", False) else None,
         start_failures=options.pop("start_failures", None),
         failure_message=options.pop("failure_message", "start refused"),
+        solve_after_poll=options.pop("solve_after_poll", None),
     )
 
     def raw(method, path):
@@ -790,7 +802,7 @@ def _drive(driver, monkeypatch, tmp_path, *, entries, wall, delay=0.02, **option
     monkeypatch.setattr(
         driver,
         "pi_args",
-        lambda: [sys.executable, "-u", str(script), str(log), str(delay), "0"],
+        lambda: [sys.executable, "-u", str(script), str(log), str(delay), "0", str(messages)],
     )
     monkeypatch.setattr(driver, "Solver", lambda: solver)
     monkeypatch.setattr(driver, "_solver_raw", raw)
@@ -851,6 +863,69 @@ def test_challenge_start_does_not_stall_running_workers(driver, monkeypatch, tmp
     assert _serviced_during(starts[1], arrivals) >= 3, (
         "the first worker waited for the second challenge to start"
     )
+
+
+def test_failed_worker_launch_closes_environment_before_retry(
+    driver, monkeypatch, tmp_path
+):
+    real_pi_rpc = driver.PiRpc
+    attempts = 0
+
+    def fail_first_worker(slot):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("simulated Pi launch failure")
+        return real_pi_rpc(slot)
+
+    monkeypatch.setattr(driver, "PiRpc", fail_first_worker)
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1")],
+        wall=3,
+        env={"ARENA_PARALLEL": 1},
+        module={"START_RETRY_SECONDS": 0.05},
+    )
+
+    assert code == 0 and arrivals
+    control = [call[:2] for call in calls if call[0] in {"start", "close"}]
+    assert control[:3] == [["start", "c1"], ["close", "c1"], ["start", "c1"]]
+
+
+def test_failed_session_restart_closes_and_does_not_spend_challenge_retry(
+    driver, monkeypatch, tmp_path
+):
+    real_pi_rpc = driver.PiRpc
+    attempts = 0
+
+    def fail_restart(slot):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            raise OSError("simulated restart failure")
+        return real_pi_rpc(slot)
+
+    monkeypatch.setattr(driver, "PiRpc", fail_restart)
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1")],
+        wall=3,
+        delay=0.001,
+        env={
+            "ARENA_PARALLEL": 1,
+            "ARENA_SESSION_RESTART_TURNS": 1,
+        },
+        module={"MAX_RETRIES": 1},
+    )
+
+    assert code == 0 and arrivals
+    assert attempts >= 3
+    assert sum(call[0] == "start" and call[1] == "c1" for call in calls) >= 2
+    assert any(call[0] == "close" and call[1] == "c1" for call in calls)
 
 
 def test_solver_control_calls_stay_serialised_and_finish_last(driver, monkeypatch, tmp_path):
@@ -1086,6 +1161,74 @@ def test_brief_includes_commander_digest_as_untrusted(
     assert "_commander.md" not in shared_section
 
 
+@pytest.mark.parametrize("enabled,interval", [("0", ""), ("1", "nan"), ("1", "-1")])
+def test_commander_settings_disable_invalid_configuration(driver, monkeypatch, enabled, interval):
+    monkeypatch.setenv("ARENA_COMMANDER", enabled)
+    monkeypatch.setenv("ARENA_COMMANDER_INTERVAL_SECONDS", interval)
+    assert driver._commander_settings() == (False, 600.0, 45.0)
+
+
+def test_brief_omits_persisted_digest_when_commander_is_disabled(driver, tmp_path, monkeypatch):
+    monkeypatch.setattr(driver, "COMMANDER_ENABLED", False)
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "_commander.md").write_text("previous digest marker", encoding="utf-8")
+
+    brief = driver._brief({"unique_code": "sample", "name": "Sample"}, {})
+
+    assert "previous digest marker" not in brief
+
+
+def test_hosted_notes_require_regular_files_and_bound_reads(driver, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "note.md").write_text("界" * 20, encoding="utf-8")
+    (tmp_path / "alias.md").symlink_to("note.md")
+    (tmp_path / "folder.md").mkdir()
+
+    assert driver._read_shared_text("alias.md", 4) == ""
+    assert driver._read_shared_text("folder.md", 4) == ""
+    assert driver._read_shared_text("note.md", 4) == "界界界界\n[truncated]"
+    assert driver._read_shared_text("note.md", 4, complete_only=True) == ""
+
+
+def test_shared_family_digest_keeps_the_newest_appended_tactic(driver, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "_families.md").write_text(
+        "old tactic\n" + ("older details " * 300) + "\nNEWEST tactic", encoding="utf-8"
+    )
+
+    text = driver._read_shared_text("_families.md", 80, tail=True)
+
+    assert "NEWEST tactic" in text
+    assert "earlier content omitted" in text
+
+
+def test_commander_redacts_a_flag_cut_by_the_tail_excerpt(driver, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    flag_body = "private_flag_material" * 3
+    (tmp_path / "_families.md").write_text(
+        "old " + "x" * 10 + "HTB{" + flag_body + "}", encoding="utf-8"
+    )
+
+    text = driver._read_shared_text(
+        "_families.md", 40, tail=True, redact_for_model=True
+    )
+
+    assert flag_body not in text
+    assert "[redacted]" in text
+
+
+def test_digest_publication_replaces_the_old_file(driver, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "_commander.md").write_text("old digest", encoding="utf-8")
+    (tmp_path / "._commander.md.tmp").write_text("unrelated note", encoding="utf-8")
+
+    driver._write_commander_digest("new digest")
+
+    assert (tmp_path / "_commander.md").read_text() == "new digest"
+    assert (tmp_path / "._commander.md.tmp").read_text() == "unrelated note"
+    assert list(tmp_path.glob(".commander-*.tmp")) == []
+
+
 def test_commander_runs_off_loop_and_writes_a_bounded_digest(
     driver, monkeypatch, tmp_path, capsys
 ):
@@ -1131,3 +1274,103 @@ def test_commander_runs_off_loop_and_writes_a_bounded_digest(
     text = digest.read_text(encoding="utf-8")
     assert "shared family" in text and "try the shared trick" in text
     assert "commander plan applied" in capsys.readouterr().out
+
+
+def test_solved_worker_notes_reach_commander_before_replacement_brief(
+    driver, monkeypatch, tmp_path, capsys
+):
+    commander_prompts = []
+
+    def fake_call(prompt, base_url, api_key, model, timeout):
+        commander_prompts.append(prompt)
+        return json.dumps(
+            {
+                "families": [
+                    {
+                        "name": "reusable family",
+                        "codes": ["c1", "c2"],
+                        "tactics": "apply the solved worker's tactic",
+                    }
+                ],
+                "priority": ["c2"],
+            }
+        )
+
+    monkeypatch.setattr(driver.commander, "call_model", fake_call)
+    notes_dir = tmp_path / "notes"
+    notes_dir.mkdir()
+    (notes_dir / "_families.md").write_text(
+        "family tactic from solved worker", encoding="utf-8"
+    )
+    code, _, _ = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1"), _challenge("c2")],
+        wall=3,
+        solve_after_poll=("c1", 2),
+        env={
+            "ARENA_PARALLEL": 1,
+            "MODEL_BASE_URL": "http://model/v1",
+            "MODEL_API_KEY": "test-key",
+            "MODEL_NAME": "test-model",
+        },
+        module={
+            "COMMANDER_ENABLED": True,
+            "COMMANDER_INTERVAL_SECONDS": 600.0,
+            "COMMANDER_TIMEOUT_SECONDS": 1.0,
+            "POLL_SECONDS": 0.1,
+        },
+    )
+
+    assert code == 0 and commander_prompts
+    assert any(
+        "family tactic from solved worker" in prompt for prompt in commander_prompts
+    )
+    messages = [
+        json.loads(line)
+        for line in (tmp_path / "messages.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    c2_brief = next(
+        message
+        for message in messages
+        if "Your assigned challenge" in message and "`c2`" in message
+    )
+    assert "apply the solved worker's tactic" in c2_brief
+    output = capsys.readouterr().out
+    assert output.index("commander plan applied") < output.index("worker 0 -> c2")
+
+
+def test_solved_worker_slot_is_released_when_commander_fails(
+    driver, monkeypatch, tmp_path, capsys
+):
+    def fail_call(*args, **kwargs):
+        raise driver.commander.CommanderError("model unavailable")
+
+    monkeypatch.setattr(driver.commander, "call_model", fail_call)
+    code, calls, arrivals = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[_challenge("c1"), _challenge("c2")],
+        wall=3,
+        solve_after_poll=("c1", 2),
+        env={
+            "ARENA_PARALLEL": 1,
+            "MODEL_BASE_URL": "http://model/v1",
+            "MODEL_API_KEY": "test-key",
+            "MODEL_NAME": "test-model",
+        },
+        module={
+            "COMMANDER_ENABLED": True,
+            "COMMANDER_INTERVAL_SECONDS": 600.0,
+            "COMMANDER_TIMEOUT_SECONDS": 1.0,
+            "POLL_SECONDS": 0.1,
+        },
+    )
+
+    assert code == 0 and arrivals
+    assert any(call[0] == "start" and call[1] == "c2" for call in calls)
+    output = capsys.readouterr().out
+    assert "commander failed" in output
+    assert "worker 0 -> c2" in output
