@@ -1,0 +1,238 @@
+{
+  "ctf-skills": {
+    "repo": "ljagiello/ctf-skills",
+    "commit": "dc851bc2769c118bc3445fc002ea0c7bc002d3e7",
+    "files": [
+      {
+        "path": "LICENSE",
+        "bytes": 1072
+      },
+      {
+        "path": "ctf-pwn/SKILL.md",
+        "bytes": 25566
+      },
+      {
+        "path": "ctf-pwn/attack-playbook.md",
+        "bytes": 6796
+      },
+      {
+        "path": "ctf-pwn/overflow-basics.md",
+        "bytes": 27103
+      },
+      {
+        "path": "ctf-pwn/rop-and-shellcode.md",
+        "bytes": 28885
+      },
+      {
+        "path": "ctf-pwn/heap-techniques.md",
+        "bytes": 38330
+      },
+      {
+        "path": "ctf-pwn/format-string.md",
+        "bytes": 33102
+      },
+      {
+        "path": "ctf-pwn/kernel.md",
+        "bytes": 33046
+      },
+      {
+        "path": "ctf-crypto/SKILL.md",
+        "bytes": 52803
+      },
+      {
+        "path": "ctf-crypto/rsa-attacks.md",
+        "bytes": 60171
+      },
+      {
+        "path": "ctf-crypto/lattice-and-lwe.md",
+        "bytes": 33920
+      },
+      {
+        "path": "ctf-crypto/modern-ciphers.md",
+        "bytes": 36880
+      },
+      {
+        "path": "ctf-reverse/SKILL.md",
+        "bytes": 18300
+      },
+      {
+        "path": "ctf-reverse/patterns.md",
+        "bytes": 20583
+      },
+      {
+        "path": "ctf-reverse/anti-analysis.md",
+        "bytes": 24021
+      },
+      {
+        "path": "ctf-reverse/unicorn-emulation.md",
+        "bytes": 51455
+      },
+      {
+        "path": "ctf-web/SKILL.md",
+        "bytes": 20992
+      },
+      {
+        "path": "ctf-web/server-side-exec.md",
+        "bytes": 22480
+      },
+      {
+        "path": "ctf-web/sql-injection.md",
+        "bytes": 39227
+      },
+      {
+        "path": "ctf-web/auth-and-access.md",
+        "bytes": 60410
+      },
+      {
+        "path": "ctf-osint/SKILL.md",
+        "bytes": 13214
+      },
+      {
+        "path": "ctf-osint/social-media.md",
+        "bytes": 14137
+      },
+      {
+        "path": "ctf-osint/geolocation-and-media.md",
+        "bytes": 22799
+      },
+      {
+        "path": "ctf-ai-ml/SKILL.md",
+        "bytes": 8929
+      },
+      {
+        "path": "ctf-ai-ml/llm-attacks.md",
+        "bytes": 20681
+      },
+      {
+        "path": "ctf-misc/linux-privesc.md",
+        "bytes": 18473
+      },
+      {
+        "path": "ctf-malware/SKILL.md",
+        "bytes": 11752
+      },
+      {
+        "path": "ctf-malware/c2-and-protocols.md",
+        "bytes": 10725
+      }
+    ]
+  },
+  "hack-skills": {
+    "repo": "yaklang/hack-skills",
+    "commit": "b10dc8f87bfa323278bceb0260093ffbf819bf3b",
+    "files": [
+      {
+        "path": "LICENSE",
+        "bytes": 1065
+      },
+      {
+        "path": "skills/stack-overflow-and-rop/SKILL.md",
+        "bytes": 11654
+      },
+      {
+        "path": "skills/stack-overflow-and-rop/ROP_ADVANCED_TECHNIQUES.md",
+        "bytes": 9076
+      },
+      {
+        "path": "skills/heap-exploitation/SKILL.md",
+        "bytes": 9962
+      },
+      {
+        "path": "skills/heap-exploitation/HOUSE_OF_TECHNIQUES.md",
+        "bytes": 9353
+      },
+      {
+        "path": "skills/heap-exploitation/IO_FILE_EXPLOITATION.md",
+        "bytes": 8966
+      },
+      {
+        "path": "skills/format-string-exploitation/SKILL.md",
+        "bytes": 11599
+      },
+      {
+        "path": "skills/kernel-exploitation/SKILL.md",
+        "bytes": 12171
+      },
+      {
+        "path": "skills/kernel-exploitation/KERNEL_HEAP_TECHNIQUES.md",
+        "bytes": 10654
+      },
+      {
+        "path": "skills/kernel-exploitation/KERNEL_MITIGATION_BYPASS.md",
+        "bytes": 8693
+      },
+      {
+        "path": "skills/sandbox-escape-techniques/SKILL.md",
+        "bytes": 10135
+      },
+      {
+        "path": "skills/sandbox-escape-techniques/PYTHON_SANDBOX_ESCAPE.md",
+        "bytes": 10074
+      },
+      {
+        "path": "skills/sandbox-escape-techniques/SECCOMP_BYPASS.md",
+        "bytes": 10152
+      },
+      {
+        "path": "skills/rsa-attack-techniques/SKILL.md",
+        "bytes": 12468
+      },
+      {
+        "path": "skills/rsa-attack-techniques/RSA_ATTACK_CATALOG.md",
+        "bytes": 10979
+      },
+      {
+        "path": "skills/lattice-crypto-attacks/SKILL.md",
+        "bytes": 14499
+      },
+      {
+        "path": "skills/symmetric-cipher-attacks/SKILL.md",
+        "bytes": 15010
+      },
+      {
+        "path": "skills/symmetric-cipher-attacks/BLOCK_CIPHER_ATTACKS.md",
+        "bytes": 10900
+      },
+      {
+        "path": "skills/vm-and-bytecode-reverse/SKILL.md",
+        "bytes": 15218
+      },
+      {
+        "path": "skills/symbolic-execution-tools/SKILL.md",
+        "bytes": 12815
+      },
+      {
+        "path": "skills/symbolic-execution-tools/ANGR_COOKBOOK.md",
+        "bytes": 11270
+      },
+      {
+        "path": "skills/tunneling-and-pivoting/SKILL.md",
+        "bytes": 9776
+      },
+      {
+        "path": "skills/linux-lateral-movement/SKILL.md",
+        "bytes": 11684
+      },
+      {
+        "path": "skills/linux-privilege-escalation/SKILL.md",
+        "bytes": 11183
+      },
+      {
+        "path": "skills/linux-privilege-escalation/SUID_CAPABILITIES_TRICKS.md",
+        "bytes": 9895
+      },
+      {
+        "path": "skills/linux-privilege-escalation/KERNEL_EXPLOITS_CHECKLIST.md",
+        "bytes": 9680
+      },
+      {
+        "path": "skills/llm-prompt-injection/SKILL.md",
+        "bytes": 13546
+      },
+      {
+        "path": "skills/llm-prompt-injection/JAILBREAK_PATTERNS.md",
+        "bytes": 9994
+      }
+    ]
+  }
+}

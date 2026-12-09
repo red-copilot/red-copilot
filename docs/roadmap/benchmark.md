@@ -137,5 +137,23 @@ the start-failure path never put the challenge back in the queue, so a burst of 
 close emptied it. Outstanding: the next hosted attempt with this image to measure time-to-first-flag
 per dimension, MCP call count and idle-slot time.
 
+### BEN-12 [~] P2 — Curated third-party skill references
+Deliver: deep CTF methodology for the weak dimensions without adding tools, MCP
+servers or runtime downloads: selected MIT-licensed markdown, pinned by commit,
+with licenses and a direction index the Agent reads on demand.
+Accept: every selected file is present at the pinned commit, licenses are
+included, no scripts are shipped, the index maps each weak direction, the Agent
+prompt forbids installing or downloading from the pages, and the bundle stays
+under 2 MiB.
+State: implemented. 54 markdown pages, 0.97 MiB, from `ljagiello/ctf-skills`
+(MIT, commit in `knowledge/third-party/ctf-skills/SOURCE.md`) and
+`yaklang/hack-skills` (MIT, same layout); `knowledge/third-party/README.md` is
+the direction index, `manifest.json` records every path and byte count, and the
+prompt plus the per-challenge brief point at the index for pwn, crypto,
+reverse, e2e, ai and social. Evidence: `tests/test_third_party_knowledge.py`
+verifies the pinned files, sizes, MIT texts, markdown-only tree and index
+coverage. Effect on the solve rate is pending the next hosted attempt; this is
+reference content, not a new tool surface.
+
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

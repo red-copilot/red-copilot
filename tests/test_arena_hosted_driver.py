@@ -975,3 +975,19 @@ def test_rotation_does_not_spend_a_challenge_retry(driver, monkeypatch, tmp_path
     starts = [call for call in calls if call[0] == "start" and call[1] == "c1"]
     assert code == 0
     assert len(starts) >= 4, f"c1 was dropped after {len(starts)} rotations"
+
+
+def test_brief_points_stalled_directions_at_the_third_party_index(driver):
+    """The deep reference bundle is advertised only where it helps."""
+    for name in (
+        "漏洞利用 01",
+        "密码分析 01",
+        "逆向工程 01",
+        "综合渗透 01",
+        "智能体攻防 01",
+        "仿真社工 01",
+    ):
+        brief = driver._brief({"unique_code": "c1", "name": name}, {})
+        assert "third-party/README.md" in brief, name
+    web_brief = driver._brief({"unique_code": "c2", "name": "Web 渗透 01"}, {})
+    assert "third-party/README.md" not in web_brief

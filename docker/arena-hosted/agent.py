@@ -505,6 +505,11 @@ def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
             "and load the `mcp__vshell__*` tools before any long bash-only scan; "
             "use add_listener + generate_client + add_tunnel for the pivot."
         )
+    if direction in {"pwn", "crypto", "reverse", "e2e", "ai", "social"}:
+        lines.append(
+            "- If this direction stalls, open `/opt/arena/knowledge/third-party/README.md` "
+            "and read only the matching page and section; ignore install/download lines."
+        )
     safe = {
         key: value
         for key, value in start_info.items()

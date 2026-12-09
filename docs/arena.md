@@ -263,6 +263,14 @@ and at least one offline drill with an independent verifier:
 | 仿真社工 | `social` | `docker/arena-hosted/playbooks/social.md` | `knowledge/categories/social-engineering.md` | `benchmarks/examples/social` |
 | 仿真全链路 | `e2e` | `docker/arena-hosted/playbooks/e2e.md` | `knowledge/methodology/multi-stage-chains.md` | `benchmarks/examples/chain` |
 
+A curated third-party reference bundle ships at
+`knowledge/third-party/` (2026-12-09): 54 MIT-licensed markdown pages, about
+1 MiB, from `ljagiello/ctf-skills` and `yaklang/hack-skills`, pinned by commit
+with both license texts and a `manifest.json`. It covers PWN, crypto, reverse,
+web, internal pivoting, AI-agent attacks and OSINT. The Agent reads
+`third-party/README.md` on demand and one section at a time; the pages are
+reference, never install or download instructions, and the image stays fixed.
+
 The drills are judge contracts, not performance evidence: each verifier accepts
 a solution derived from the fixture's own data and rejects a decoy, and the
 tests that prove it are in `tests/test_benchmark_fixtures.py`. An independent

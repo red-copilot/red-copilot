@@ -35,6 +35,13 @@ REQUIRED_SECTIONS = (
 MIN_SKILL_LINES = 50
 
 MARKDOWN_LINK = re.compile(r"\[[^\]]+\]\(([^)#][^)]*)\)")
+# A link-looking construct inside a fenced code block is code, not a link:
+# payloads and snippets legitimately contain `[x](y)` and `[...](...)`.
+FENCED_CODE = re.compile(r"^```.*?^```", re.MULTILINE | re.DOTALL)
+
+
+def _prose(text: str) -> str:
+    return FENCED_CODE.sub("", text)
 
 
 def _skill_files() -> list[Path]:
@@ -57,7 +64,7 @@ def test_skill_documents_the_required_sections(path: Path) -> None:
 def test_knowledge_index_links_resolve() -> None:
     missing: list[str] = []
     for path in sorted(KNOWLEDGE_ROOT.rglob("*.md")):
-        for target in MARKDOWN_LINK.findall(path.read_text(encoding="utf-8")):
+        for target in MARKDOWN_LINK.findall(_prose(path.read_text(encoding="utf-8"))):
             if target.startswith(("http://", "https://", "mailto:")):
                 continue
             resolved = (path.parent / target).resolve()

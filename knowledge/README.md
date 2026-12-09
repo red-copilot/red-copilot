@@ -37,6 +37,15 @@ category pages list which families to consider and where the bulk corpora live.
 - [ai-agents.md](categories/ai-agents.md) — instruction, data, tool and
   disclosure boundaries of a model-backed target.
 
+## Third-party curated skills
+
+- [third-party/README.md](third-party/README.md) — 54 MIT-licensed markdown
+  pages (about 1 MiB) from `ljagiello/ctf-skills` and `yaklang/hack-skills`,
+  pinned by commit and committed here. Covers PWN, crypto, reverse, web,
+  internal pivoting, AI-agent attacks and OSINT. Read the index, then one
+  page's relevant section; never install or download from these pages, and use
+  only the challenge's simulated data for social engineering.
+
 ## Bulk corpora (not stored in this repository)
 
 Large upstream catalogues are fetched into `.harness/knowledge-cache/` before a
