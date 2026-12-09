@@ -111,5 +111,24 @@ answer from the fixture data and checks the verifier rejects the decoy, plus thr
 per-dimension pass rate. Outstanding: the first real-agent drill run (needs Docker and model
 credentials), and the same coverage for the two TSec families that are not on the hosted platform.
 
+### BEN-11 [~] P2 — Hosted worker depth and C2 usage
+Deliver: stop the driver from rotating hard challenges and restarting their sessions before they
+have depth, make static (offline) challenges keep their slot longer, and make VShell/MCP the first
+action on end-to-end tasks instead of an optional fallback.
+Accept: the default rotation no longer fires at 15 minutes; pwn/e2e and offline challenges get a
+longer window; session restarts are configurable and later for pwn/e2e; a 综合渗透/内网横向 brief
+names `tool_search("vshell listener tunnel execute")` as the first action; tests cover each rule.
+State: implemented. `DEFAULT_ROTATE_SECONDS` is 1800 (was 900); `_rotate_seconds_for` gives
+pwn/e2e and challenges tagged `offline` or carrying `catalogEnvironment.network == "none"` 1.5×
+the base (capped at 3600); `_restart_turns_for` raises pwn/e2e from the new base 40 to 50, and
+`ARENA_SESSION_RESTART_TURNS` overrides the base from the environment. `playbooks/e2e.md`,
+`prompt.md` and the per-challenge brief now put the VShell `tool_search` first, with chisel/ssh as
+the explicit fallback. Evidence: `tests/test_arena_hosted_driver.py` covers the rotation/restart
+rules, offline detection, the extended restart parameter and the e2e brief. Trigger: the
+2026-12-09 pre-test attempt `01a259d2` made 13,004 bash calls, one `tool_search` and zero MCP calls
+in 54 minutes while pwn/e2e workers were stopped and restarted every ~15 minutes; it still reached
+6/10 (6,500 points), so the change targets depth, not a basic capability gap. Outstanding: the
+next hosted attempt with this image to measure time-to-first-flag per dimension and MCP call count.
+
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

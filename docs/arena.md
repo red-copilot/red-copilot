@@ -188,9 +188,13 @@ three-environment limit. Per challenge the driver calls
 - closes the environment and assigns the next challenge when the challenge is
   solved;
 - rotates a worker that produced no new flag for `ARENA_ROTATE_SECONDS`
-  (default 900) while another challenge is waiting, so one stalled brute force
-  cannot hold the whole window;
-- restarts a worker that exits on its own, up to three attempts per challenge.
+  (default 1800) while another challenge is waiting, so one stalled brute force
+  cannot hold the whole window. Pwn/e2e workers and offline (static)
+  challenges get 1.5× that window (45 min at the default), because a
+  15-minute window barely covers reconnaissance and a static challenge has no
+  environment to reclaim;
+- restarts a worker session after `ARENA_SESSION_RESTART_TURNS` (default 40;
+  50 for pwn/e2e) turns without a new flag, up to three times per challenge.
 
 Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
 progress, the `start` response); per-challenge notes under
@@ -198,6 +202,15 @@ progress, the `start` response); per-challenge notes under
 `ARENA_PARALLEL=1` restores a single worker; values above 3 are clamped
 because the platform rejects a fourth environment with
 `409 environment_limit`.
+
+For 综合渗透/内网横向, the brief, the `e2e` card and the base prompt all name the
+same **first action**: `tool_search("vshell listener tunnel execute")` to load
+the deferred `mcp__vshell__*` tools, then `add_listener` → `generate_client` →
+`add_tunnel` (socks5) with `proxychains4`. The card falls back to
+`chisel`/`ssh -D` only when the tools do not load or a step times out. The
+2026-12-09 pre-test run made 13,004 bash calls and only one `tool_search`, with
+zero MCP calls; this ordering exists to make the C2 path the default rather
+than an afterthought.
 
 Solver calls never run on the driver loop (2026-12-05). Every solver call
 blocks for up to 30 s, and the loop is what drains the workers and answers

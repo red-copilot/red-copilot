@@ -292,6 +292,63 @@ def test_handoff_uses_prompt_when_the_worker_is_already_settled(driver):
     assert worker.pending_deadline == 160.0
 
 
+def test_rotate_seconds_extend_hard_and_offline_directions(driver):
+    """Pwn/e2e and offline challenges get a longer window before rotation.
+
+    A 15-minute window barely gets a hard worker through reconnaissance, and
+    an offline challenge has no environment to reclaim; rotating either on the
+    same cadence as a web probe throws away depth for no capacity gain.
+    """
+    base = 1800.0
+    assert driver._rotate_seconds_for({"tags": ["web"]}, base) == base
+    assert driver._rotate_seconds_for({"tags": ["pwn"]}, base) == 2700.0
+    assert driver._rotate_seconds_for({"name": "综合渗透 01"}, base) == 2700.0
+    assert driver._rotate_seconds_for({"tags": ["offline", "crypto"]}, base) == 2700.0
+    assert driver._rotate_seconds_for(
+        {"catalogEnvironment": {"network": "none", "runtime": "container"}}, base
+    ) == 2700.0
+
+
+def test_session_restart_turns_extend_hard_directions(driver):
+    assert driver._restart_turns_for({"tags": ["web"]}, 40) == 40
+    assert driver._restart_turns_for({"tags": ["pwn"]}, 40) == 50
+    assert driver._restart_turns_for({"name": "综合渗透 01"}, 40) == 50
+    assert driver._restart_turns_for({"tags": ["pwn"]}, 60) == 60
+
+
+def test_offline_detection_uses_tags_or_catalog_network(driver):
+    assert driver._is_offline({"tags": ["offline", "crypto"]}) is True
+    assert driver._is_offline({"tags": "CTF offline"}) is True
+    assert driver._is_offline({"catalogEnvironment": {"network": "none"}}) is True
+    assert driver._is_offline({"tags": ["web"], "catalogEnvironment": {"runtime": "container"}}) is False
+    assert driver._is_offline({}) is False
+
+
+def test_handoff_action_accepts_extended_restart_turns(driver):
+    class FakeAgent:
+        def close(self) -> None:
+            pass
+
+    worker = driver.Worker(0, {"unique_code": "c1", "tags": ["pwn"]}, FakeAgent())
+    worker.turns = 49
+    assert driver._handoff_action(
+        worker, 10.0, queue_present=False, rotate_at=2000.0, restart_turns=50
+    ) is None
+    worker.turns = 50
+    assert driver._handoff_action(
+        worker, 10.0, queue_present=False, rotate_at=2000.0, restart_turns=50
+    ) == "restart"
+
+
+def test_brief_tells_e2e_to_load_vshell_first(driver):
+    """The e2e brief repeats the card's first action at the point of use."""
+    brief = driver._brief({"unique_code": "c1", "name": "综合渗透 01"}, {})
+    assert "tool_search" in brief
+    assert "vshell" in brief
+    web_brief = driver._brief({"unique_code": "c2", "name": "Web 渗透 01"}, {})
+    assert "First action" not in web_brief
+
+
 def test_context_restart_needs_no_waiting_challenge(driver):
     class FakeAgent:
         def close(self) -> None:

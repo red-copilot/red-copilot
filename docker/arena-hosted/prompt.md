@@ -137,12 +137,14 @@ dump the whole directory into the conversation.
   Read `knowledge/README.md` first, then the methodology file matching the
   challenge type: `vshell-workflow.md`, `multi-stage-chains.md`,
   `discovery-coverage.md`, `exploitation-recipes.md`.
-- If `mcp__vshell__*` tools exist (they are deferred: call `tool_search` with
-  a query like `vshell listener tunnel execute` to load them), a VShell C2
-  console is running locally and `knowledge/methodology/vshell-workflow.md`
-  is the playbook: listener on `0.0.0.0:<port>`, stageless client delivered
+- For an end-to-end (综合渗透/内网横向) challenge this is not optional: your
+  **first action** is `tool_search("vshell listener tunnel execute")` to load
+  the deferred `mcp__vshell__*` tools, then `cat
+  /opt/arena/knowledge/methodology/vshell-workflow.md`. A VShell C2 console is
+  running locally: listener on `0.0.0.0:<port>`, stageless client delivered
   through your foothold, then `add_tunnel` (socks5) + `proxychains4` for
-  pivoting deeper into the challenge network.
+  pivoting deeper into the challenge network. Use it before a long bash-only
+  scan; fall back to chisel/ssh only if the tools do not load.
 - Guardrails: only this challenge's authorized targets — never the platform,
   other containers, or out-of-scope addresses. If a vshell step does not
   answer within 30-60s, fall back to plain bash + curl/ssh/chisel instead of

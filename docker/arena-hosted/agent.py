@@ -52,12 +52,12 @@ MAX_RETRIES = 3
 # Conclude handoff: at ROTATE_SECONDS - CONCLUDE_SECONDS the worker is asked to
 # submit what it holds and write its four-section note, and is only killed once
 # it settles or its conclude deadline passes.
-DEFAULT_ROTATE_SECONDS = 900.0
+DEFAULT_ROTATE_SECONDS = 1800.0
 DEFAULT_CONCLUDE_SECONDS = 120.0
 # A session that keeps going without a new flag is restarted (new Pi process,
 # same challenge environment) so the dialect gets a clean context.
-SESSION_RESTART_TURNS = 25
-MAX_SESSION_RESTARTS = 2
+SESSION_RESTART_TURNS = 40
+MAX_SESSION_RESTARTS = 3
 # The platform injects the API root; the solving API lives under this prefix.
 SOLVER_PREFIX = "/openapi/v1"
 # Operator-visible warning threshold for a silent worker stream.
@@ -175,6 +175,50 @@ def _float_env(name: str, default: float) -> float:
         return float(os.environ.get(name, str(default)))
     except ValueError:
         return default
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+# Hard directions get more time before a rotation. The platform's environment
+# lifetime and the task's depth both point the same way: a 15-minute window
+# barely gets a pwn/e2e worker through reconnaissance, and a static challenge
+# has no environment to reclaim, so rotating it only throws away context.
+_HARD_DIRECTIONS = frozenset({"pwn", "e2e"})
+
+
+def _is_offline(entry: dict[str, Any]) -> bool:
+    """True for a static challenge: the platform tags it or gives it no network."""
+    tags = _first(entry, "tags", "labels", default=())
+    if isinstance(tags, str):
+        tag_text = tags.casefold()
+    elif isinstance(tags, (list, tuple, set)):
+        tag_text = " ".join(str(tag) for tag in tags).casefold()
+    else:
+        tag_text = ""
+    if "offline" in tag_text:
+        return True
+    catalog = _first(entry, "catalogEnvironment", "catalog_environment", default=None)
+    return isinstance(catalog, dict) and str(catalog.get("network", "")).casefold() == "none"
+
+
+def _rotate_seconds_for(entry: dict[str, Any], base: float) -> float:
+    """Base window, extended for hard and offline directions."""
+    direction = _classify(entry)
+    if direction in _HARD_DIRECTIONS or _is_offline(entry):
+        return min(3600.0, base * 1.5)
+    return base
+
+
+def _restart_turns_for(entry: dict[str, Any], base: int) -> int:
+    """Session-restart cadence, extended for the hard directions."""
+    if _classify(entry) in _HARD_DIRECTIONS:
+        return max(base, 50)
+    return base
 
 
 def _parallel() -> int:
@@ -440,6 +484,14 @@ def _brief(entry: dict[str, Any], start_info: dict[str, Any]) -> str:
         f"- Keep durable notes in `{_notes_dir()}/{code}.md` using the four-section "
         "template (Confirmed Facts / Ruled Out / Current Hypothesis / Next Concrete Step).",
     ]
+    if direction == "e2e":
+        # The e2e card's first step is loading the C2 tools; repeat it here
+        # because the model tends to start with a broad bash scan instead.
+        lines.append(
+            "- First action: call `tool_search(\"vshell listener tunnel execute\")` "
+            "and load the `mcp__vshell__*` tools before any long bash-only scan; "
+            "use add_listener + generate_client + add_tunnel for the pivot."
+        )
     safe = {
         key: value
         for key, value in start_info.items()
@@ -675,19 +727,20 @@ def _handoff_action(
     *,
     queue_present: bool,
     rotate_at: float,
+    restart_turns: int = SESSION_RESTART_TURNS,
 ) -> str | None:
     """Decide whether a worker needs a handoff, without side effects.
 
     Rotation wins when another challenge is waiting; otherwise a session that
-    has produced no new flag for ``SESSION_RESTART_TURNS`` turns is restarted
-    on the same challenge (the target environment stays alive).
+    has produced no new flag for ``restart_turns`` turns is restarted on the
+    same challenge (the target environment stays alive).
     """
     if worker.pending:
         return None
     if queue_present and now - worker.last_change >= rotate_at:
         return "rotate"
     if (
-        worker.turns - worker.last_progress_turn >= SESSION_RESTART_TURNS
+        worker.turns - worker.last_progress_turn >= restart_turns
         and worker.session_restarts < MAX_SESSION_RESTARTS
     ):
         return "restart"
@@ -738,6 +791,7 @@ def main() -> int:
     wall_time = int(os.environ.get("ARENA_WALL_TIME", DEFAULT_WALL_TIME_SECONDS))
     deadline = time.monotonic() + max(MIN_WINDOW_SECONDS, wall_time - FINAL_RESERVE_SECONDS)
     rotate_seconds = _float_env("ARENA_ROTATE_SECONDS", DEFAULT_ROTATE_SECONDS)
+    session_restart_turns = _int_env("ARENA_SESSION_RESTART_TURNS", SESSION_RESTART_TURNS)
     conclude_seconds = _float_env("ARENA_CONCLUDE_SECONDS", DEFAULT_CONCLUDE_SECONDS)
     parallel = _parallel()
     solver = Solver()
@@ -969,11 +1023,15 @@ def main() -> int:
                 spawn(slot)
 
             now = time.monotonic()
-            rotate_at = rotate_seconds - conclude_seconds
             for slot in list(workers):
                 worker = workers[slot]
+                rotate_at = _rotate_seconds_for(worker.entry, rotate_seconds) - conclude_seconds
                 action = _handoff_action(
-                    worker, now, queue_present=bool(queue), rotate_at=rotate_at
+                    worker,
+                    now,
+                    queue_present=bool(queue),
+                    rotate_at=rotate_at,
+                    restart_turns=_restart_turns_for(worker.entry, session_restart_turns),
                 )
                 if action:
                     begin_handoff(worker, action)
