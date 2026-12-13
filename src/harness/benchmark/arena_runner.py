@@ -51,12 +51,7 @@ _MAX_FLAG_LENGTH = 512
 
 
 def extract_flag_submissions(result: AgentResult) -> list[Submission]:
-    """Harvest ``HARNESS_FLAG=`` candidates the Agent actually emitted.
-
-    The primary submission path is ``$HARNESS_SUBMISSION_INBOX`` (it carries
-    the challenge id); this is the compatibility fallback for a session that
-    ended without using it. Only Agent-authored JSONL roles are scanned.
-    """
+    """Legacy offline extractor. Live Arena inbox metrics exclude these values."""
     flags: list[str] = []
     seen: set[str] = set()
     for line in result.stdout.splitlines():
@@ -247,7 +242,6 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
                 seed=config.seed,
                 run_dir=(config.runs_root / run_id).resolve(),
                 run_id=run_id,
-                submission_extractor=extract_flag_submissions,
                 wall_time=case_wall_time,
             )
             result_dict = result.as_dict()

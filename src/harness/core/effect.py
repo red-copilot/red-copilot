@@ -174,6 +174,7 @@ class Effects:
         self._seen_intents: dict[str, str] = {}
         self._reserved = ZERO
         self._charged = ZERO
+        self._last_debit = 0
         self._rebuild()
 
     # -- read model -----------------------------------------------------
@@ -467,21 +468,21 @@ class Effects:
             )
         self._apply_all(self.log.append_batch(events))
 
-    def charge(self, usage: Mapping[str, Any] | Amounts) -> None:
-        """Charge measured usage that did not arrive through a reservation."""
+    def charge(self, usage: Mapping[str, Any] | Amounts, *, claim: NewEvent | None = None) -> None:
+        """Commit the measurement and its debit together, including on replay."""
         amount = usage if isinstance(usage, Amounts) else Amounts.parse(usage, "usage")
         if amount == ZERO:
+            if claim is not None:
+                self.log.append(claim)
             return
-        self._apply(
-            self.log.append(
-                NewEvent(
-                    kind="budget.charged",
-                    producer="harness",
-                    run_id=self.run_id,
-                    payload={"action_id": None, "amounts": amount.as_dict()},
-                )
-            )
+        source = claim.event_id if claim else None
+        debit = NewEvent(
+            kind="budget.charged", producer="harness", run_id=self.run_id,
+            event_id=f"usage:{source}" if source else None, causation_id=source,
+            payload={"action_id": None, "amounts": amount.as_dict()},
         )
+        batch = [claim, debit] if claim is not None else [debit]
+        self._apply(self.log.append_batch(batch)[-1])
 
     def recover_pending(self, *, reason: str = "crash_recovery") -> tuple[str, ...]:
         """Turn every in-flight action into an explicit unknown; never replay it."""
@@ -561,6 +562,9 @@ class Effects:
                 Amounts.parse(event.payload.get("amounts"), "released")
             )
         elif event.kind == "budget.charged":
+            if event.seq <= self._last_debit:
+                return
+            self._last_debit = event.seq
             self._charged = self._charged.plus(
                 Amounts.parse(event.payload.get("amounts"), "charged")
             )

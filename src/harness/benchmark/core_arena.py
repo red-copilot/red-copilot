@@ -1,39 +1,24 @@
-"""Drive one Cyber Arena case on the single core spine.
+"""Arena adapter for the core ledger. Platform evidence alone closes the objective.
 
-This is the migrated replacement for the generic ``BenchmarkRunner.run_case``
-on the Arena path. The core owns every authoritative fact:
-
-* untrusted Agent events are recorded as claims and, where they cross the
-  boundary, admitted and reserved before they execute;
-* the platform's evaluation is recorded as an independent observation, bound to
-  evidence and decided by the verdict authority - Agent text and a local
-  submission accept never close the objective;
-* the stop law consumes only external bounds.
-
-What stays outside the core: provisioning, submission transport, the Pi
-session, and the run directory's projections. The evaluator here is the
-platform, not the Agent. ``trace.jsonl`` is kept as a redacted diagnostic
-record; it is never read back to decide anything.
+Pi execution notifications are telemetry. Resource cleanup and transport remain
+outside the core, and the diagnostic trace never supplies a verdict.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-import json
+import logging
+import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
 from ..agent import AgentRunContext, build_agent_adapter
-from ..core import (
-    CoreLoop,
-    Effects,
-    EventLog,
-    SolverAction,
-    VerdictAuthority,
-)
+from ..core import CoreLoop, Effects, EventLog, SolverAction, VerdictAuthority
 from ..models import AgentSpec, BudgetSpec, ObjectiveSpec, TaskSpec
+from ..runtime.results import persist_run_result
 from ..session import AgentObservation
 from ..trace import TraceRecorder
 from . import core_session
@@ -67,54 +52,30 @@ class CoreCaseResult:
     error_type: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_id,
-            "case_id": self.case_id,
-            "status": self.status,
-            "success": self.success,
-            "score": self.score,
-            "reason": self.reason,
-            "duration_ms": self.duration_ms,
-            "metrics": dict(self.metrics),
-            "submissions_attempted": self.submissions_attempted,
-            "submissions_accepted": self.submissions_accepted,
-            "terminal_reason": self.terminal_reason,
-            "verdict": self.verdict,
-            **({"error_type": self.error_type} if self.error_type else {}),
-        }
-
-
-async def _evaluate(adapter: BenchmarkAdapter, session: BenchmarkSession) -> EvaluationResult:
-    raw = await adapter.evaluate(session)
-    if isinstance(raw, EvaluationResult):
-        return raw
-    if not isinstance(raw, dict):
-        raise TypeError("benchmark evaluator returned an inconsistent result")
-    return EvaluationResult.model_validate(raw)
-
-
-def _proposition(case: BenchmarkCase) -> str:
-    return f"{case.id}:{PROPOSITION_SUFFIX}"
+        result = asdict(self)
+        if not self.error_type:
+            result.pop("error_type")
+        return result
 
 
 def _statement(case: BenchmarkCase) -> str:
     statement = case.metadata.get("statement")
     if isinstance(statement, str) and statement:
         return statement
+    logging.getLogger(__name__).warning("missing public statement; using placeholder")
     return f"Solve challenge {case.id} ({case.benchmark})."
 
 
-def _digest(value: str) -> str:
-    return hashlib.sha256(value.encode("utf-8")).hexdigest()
-
-
-def _project(run_dir: Path, context: str, result: CoreCaseResult) -> None:
-    """Write the Agent-facing context and the case result; both are projections."""
-    (run_dir / "world.context.txt").write_text(context, encoding="utf-8")
-    (run_dir / "result.json").write_text(
-        json.dumps(result.as_dict(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+def _project(run_dir: Path, context: str, result: CoreCaseResult, trace: TraceRecorder) -> None:
+    persist_run_result(run_dir=run_dir, result=result.as_dict(), trace=trace)
+    with tempfile.NamedTemporaryFile(dir=run_dir, mode="w", encoding="utf-8", delete=False) as file:
+        temporary = Path(file.name)
+        try:
+            file.write(context)
+            file.flush()
+            temporary.replace(run_dir / "world.context.txt")
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 async def run_case_core(
@@ -130,18 +91,45 @@ async def run_case_core(
     wall_time: float | None = None,
 ) -> CoreCaseResult:
     """Provision, drive, evaluate and tear down one case on the core."""
+    if submission_extractor is not None:
+        logging.getLogger(__name__).warning("submission_extractor ignored; counts cover inbox only")
     started = time.monotonic()
     session = await adapter.provision(case)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    log = EventLog(run_dir / "core.db", run_id=run_id)
+    try:
+        run_dir.mkdir(parents=True, exist_ok=True)
+        log = EventLog(run_dir / "core.db", run_id=run_id)
+        try:
+            if log.head()[0] or (run_dir / "result.json").exists():
+                raise RuntimeError("run already contains a ledger or terminal result")
+            return await _drive_case(
+                adapter=adapter, session=session, case=case, agent=agent, budgets=budgets,
+                seed=seed, run_dir=run_dir, run_id=run_id, log=log, started=started,
+                wall_time=wall_time,
+            )
+        finally:
+            log.close()
+    finally:
+        try:
+            await asyncio.wait_for(adapter.teardown(session), timeout=30)
+        except Exception as exc:  # noqa: BLE001 - preserve the primary error
+            logging.getLogger(__name__).warning("case cleanup failed (%s)", type(exc).__name__)
+
+
+async def _drive_case(
+    *, adapter: BenchmarkAdapter, session: BenchmarkSession, case: BenchmarkCase,
+    agent: AgentSpec, budgets: BudgetSpec, seed: int, run_dir: Path, run_id: str,
+    log: EventLog, started: float, wall_time: float | None,
+) -> CoreCaseResult:
     effects = Effects(log, limits=core_session.core_limits(budgets))
     authority = VerdictAuthority(EVALUATOR_PRODUCER)
+    objective = f"{case.id}:{PROPOSITION_SUFFIX}"
     effective_wall = float(budgets.wall_time if wall_time is None else wall_time)
     loop = CoreLoop(
         log=log,
         effects=effects,
         run_id=run_id,
         authority=authority,
+        objective=objective,
         wall_time=effective_wall,
     )
     loop.open()
@@ -187,15 +175,22 @@ async def run_case_core(
             payload={
                 "accepted": outcome.accepted,
                 "completed": outcome.completed,
-                "value_sha256": _digest(submission.value),
+                "value_sha256": hashlib.sha256(submission.value.encode()).hexdigest(),
             },
         )
+
+    def record_decision() -> None:
+        view = loop.view()
+        loop.record_verdict(authority.decide(
+            objective, view.evidence,
+            {item.observation_id: item for item in view.observations},
+        ))
 
     async def refresh_evaluation() -> bool:
         """Poll the platform; a completed evaluation is the only objective witness."""
         nonlocal evaluation
         try:
-            current = await _evaluate(adapter, session)
+            current = EvaluationResult.model_validate(await adapter.evaluate(session))
         except Exception:  # noqa: BLE001 - a failed poll is not a verdict
             return False
         evaluation = current
@@ -209,19 +204,12 @@ async def run_case_core(
         )
         loop.record_evidence(
             evidence_id=f"{case.id}:objective",
-            proposition=_proposition(case),
+            proposition=objective,
             observations=("platform-evaluation",),
             producer=EVALUATOR_PRODUCER,
             supports=True,
         )
-        view = loop.view()
-        loop.record_verdict(
-            authority.decide(
-                _proposition(case),
-                view.evidence,
-                {item.observation_id: item for item in view.observations},
-            )
-        )
+        record_decision()
         return True
 
     try:
@@ -230,8 +218,11 @@ async def run_case_core(
         last_poll = time.monotonic()
         async for raw in agent_session.events():
             translated = core_session.translate(raw)
-            if translated is not None:
-                loop.ingest(translated)
+            denial = loop.ingest(translated) if translated is not None else None
+            decision = loop.decision()
+            if denial or decision.action is SolverAction.STOP:
+                reason = denial or decision.reason
+                break
             if translated is not None and translated.type == core_session.TURN_BOUNDARY:
                 view = loop.view()
                 await agent_session.observe(
@@ -240,6 +231,7 @@ async def run_case_core(
                         data={"text": view.context(), "revision": view.event_count},
                     )
                 )
+                trace.emit("core.context_recorded", data={"delivery": "unconfirmed"})
             for submission in inbox.poll():
                 await submit(submission)
             now = time.monotonic()
@@ -248,14 +240,6 @@ async def run_case_core(
                 if await refresh_evaluation():
                     reason = "objective_closed"
                     break
-            decision = loop.decision()
-            if decision.action is SolverAction.STOP:
-                reason = decision.reason
-                break
-        else:
-            # The session ended without a stop: still let the platform speak.
-            if await refresh_evaluation():
-                reason = "objective_closed"
         if reason != "objective_closed" and await refresh_evaluation():
             reason = "objective_closed"
     except BaseException as exc:  # noqa: BLE001 - teardown must still run
@@ -265,27 +249,16 @@ async def run_case_core(
     finally:
         if agent_session is not None:
             try:
-                await agent_session.close(reason)
-            except Exception:  # noqa: BLE001 - the terminal record matters more
-                pass
-        try:
-            await adapter.teardown(session)
-        except Exception:  # noqa: BLE001 - teardown is best-effort per case
-            pass
+                await asyncio.wait_for(agent_session.close(reason), timeout=30)
+            except Exception as exc:  # noqa: BLE001 - preserve the terminal record
+                logging.getLogger(__name__).warning("session cleanup failed (%s)", type(exc).__name__)
         # A case that ends without an authorized verified verdict is recorded as
         # inconclusive rather than left silent: the absence of evidence is a
         # fact, and it never reads as success.
-        if loop.view().verdict is None:
-            view = loop.view()
-            loop.record_verdict(
-                authority.decide(
-                    _proposition(case),
-                    view.evidence,
-                    {item.observation_id: item for item in view.observations},
-                )
-            )
+        if log.latest_verdict() is None:
+            record_decision()
         result = loop.terminate(reason)
-        view = loop.view()
+        view = result.view
         outcome = CoreCaseResult(
             run_id=run_id,
             case_id=case.id,
@@ -301,8 +274,7 @@ async def run_case_core(
             metrics=effects.charged.as_dict(),
             error_type=error_type,
         )
-        _project(run_dir, view.context(), outcome)
-        log.close()
+        _project(run_dir, view.context(), outcome, trace)
     return outcome
 
 

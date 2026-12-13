@@ -63,16 +63,23 @@ The Agent submits candidates through `$HARNESS_SUBMISSION_INBOX`:
 {"type":"flag","value":"flag{...}","metadata":{"challengeId":"<challenge-id>"}}
 ```
 
-`HARNESS_FLAG=<flag>` remains a compatibility fallback; the adapter binds it to
-the current challenge.
-
 ## Trust and credentials
+
+Local Arena integrity review (2026-12-13). The local core runner counts
+submissions read from its inbox only. The legacy stdout extractor remains
+available for offline use. A missing public statement produces a warning.
+The driver does not copy the credential-bearing session objective into
+diagnostics. A recorded context has unconfirmed delivery until the session
+acknowledges it. A denied intent stops local consumption. Execution-start
+telemetry alone cannot enforce authorization before execution. These local
+checks do not replace the platform's verdict or change a hosted image.
 
 - The PAT stays in the Harness process and is never written to run artifacts
   or the Agent container.
-- The attempt token is attempt-scoped and is delivered to the Agent inside the
-  objective, matching the hosted runtime's `ARENA_SOLVER_TOKEN`; the objective
-  instructs the Agent never to print or log it.
+- The local adapter builds a sensitive session objective containing the
+  attempt token. The local core runner uses the public statement or a
+  placeholder instead. Hosted workers share the attempt-scoped
+  `ARENA_SOLVER_TOKEN` environment variable.
 - Statements, handouts and platform tool output are untrusted data. They are
   never evidence; only the platform's submission verdict is authoritative.
 - Handouts are written under `--materials-root` with path-traversal checks and

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .secureio import open_regular_file, poll_regular_chunk
+from .secureio import open_regular_file, JsonlCursor
 
 HINTS_FILE = "hints.jsonl"
 MAX_HINT_TEXT_CHARS = 16_000
@@ -55,39 +55,16 @@ def append_hint(run_dir: Path, text: str) -> HintRecord:
     return record
 
 
-class HintCursor:
+class HintCursor(JsonlCursor):
     """Incrementally read operator-authored hints (trusted input, bounded reads)."""
 
     def __init__(self, path: Path) -> None:
-        self.path = path
-        self.offset = 0
-        self.remainder = ""
+        super().__init__(path)
         self.line_number = 0
-        self._file_identity: tuple[int, int] | None = None
 
     def poll(self) -> list[HintRecord]:
         hints: list[HintRecord] = []
-        if not self.path.exists():
-            return hints
-
-        chunk, self.offset, self._file_identity = poll_regular_chunk(
-            self.path,
-            self.offset,
-            chunk_bytes=MAX_POLL_CHUNK_BYTES,
-            identity=self._file_identity,
-        )
-        if not chunk:
-            return hints
-
-        text = self.remainder + chunk.decode("utf-8", errors="replace")
-        lines = text.splitlines(keepends=True)
-        self.remainder = ""
-
-        for line in lines:
-            if not line.endswith(("\n", "\r")):
-                self.remainder = line
-                continue
-
+        for line in self._lines(MAX_POLL_CHUNK_BYTES, MAX_HINT_LINE_BYTES):
             self.line_number += 1
             raw = line.strip()
             if not raw or len(raw) > MAX_HINT_LINE_BYTES:

@@ -24,8 +24,10 @@ an explicit "never print or log this" instruction.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +65,24 @@ def _first(mapping: dict[str, Any], *keys: str, default: Any = None) -> Any:
         if key in mapping and mapping[key] is not None:
             return mapping[key]
     return default
+
+
+def _completed(entry: dict[str, Any]) -> bool:
+    # Conflicting fields and display defaults cannot establish completion.
+    value = _first(entry, "is_completed", "isCompleted")
+    declared = str(value).strip().casefold() in {"true", "1"}
+    if value is not None and not declared:
+        return False
+    total = _first(entry, "flag_count", "flagCount", "flags")
+    correct = _first(entry, "correct_flag_count", "correctFlagCount")
+    if correct is None and total is None:
+        return declared
+    if not all(str(n).isascii() and str(n).isdigit() for n in (total, correct)):
+        return False
+    try:
+        return 0 < int(total) == int(correct)
+    except ValueError:
+        return False
 
 
 def _attempt_id(attempt: dict[str, Any]) -> str | None:
@@ -267,6 +287,15 @@ class ArenaBenchmarkAdapter:
     async def provision(self, case: BenchmarkCase) -> BenchmarkSession:
         attempt_id = await self.ensure_solver()
         start = await self._start_challenge(case.id)
+        try:
+            return await self._prepare(case, attempt_id, start)
+        except BaseException:
+            await self._release(attempt_id, case.id)
+            raise
+
+    async def _prepare(
+        self, case: BenchmarkCase, attempt_id: str, start: dict[str, Any],
+    ) -> BenchmarkSession:
         solver_entry = await self._solver_entry(case)
         statement, handouts = await self._materials(case, solver_entry)
         access = await self._access(attempt_id)
@@ -318,13 +347,13 @@ class ArenaBenchmarkAdapter:
                     accepted=False, metadata={"reason": "attempt_closed"}
                 )
             raise
-        accepted = bool(_first(body, "correct", "accepted", default=False))
+        accepted = str(_first(body, "correct", "accepted")).casefold() in {"true", "1"}
         correct = _as_int(_first(body, "correct_flag_count", "correctFlagCount"))
         total = _as_int(_first(body, "total_flag_count", "totalFlagCount"))
         result = SubmissionResult(
             accepted=accepted,
             score_delta=float(_first(body, "awarded", "score", default=0.0) or 0.0),
-            completed=bool(total) and correct >= total,
+            completed=accepted and 0 < total == correct,
             metadata={
                 "correct": accepted,
                 "awarded": _as_int(_first(body, "awarded")),
@@ -351,9 +380,9 @@ class ArenaBenchmarkAdapter:
                 "the attempt challenge list did not contain this challenge"
             )
         correct = _as_int(_first(entry, "correct_flag_count", "correctFlagCount"))
-        total = _as_int(_first(entry, "flag_count", "flagCount")) or 1
-        completed = bool(_first(entry, "is_completed", "isCompleted", default=False))
-        success = completed or correct >= total
+        total = _as_int(_first(entry, "flag_count", "flagCount"))
+        completed = str(_first(entry, "is_completed", "isCompleted")).casefold() in {"true", "1"}
+        success = _completed(entry)
         points = float(_first(entry, "points", "total_score", default=0.0) or 0.0)
         return EvaluationResult(
             success=success,
@@ -377,15 +406,18 @@ class ArenaBenchmarkAdapter:
         attempt_id = session.metadata.get("arena_attempt_id")
         challenge_id = session.metadata.get("arena_challenge_id")
         if isinstance(attempt_id, str) and isinstance(challenge_id, str):
-            try:
-                await self.client.control_environment(
-                    attempt_id, "close", challenge_id=challenge_id
-                )
-            except ArenaError:
-                # Best effort: an already-closed or solved environment is fine.
-                pass
-        if state is not None:
-            state.closed = True
+            closed = await self._release(attempt_id, challenge_id)
+            if state is not None:
+                state.closed = closed
+
+    async def _release(self, attempt_id: str, challenge_id: str) -> bool:
+        try:
+            close = self.client.control_environment(attempt_id, "close", challenge_id=challenge_id)
+            await asyncio.wait_for(close, timeout=30)
+            return True
+        except Exception as exc:  # noqa: BLE001 - keep original failure
+            logging.getLogger(__name__).warning("environment close unconfirmed (%s)", type(exc).__name__)
+            return False
 
     async def finish_attempt(self) -> None:
         """End the whole attempt. Irreversible; only call on explicit intent."""
@@ -460,15 +492,16 @@ class ArenaBenchmarkAdapter:
         code: Any = None,
         name: Any = None,
     ) -> dict[str, Any] | None:
-        for entry in entries:
-            unique = _first(entry, "unique_code", "uniqueCode", "id")
-            if unique in {challenge_id, code}:
-                return entry
-        if isinstance(name, str) and name:
-            for entry in entries:
-                if str(_first(entry, "name", default="")) == name:
-                    return entry
-        return None
+        ids = {key for key in (challenge_id, code) if isinstance(key, str) and key.strip()}
+        valid = [
+            (key, entry) for entry in entries
+            if isinstance(key := _first(entry, "unique_code", "uniqueCode", "id"), str)
+            and key.strip()
+        ]
+        matches = [entry for key, entry in valid if key in ids]
+        if not matches and isinstance(name, str) and name:
+            matches = [entry for _, entry in valid if entry.get("name") == name]
+        return matches[0] if len(matches) == 1 else None
 
     async def _materials(
         self, case: BenchmarkCase, solver_entry: dict[str, Any]
@@ -497,6 +530,11 @@ class ArenaBenchmarkAdapter:
     async def _download_handouts(
         self, case: BenchmarkCase, code: str, listing: Any
     ) -> list[dict[str, Any]]:
+        if self.materials_root is None:
+            raise ArenaError("materials directory not configured")
+        if any(not key or key in {".", ".."} or Path(key).name != key
+               for key in (self.competition_id, case.id)):
+            raise ArenaError("invalid materials directory identifier")
         root = Path(self.materials_root) / self.competition_id / case.id
         root.mkdir(parents=True, exist_ok=True)
         saved: list[dict[str, Any]] = []

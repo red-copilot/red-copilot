@@ -109,15 +109,28 @@ class EventLog:
             uri = self.path.absolute().as_uri() + "?mode=ro"
             self._conn = sqlite3.connect(uri, uri=True, isolation_level=None)
             self._conn.execute("PRAGMA trusted_schema=OFF")
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path, isolation_level=None)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=FULL")
-        self._conn.execute(_TABLE)
-        self._conn.execute(
-            "CREATE INDEX IF NOT EXISTS core_event_run ON core_event (run_id, seq)"
-        )
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            if not read_only:
+                self._conn.execute("PRAGMA journal_mode=WAL")
+                self._conn.execute("PRAGMA synchronous=FULL")
+                self._conn.execute(_TABLE)
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS core_verdict ON core_event(seq) "
+                    "WHERE kind='verdict.recorded'"
+                )
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS core_event_run ON core_event (run_id, seq)"
+                )
+            if self._conn.execute(
+                "SELECT 1 FROM core_event WHERE run_id <> ? LIMIT 1", (self.run_id,)
+            ).fetchone():
+                raise EventCorruption("ledger belongs to another run")
+        except BaseException:
+            self._conn.close()
+            raise
 
     # -- writes ---------------------------------------------------------
     def append(self, event: NewEvent) -> Event:
@@ -211,7 +224,17 @@ class EventLog:
                 f"SELECT {_COLUMNS} FROM core_event WHERE seq > ? ORDER BY seq LIMIT ?",
                 (since_seq, limit),
             ).fetchall()
+        if any(row[2] != self.run_id for row in rows):
+            raise EventCorruption("ledger belongs to another run")
         return tuple(_event_from_row(row) for row in rows)
+
+    def latest_verdict(self) -> Event | None:
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {_COLUMNS} FROM core_event WHERE kind='verdict.recorded' "
+                "AND run_id=? ORDER BY seq DESC LIMIT 1", (self.run_id,),
+            ).fetchone()
+        return _event_from_row(row) if row else None
 
     def head(self) -> tuple[int, str]:
         with self._lock:
@@ -261,10 +284,12 @@ class EventLog:
     # -- internals ------------------------------------------------------
     def _head(self) -> tuple[int, str]:
         row = self._conn.execute(
-            "SELECT seq, record_hash FROM core_event ORDER BY seq DESC LIMIT 1"
+            "SELECT seq, record_hash, run_id FROM core_event ORDER BY seq DESC LIMIT 1"
         ).fetchone()
         if row is None:
             return 0, GENESIS_HASH
+        if row[2] != self.run_id:
+            raise EventCorruption("ledger belongs to another run")
         return int(row[0]), str(row[1])
 
     def _by_event_id(self, event_id: str) -> Event | None:

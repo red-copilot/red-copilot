@@ -128,46 +128,63 @@ def read_regular_text_prefix(
 
 
 def poll_regular_chunk(
-    path: Path,
-    offset: int,
-    *,
-    chunk_bytes: int,
-    identity: tuple[int, int] | None = None,
+    path: Path, offset: int, *, chunk_bytes: int, identity: tuple[int, int] | None = None,
 ) -> tuple[bytes, int, tuple[int, int]]:
-    """Read one bounded chunk of an append-only untrusted file for a cursor.
-
-    Returns ``(chunk, new_offset, file_identity)`` where ``file_identity`` is
-    the ``(st_mtime_ns, st_size)`` observed at this read; callers pass the
-    previous identity back as ``identity``. The cursor may be stale — the
-    writer's own file can be truncated or rewritten in place:
-
-    - a shrunk file leaves the offset past every future append;
-    - an equal-size file with a new mtime was rewritten in place;
-    - a grown file whose byte before ``offset`` is no longer the newline the
-      previous stream ended with was rewritten to a different length.
-
-    All three restart the cursor from 0 within this same call — returning an
-    empty chunk there would make the caller treat the reset as "no data" and
-    hide the append. A genuine append keeps the newline boundary and the
-    size-growth shape, so it never triggers a spurious reset.
-    """
-    with open_regular_file(path, "rb") as handle:
-        info = os.fstat(handle.fileno())
+    """Compatibility API for byte cursors. JSONL readers use JsonlCursor."""
+    with open_regular_file(path, "rb") as stream:
+        info = os.fstat(stream.fileno())
         current = (info.st_mtime_ns, info.st_size)
-        effective = offset
-        if identity is not None and identity != current:
-            stale = info.st_size < offset
-            if not stale and info.st_size == identity[1]:
-                stale = True  # same size, different mtime: rewritten in place
-            elif not stale and info.st_mtime_ns != identity[0] and offset > 0:
-                handle.seek(offset - 1)
-                stale = handle.read(1) != b"\n"
-                handle.seek(0)
-            if stale:
-                effective = 0
-        handle.seek(effective)
-        data = handle.read(chunk_bytes)
-        return data, effective + len(data), current
+        if identity is not None and identity != current and offset:
+            stream.seek(offset - 1)
+            if info.st_size <= identity[1] or stream.read(1) != b"\n":
+                offset = 0
+        stream.seek(offset)
+        data = stream.read(chunk_bytes)
+        return data, offset + len(data), current
+
+
+class JsonlCursor:
+    """Read complete UTF-8 records, retaining at most one bounded fragment."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.offset = 0
+        self._stat: os.stat_result | None = None
+        self._partial = b""
+        self._discard = False
+
+    def _lines(self, chunk_bytes: int, line_limit: int = 1024 * 1024) -> Iterator[str]:
+        if not self.path.exists():
+            return
+        with open_regular_file(self.path, "rb") as stream:
+            current, prior = os.fstat(stream.fileno()), self._stat
+            if prior is not None:
+                reset = not os.path.samestat(prior, current) or current.st_size < prior.st_size
+                if not reset and (current.st_mtime_ns != prior.st_mtime_ns
+                                  or current.st_size != prior.st_size):
+                    reset = current.st_size == prior.st_size
+                    if self.offset and not self._discard:
+                        boundary = self._partial or b"\n"
+                        stream.seek(self.offset - len(boundary))
+                        reset |= stream.read(len(boundary)) != boundary
+                if reset:
+                    self.offset, self._partial, self._discard = 0, b"", False
+            self._stat = current
+            stream.seek(self.offset)
+            chunk = stream.read(chunk_bytes)
+            self.offset += len(chunk)
+        if self._discard:
+            _, separator, chunk = chunk.partition(b"\n")
+            if not separator:
+                return
+            self._discard = False
+        lines = (self._partial + chunk).split(b"\n")
+        self._partial = lines.pop()
+        if len(self._partial) > line_limit:
+            self._partial, self._discard = b"", True
+        for raw in lines:
+            if len(raw) <= line_limit:
+                yield raw.decode("utf-8", errors="replace")
 
 
 @contextmanager

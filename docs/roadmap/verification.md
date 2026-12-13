@@ -13,6 +13,15 @@ Accept: an integration test with malicious Agent claims and successful command e
 State: implemented; Python task verifiers run under bubblewrap with namespaces, no capabilities, read-only inputs and resource limits, failing closed when unavailable. Action verification runs when a published plan expectation exists; a missing expectation is skipped rather than backfilled (VER-05 superseded the old fallback).
 
 ### VER-03 [x] P1 — Durable evidence lifecycle and audit
+
+2026-12-13 local integrity review. A verdict now uses only evidence for its
+own proposition. Before recording a verdict the loop recomputes it from
+committed observations and evidence, with the local Arena objective bound
+to the case. The driver and local evaluator share negative fixtures for
+contradictory progress, incomplete counts and ambiguous identifiers. Opaque
+Agent payloads in core claims are stored as digests. This affects new records
+only. See `tests/test_harness_integrity.py` and `tests/test_core_arena.py`.
+The review did not measure hosted solve rates.
 Deliver: content-addressed artifact references, provenance and redaction, revision-aware supersession, contradiction reconciliation and trace links.
 Accept: audit flags missing evidence, mismatched verdicts and hash corruption; replay yields the same verdict history; no secrets persisted.
 State: implemented; audit treats the highest-revision verdict before terminal completion as authoritative and reports lower-revision verdicts as superseded (see `tests/test_audit.py`).

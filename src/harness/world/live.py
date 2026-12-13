@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from ..secureio import poll_regular_chunk
+from ..secureio import JsonlCursor
 from .protocol import IngestError, IngestReport, WorldSubmission
 from .repository import WorldRepository
 
@@ -14,7 +14,7 @@ from .repository import WorldRepository
 MAX_POLL_CHUNK_BYTES = 1024 * 1024
 
 
-class WorldInboxCursor:
+class WorldInboxCursor(JsonlCursor):
     """Incrementally validate and apply untrusted world-state JSONL submissions."""
 
     def __init__(
@@ -24,37 +24,14 @@ class WorldInboxCursor:
         *,
         actor: str = "agent",
     ) -> None:
-        self.path = path
+        super().__init__(path)
         self.store = store
         self.actor = actor
-        self.offset = 0
-        self.remainder = ""
         self.line_number = 0
-        self._file_identity: tuple[int, int] | None = None
 
     def poll(self) -> IngestReport:
         report = IngestReport()
-        if not self.path.exists():
-            return report
-
-        chunk, self.offset, self._file_identity = poll_regular_chunk(
-            self.path,
-            self.offset,
-            chunk_bytes=MAX_POLL_CHUNK_BYTES,
-            identity=self._file_identity,
-        )
-        if not chunk:
-            return report
-
-        text = self.remainder + chunk.decode("utf-8", errors="replace")
-        lines = text.splitlines(keepends=True)
-        self.remainder = ""
-
-        for line in lines:
-            if not line.endswith(("\n", "\r")):
-                self.remainder = line
-                continue
-
+        for line in self._lines(MAX_POLL_CHUNK_BYTES):
             self.line_number += 1
             raw = line.strip()
             if not raw:

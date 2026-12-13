@@ -385,16 +385,19 @@ def _correct(entry: dict[str, Any]) -> int:
 
 
 def _completed(entry: dict[str, Any]) -> bool:
-    value = _first(entry, "is_completed", "isCompleted", default=False)
-    if str(value).strip().casefold() in {"true", "1"}:
-        return True
-    # Display defaults (one flag, zero correct) cannot establish completion.
-    total = str(_first(entry, "flag_count", "flagCount", "flags"))
-    correct = str(_first(entry, "correct_flag_count", "correctFlagCount"))
-    if not all(n.isascii() and n.isdigit() for n in (total, correct)):
+    # Conflicting fields and display defaults cannot establish completion.
+    value = _first(entry, "is_completed", "isCompleted")
+    declared = str(value).strip().casefold() in {"true", "1"}
+    if value is not None and not declared:
+        return False
+    total = _first(entry, "flag_count", "flagCount", "flags")
+    correct = _first(entry, "correct_flag_count", "correctFlagCount")
+    if correct is None and total is None:
+        return declared
+    if not all(str(n).isascii() and str(n).isdigit() for n in (total, correct)):
         return False
     try:
-        return 0 < int(total) <= int(correct)
+        return 0 < int(total) == int(correct)
     except ValueError:
         return False
 

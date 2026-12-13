@@ -34,7 +34,7 @@ def _evidence(
 ) -> Evidence:
     return Evidence(
         evidence_id=evidence_id,
-        proposition="target exploitable",
+        proposition="p",
         observations=observations,
         producer=producer,
         supports=supports,

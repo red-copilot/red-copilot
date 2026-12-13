@@ -156,10 +156,13 @@ class VerdictAuthority:
                 raise TrustViolation(
                     f"evidence producer {item.producer!r} is not authorized for {self.authority_id!r}"
                 )
+            if item.proposition != proposition:
+                continue
             if not item.observations:
                 reason = "evidence_without_observation"
                 continue
-            missing = [obs_id for obs_id in item.observations if obs_id not in observations]
+            missing = [key for key in item.observations if key not in observations
+                       or observations[key].observation_id != key]
             if missing:
                 reason = f"missing_observation:{missing[0]}"
                 continue

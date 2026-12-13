@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from ..secureio import fsync_directory
-from .models import KIND_COLLECTIONS, WorldEvent, WorldObjectKind, WorldSnapshot
+from .models import KIND_COLLECTIONS, WorldEvent, WorldObjectKind, WorldSnapshot, is_agent_actor
 from .reducer import WorldReducer
 from .repository import WorldConflictError
 
@@ -180,11 +180,8 @@ class SQLiteWorldRepository:
 
     @staticmethod
     def _snapshot_view(snapshot: WorldSnapshot) -> WorldSnapshot:
-        """Return a detached collection view without re-copying every record."""
-        view = snapshot.model_copy(deep=False)
-        for name in KIND_COLLECTIONS.values():
-            setattr(view, name, dict(getattr(snapshot, name)))
-        return view
+        """Detach nested records using the same JSON representation as storage."""
+        return WorldSnapshot.model_validate_json(snapshot.model_dump_json())
 
     def events(
         self,
@@ -279,8 +276,14 @@ class SQLiteWorldRepository:
                 # replaces or removes one record in that collection and updates
                 # the revision, so copying every record here adds quadratic work
                 # to long append streams without improving snapshot isolation.
+                # Check ownership inside the write transaction. Historical replay
+                # must still reproduce events committed under earlier policies.
+                if is_agent_actor(event.actor):
+                    prior = getattr(snapshot, KIND_COLLECTIONS[event.kind]).get(object_id)
+                    if prior is not None and prior.provenance.actor != event.actor:
+                        raise ValueError("only the owner may change another World record")
                 candidate = snapshot
-                self._reducer.apply(candidate, event)
+                self._reducer.apply(candidate, event.model_copy(deep=True))
                 new_revision = candidate.revision
 
                 connection.execute(

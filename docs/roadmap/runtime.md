@@ -8,6 +8,17 @@ Accept: table-driven transition tests, illegal-transition rejection, exactly one
 State: `runtime.lifecycle.RunLifecycle` is wired into both run paths and rejects illegal or second terminal transitions. `settle_for_status` maps the public status (including `error` and `cancelled`) to one terminal phase, so a harness error cannot be reported as exhaustion or success; both paths emit additive `run.phase` trace events and the benchmark path evaluates under `verifying`. Evidence: `tests/test_lifecycle.py`, `tests/test_smoke.py`.
 
 ### RUN-02 [~] P0 — Crash-safe checkpoints and action reconciliation
+
+2026-12-13 offline follow-up. Identified model usage commits with its debit
+in one transaction. Replaying a ten-token measurement twenty times across
+two opens of the same log still charges ten tokens. Concurrent handles
+cannot append under different run IDs. World writes enforce Agent ownership
+and return detached data. JSONL readers clear stale fragments on replacement
+and bound partial lines. Core Arena closes acquired resources on setup or
+projection failure and uses the shared atomic terminal result publisher.
+The stop check uses the indexed latest verdict and current budget totals.
+Regression evidence is in `tests/test_harness_integrity.py` and
+`tests/test_core_arena.py`. Existing databases are not rewritten.
 Deliver: durable agent cursor, World revision, budget, feedback cursor and in-flight action IDs plus a recovery protocol for the dispatch/effect/feedback/checkpoint crash windows. This is not an exactly-once resume guarantee.
 Accept: fault-injection tests at every boundary; unknown effects never auto-retried; mismatched or corrupt checkpoints detected; no double billing or duplicate events.
 State: per-event checkpoints (`harness/checkpoint/v2` with atomic fsync of file and directory), `--resume-run` for Pi RPC, durable progress ledger, optimistic revision checks and operator reconciliation under a per-run cross-process lock are implemented. `persist_control_state` commits the checkpoint before the progress projection, and recovery accepts exactly one event of progress-ahead skew (traced as `run.recovery.skew`) while any wider or reverse mismatch fails closed; evidence is in `tests/test_checkpoint.py`. Action admission, budget reservation, dispatch, settlement, unknown severity and reconciliation now live once, in `harness.core.effect` (`tests/test_core_effect.py`); the Arena path consumes them through `harness.benchmark.core_session`. `harness run` and `harness tsec` still use the v2 checkpoint and progress projections, so their migration is the outstanding work.

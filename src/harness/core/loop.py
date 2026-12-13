@@ -7,13 +7,15 @@ authorized verdict, and stops only on external bounds.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import time
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Callable, Mapping, Protocol
 
 from .effect import Amounts, Effects, InvalidTransition
 from .events import NewEvent, TrustViolation
-from .evidence import Verdict, VerdictAuthority
+from .evidence import Verdict, VerdictAuthority, VerdictStatus
 from .law import Bounds, Decision, SolverAction, stop_decision
 from .log import EventLog
 from .view import RunView, build_view
@@ -50,15 +52,10 @@ class RunResult:
     recovered_unknown: tuple[str, ...]
 
 
-def _text(value: Any) -> str:
-    import json
-
-    if isinstance(value, str):
-        return value
-    try:
-        return json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        return repr(value)
+def _claim_digest(data: Mapping[str, Any]) -> str:
+    """Keep event conflict detection without persisting arbitrary agent text."""
+    raw = json.dumps(dict(data), sort_keys=True, ensure_ascii=True, default=str)
+    return "sha256:" + hashlib.sha256(raw.encode()).hexdigest()
 
 
 class CoreLoop:
@@ -71,6 +68,7 @@ class CoreLoop:
         effects: Effects,
         run_id: str | None = None,
         authority: VerdictAuthority | None = None,
+        objective: str | None = None,
         lease_id: str | None = None,
         wall_time: float | None = None,
         context_chars: int = 8000,
@@ -82,6 +80,7 @@ class CoreLoop:
         self.effects = effects
         self.run_id = run_id or log.run_id
         self.authority = authority
+        self.objective = objective
         self.lease_id = lease_id
         self.wall_time = wall_time
         self.context_chars = context_chars
@@ -122,7 +121,7 @@ class CoreLoop:
 
     def decision(self) -> Decision:
         """The current stop decision over the externally observable bounds."""
-        return stop_decision(self._bounds(self._view()))
+        return stop_decision(self._bounds())
 
     def terminate(self, reason: str) -> RunResult:
         """Append the terminal record once and return the settled view."""
@@ -136,6 +135,7 @@ class CoreLoop:
     def deliver(self, session: Session) -> Any:
         """Render and deliver the current context; returns the awaitable."""
         return self._deliver(session, self._view())
+
     async def run(self, session: Session) -> RunResult:
         view = self._view()
         if view.terminal_reason is not None:
@@ -148,11 +148,10 @@ class CoreLoop:
             async for raw in session.events():
                 self._processed += 1
                 denial = self._ingest(raw)
-                view = self._view()
                 if denial is not None or self._turn_boundary:
-                    await self._deliver(session, view)
+                    await self._deliver(session, self._view())
                 self._turn_boundary = False
-                decision = stop_decision(self._bounds(view))
+                decision = self.decision()
                 if decision.action is SolverAction.STOP:
                     reason = decision.reason
                     break
@@ -173,28 +172,26 @@ class CoreLoop:
             return None
         event_id = getattr(raw, "event_id", None)
         agent_event_id = f"agent:{event_id}" if event_id else None
-        self.log.append(
-            NewEvent(
-                kind="claim.recorded",
-                producer="agent",
-                run_id=self.run_id,
-                event_id=agent_event_id,
-                payload={
-                    "claim_id": agent_event_id or event_type,
-                    "producer": "agent",
-                    "text": _text(data),
-                    "agent_type": event_type,
-                },
-            )
+        claim = NewEvent(
+            kind="claim.recorded", producer="agent", run_id=self.run_id, event_id=agent_event_id,
+            payload={"claim_id": agent_event_id or event_type, "producer": "agent",
+                     "text": _claim_digest(data), "agent_type": event_type},
         )
+        if event_type in USAGE_EVENTS:
+            try:
+                amount = Amounts.parse(data, "usage")
+            except ValueError:
+                self.log.append(claim)
+            else:
+                self.effects.charge(amount, claim=claim)
+            return None
+        self.log.append(claim)
         denial: str | None = None
         if event_type in INTENT_EVENTS:
             denial = self._admit(data)
         elif event_type in RESULT_EVENTS:
             self._settle(data)
             self._refusals = 0
-        elif event_type in USAGE_EVENTS:
-            self._charge(data)
         elif event_type in REFUSAL_EVENTS:
             self._refusals += 1
         if event_type in TURN_BOUNDARY_EVENTS:
@@ -239,21 +236,16 @@ class CoreLoop:
         except InvalidTransition:
             return
 
-    def _charge(self, data: Mapping[str, Any]) -> None:
-        try:
-            amount = Amounts.parse(data, "usage")
-        except ValueError:
-            return
-        self.effects.charge(amount)
-
     # -- control --------------------------------------------------------
-    def _bounds(self, view: RunView) -> Bounds:
+    def _bounds(self) -> Bounds:
+        event = self.log.latest_verdict()
+        verdict = Verdict.from_payload(event.payload) if event is not None else None
         reached = self.wall_time is not None and self.clock() - self._started >= self.wall_time
         return Bounds(
             remaining_budget_fraction=self.effects.remaining_fraction(),
             deadline_exceeded=reached,
             cancelled=bool(self.cancel is not None and self.cancel()),
-            objective_closed=view.objective_closed(),
+            objective_closed=verdict is not None and verdict.status is VerdictStatus.VERIFIED,
             unsafe_unknown=bool(self.effects.unsafe_unknown()),
             consecutive_refusals=self._refusals,
             max_consecutive_refusals=self.max_consecutive_refusals,
@@ -360,8 +352,13 @@ class CoreLoop:
         """Append an authorized verdict; only the authority can build one."""
         if self.authority is None:
             raise TrustViolation("no verdict authority is configured for this run")
-        if verdict.authority != self.authority.authority_id:
-            raise TrustViolation("verdict authority does not match this run")
+        view = self._view()
+        expected = self.authority.decide(
+            self.objective or verdict.proposition, view.evidence,
+            {item.observation_id: item for item in view.observations},
+        )
+        if verdict != expected:
+            raise TrustViolation("verdict does not match this run's objective and evidence")
         self.log.append(
             NewEvent(
                 kind="verdict.recorded",

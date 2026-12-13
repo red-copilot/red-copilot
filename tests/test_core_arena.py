@@ -320,3 +320,51 @@ def test_teardown_runs_when_the_session_raises(
     with pytest.raises(RuntimeError):
         _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
     assert adapter.torn_down == 1
+
+
+def test_existing_terminal_artifact_cannot_be_overwritten(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    result = run_dir / "result.json"
+    result.write_text("existing")
+    adapter = FakeBenchmarkAdapter()
+    with pytest.raises(RuntimeError, match="terminal result"):
+        _run(tmp_path, session=FakeSession([]), adapter=adapter, monkeypatch=monkeypatch)
+    assert result.read_text() == "existing"
+    assert adapter.torn_down == 1
+
+
+def test_projection_does_not_follow_context_symlink(tmp_path, monkeypatch):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    target = tmp_path / "unrelated"
+    target.write_text("existing")
+    (run_dir / "world.context.txt").symlink_to(target)
+    _run(tmp_path, session=FakeSession([]), adapter=FakeBenchmarkAdapter(), monkeypatch=monkeypatch)
+    assert target.read_text() == "existing"
+    assert not (run_dir / "world.context.txt").is_symlink()
+
+
+def test_denied_intent_stops_before_later_events(tmp_path, monkeypatch):
+    adapter = FakeBenchmarkAdapter()
+    session = FakeSession([
+        FakeEvent("action.intent", {}, "invalid"),
+        FakeEvent("model.usage", {"total_tokens": 77}, "not-consumed"),
+    ])
+    result = _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+    assert result.reason == "invalid_intent"
+    assert result.metrics["tokens"] == 0
+    assert adapter.torn_down == 1
+
+
+def test_incomplete_statement_and_unconfirmed_delivery_are_visible(tmp_path, monkeypatch, caplog):
+    case = BenchmarkCase(id="example", benchmark="arena")
+    monkeypatch.setitem(globals(), "_case", lambda: case)
+    adapter = FakeBenchmarkAdapter()
+    session = FakeSession([FakeEvent("agent.settled", {}, "e")])
+    _run(tmp_path, session=session, adapter=adapter, monkeypatch=monkeypatch)
+    assert "missing public statement" in caplog.text
+    trace = (tmp_path / "run" / "trace.jsonl").read_text()
+    rows = [json.loads(line) for line in trace.splitlines()]
+    event = next(row for row in rows if row["type"] == "core.context_recorded")
+    assert event["data"]["delivery"] == "unconfirmed"
