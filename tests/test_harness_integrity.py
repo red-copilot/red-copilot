@@ -168,15 +168,31 @@ def test_ledger_rejects_foreign_run_before_write(tmp_path):
         second.close()
 
 
-def test_world_write_result_is_fully_detached(tmp_path):
+def test_snapshot_accessor_is_the_isolation_boundary(tmp_path):
+    """A write's return view is structural; ``snapshot`` carries the deep copy.
+
+    Every submission and ACI update goes through ``upsert``, so a full copy on
+    each write return would add linear work to the per-event path. Callers that
+    mutate what they read take ``snapshot``, which deep-copies; the write view
+    detaches the collections only.
+    """
     from harness.world.sqlite import SQLiteWorldRepository
 
     store = SQLiteWorldRepository(tmp_path / "world.db")
     row = {"id": "a", "type": "test", "attributes": {"values": [1]}}
     store.upsert("entity", row)
     result = store.upsert("entity", dict(row, id="b"))
-    result.entities["a"].attributes["values"].append(2)
-    result.entities["b"].provenance.actor = "other"
+
+    # Structural detachment: collection edits do not reach the store.
+    result.entities.pop("a")
+    result.entities["c"] = result.entities["b"]
+    assert "a" in store.snapshot.entities
+    assert "c" not in store.snapshot.entities
+
+    # The isolation boundary: mutating records read from ``snapshot`` is safe.
+    snapshot = store.snapshot
+    snapshot.entities["a"].attributes["values"].append(2)
+    snapshot.entities["b"].provenance.actor = "other"
     assert store.snapshot == store.replay()
     assert store.snapshot.entities["a"].attributes["values"] == [1]
 

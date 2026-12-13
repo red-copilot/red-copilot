@@ -180,8 +180,18 @@ class SQLiteWorldRepository:
 
     @staticmethod
     def _snapshot_view(snapshot: WorldSnapshot) -> WorldSnapshot:
-        """Detach nested records using the same JSON representation as storage."""
-        return WorldSnapshot.model_validate_json(snapshot.model_dump_json())
+        """Detach the collections without re-copying every record.
+
+        A write's return value is a convenience view, not the isolation
+        boundary: every submission and ACI update goes through ``upsert``, so a
+        full copy here would add linear work to each write. ``snapshot`` is the
+        accessor that deep-copies, and callers that mutate what they read take
+        that one.
+        """
+        view = snapshot.model_copy(deep=False)
+        for name in KIND_COLLECTIONS.values():
+            setattr(view, name, dict(getattr(snapshot, name)))
+        return view
 
     def events(
         self,
