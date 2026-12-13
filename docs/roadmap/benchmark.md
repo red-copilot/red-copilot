@@ -218,5 +218,14 @@ redaction, and rejection of redirects and oversized model responses. The
 disable switch also suppresses previously saved digests. See
 `tests/test_arena_hosted_commander.py` and `tests/test_arena_hosted_driver.py`.
 
+2026-12-13 offline safeguards. A delayed model response is discarded at the
+driver deadline and cannot overlap a new call. A proposed order must preserve
+all pending entries. The driver skips irreversible finish on startup failure
+or driver exceptions, filters nested secrets, bounds RPC lines and records a
+diagnostic outcome. Regression cases in `tests/test_arena_hosted_driver.py`
+cover a late result, invalid initial snapshots, failed finish, nested secrets,
+oversized worker output and safe replacement of a linked summary file.
+Hosted verification is outstanding.
+
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 

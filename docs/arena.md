@@ -111,8 +111,9 @@ Sources live in `docker/arena-hosted/`:
 - `Dockerfile.kali` — reuse an existing Kali + Pi base (rich toolset, larger).
 - `entrypoint.sh` — validates the injected environment, writes the model
   config, locates the help document, then execs the driver.
-- `agent.py` — minimal Pi RPC driver: one prompt per settle until the window
-  ends or the turn cap is reached, then `POST /challenges/finish`.
+- `agent.py` drives Pi RPC workers. A worker turn cap triggers rotation.
+  The driver requests `POST /challenges/finish` on normal queue exhaustion
+  or at the attempt deadline.
 - `prompt.md` — the solver protocol (solver API, start-before-submit, close
   environments, duplicate handling, tool discipline, report).
 
@@ -175,7 +176,26 @@ The injected help document states this explicitly. A harness that calls
 `$BASE/challenges` gets `404 page not found`; the first hosted image only
 worked because Pi copied the full URLs out of the help document, while its
 own `/challenges/finish` call failed silently. The driver now builds every
-solver URL through `_solver_url()` and logs the resolved root at startup.
+solver URL through `_solver_url()`. Startup logs omit the resolved root.
+
+Hosted lifecycle safeguards (2026-12-13). The driver requires a nonempty
+challenge snapshot with unique, usable identifiers. After five failed reads
+it exits with an error and leaves the attempt open. An unexpected driver
+failure also skips finish. A failed finish request returns a nonzero exit code
+and is never automatically repeated. Normal exhaustion still includes the
+case where all starts reach their retry limit.
+
+Each worker reports in its own challenge note. The driver replaces
+`_lifecycle.json` atomically in the notes directory with an outcome and
+a commander timeout indicator. This file is diagnostic only. The notes
+directory and the attempt token are shared with workers, so these instructions
+provide no platform-enforced authorization or proof of completion.
+
+Solver requests reject redirects and responses over 4 MiB. Driver logs omit
+HTTP bodies, query strings, worker stderr and raw RPC payloads. Only a minimal
+`agent_settled` event is mirrored. Each RPC line is limited to 4 MiB. The
+driver filters credential fields in nested start responses and redacts known
+tokens and recognizable secrets before including notes in briefs.
 
 ### Parallel workers (`ARENA_PARALLEL`)
 
@@ -238,7 +258,10 @@ turn to persist facts and family tactics; the replacement slot waits for the
 commander result (or failure/timeout) before building its brief. Knobs:
 `ARENA_COMMANDER=0` disables it,
 `ARENA_COMMANDER_INTERVAL_SECONDS` (default 600) and
-`ARENA_COMMANDER_TIMEOUT_SECONDS` (default 45). It spends model tokens outside
+`ARENA_COMMANDER_TIMEOUT_SECONDS` (default 45). If the driver reaches the
+advisory deadline, it discards the result and disables further calls for this
+attempt. A blocked network read may continue in a daemon thread until it
+returns or the process exits. It spends model tokens outside
 the Pi session, so the call is capped at `max_tokens=900`. This is the one
 scoped exception to "cognition belongs to the Agent"; the package under
 `src/harness` is unchanged.

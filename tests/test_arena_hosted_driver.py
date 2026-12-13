@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import sys
 import threading
@@ -27,6 +28,81 @@ def _load_driver():
 @pytest.fixture(scope="module")
 def driver():
     return _load_driver()
+
+
+@pytest.fixture
+def lifecycle(driver, monkeypatch, tmp_path):
+    calls = []
+
+    def run(payload, *, finish_error=False):
+        def request(method, path):
+            calls.append((method, path))
+            if path == "/challenges":
+                return payload
+            if path == "/challenges/finish":
+                if finish_error:
+                    raise driver.SolverError("unavailable")
+                return "{}"
+            raise RuntimeError("unexpected control failure")
+
+        monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+        monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path / "notes"))
+        monkeypatch.setenv("ARENA_MATERIALS_DIR", str(tmp_path / "materials"))
+        monkeypatch.setattr(driver, "_solver_raw", request)
+        monkeypatch.setattr(driver, "LIST_RETRY_SECONDS", 0, raising=False)
+        return driver.main()
+
+    return run, calls
+
+
+@pytest.mark.parametrize("payload", [
+    "bad json", "{}", "[]", '[{"id":"a"}, null]', '[{"id":"a"},{"id":"a"}]',
+    '[{"name":"missing code"}]', '[{"id":"../other"}]',
+])
+def test_invalid_snapshot_never_finishes(lifecycle, payload):
+    run, calls = lifecycle
+    assert run(payload) != 0
+    assert calls == [("GET", "/challenges")] * 5
+
+
+def test_driver_fault_never_finishes(lifecycle):
+    run, calls = lifecycle
+    with pytest.raises(RuntimeError, match="unexpected control failure"):
+        run('[{"unique_code":"a","is_completed":"false"}]')
+    assert calls[-1][1].startswith("/challenges/start?")
+    assert all(path != "/challenges/finish" for _, path in calls)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_valid_completion_finishes_once_and_reports_failure(lifecycle, fail, tmp_path):
+    run, calls = lifecycle
+    rc = run('[{"id":"a","is_completed":true}]', finish_error=fail)
+    assert (rc != 0) is fail
+    assert calls == [("GET", "/challenges"), ("POST", "/challenges/finish")]
+    audit = json.loads((tmp_path / "notes" / "_lifecycle.json").read_text())
+    assert audit["outcome"] == ("finish_failed" if fail else "finish_requested")
+
+
+def test_lifecycle_audit_replaces_symlink_without_writing_through(lifecycle, tmp_path):
+    run, _ = lifecycle
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    unrelated = tmp_path / "other"
+    unrelated.write_text("unchanged")
+    audit = notes / "_lifecycle.json"
+    audit.symlink_to(unrelated)
+    assert run("[]") != 0
+    assert unrelated.read_text() == "unchanged"
+    assert not audit.is_symlink()
+    assert json.loads(audit.read_text())["outcome"] == "startup_unavailable"
+
+
+def test_worker_protocol_reserves_attempt_lifecycle_for_driver():
+    prompt = (HOSTED / "prompt.md").read_text()
+    assert "/challenges/finish" not in prompt
+    assert "/challenges/close" not in prompt
+    assert "Only the driver may finish" in prompt
+    assert "final-report.md" not in prompt
 
 
 def test_entries_accepts_list_and_wrapped_shapes(driver):
@@ -64,6 +140,10 @@ def test_challenge_accessors_handle_aliases(driver):
 def test_completed_uses_flag_or_count(driver):
     assert driver._completed({"is_completed": True}) is True
     assert driver._completed({"isCompleted": True}) is True
+    assert driver._completed({"isCompleted": "false"}) is False
+    assert driver._completed({"correct_flag_count": 1}) is False
+    assert driver._completed({"correct_flag_count": True, "flag_count": 1}) is False
+    assert driver._completed({"correctFlagCount": "2", "flagCount": "2"}) is True
     assert driver._completed({"correct_flag_count": 1, "flag_count": 1}) is True
     assert driver._completed({"correct_flag_count": 0, "flag_count": 2}) is False
     assert driver._completed({}) is False
@@ -81,6 +161,64 @@ def test_brief_names_the_challenge_and_hides_tokens(driver):
     assert "`c1`" in text
     assert "10.0.0.1" in text
     assert "secret" not in text
+
+
+def test_worker_brief_and_logs_hide_secrets(driver, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "synthetic-private-value")
+    for name in ("_families", "_board", "_commander", "sample"):
+        (tmp_path / f"{name}.md").write_text(f"flag{{hidden-{name}}} synthetic-private-value")
+    info = {"env": [{"apiKey": "hidden-key", "Authorization": "hidden-auth",
+                     "password": "hidden-password", "host": "ok.invalid",
+                     "echo": "synthetic-private-value"}]}
+    brief = driver._brief({"unique_code": "sample"}, info)
+    driver._log("synthetic-private-value flag{hidden-log}")
+    assert "ok.invalid" in brief
+    combined = brief + capsys.readouterr().out
+    assert "hidden-" not in combined
+    assert "synthetic-private-value" not in combined
+
+
+def test_solver_error_does_not_echo_body_or_query(driver, monkeypatch):
+    monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "synthetic-private-value")
+
+    def deny(request, timeout):
+        assert "Authorization" in request.unredirected_hdrs
+        assert "Benchmark_token" in request.unredirected_hdrs
+        raise driver.urllib.error.HTTPError(
+            request.full_url, 409, "conflict", {}, io.BytesIO(b"private-body")
+        )
+
+    monkeypatch.setattr(driver._solver_opener, "open", deny)
+    with pytest.raises(driver.SolverError) as failure:
+        driver._solver_raw("GET", "/challenges?value=private-query")
+    assert "private" not in str(failure.value)
+    assert driver._is_capacity_error(failure.value)
+
+
+def test_solver_rejects_oversized_response_and_redirects(driver, monkeypatch):
+    monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "synthetic-private-value")
+    monkeypatch.setattr(driver, "MAX_SOLVER_RESPONSE_BYTES", 16)
+    monkeypatch.setattr(
+        driver._solver_opener, "open", lambda request, timeout: io.BytesIO(b"x" * 17)
+    )
+    with pytest.raises(driver.SolverError, match="response too large"):
+        driver._solver_raw("GET", "/challenges")
+    redirects = [
+        handler for handler in driver._solver_opener.handlers
+        if isinstance(handler, driver.urllib.request.HTTPRedirectHandler)
+    ]
+    assert len(redirects) == 1
+    assert redirects[0].redirect_request(None, None, 302, "", {}, "http://other.invalid") is None
+
+
+def test_shared_excerpt_respects_tiny_limits(driver, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARENA_NOTES_DIR", str(tmp_path))
+    (tmp_path / "_board.md").write_text("private" * 80)
+    for limit in (0, 1, 10):
+        assert len(driver._read_shared_text("_board.md", limit, tail=True)) <= limit
 
 
 def test_solver_url_adds_the_openapi_prefix(driver):
@@ -222,6 +360,19 @@ def test_worker_handoff_state_defaults_and_reset(driver):
     assert worker.pending is None
     assert worker.settled is False
     assert worker.session_turns == 0
+
+
+def test_rpc_discards_entire_oversize_line_and_resumes(driver, monkeypatch):
+    monkeypatch.setattr(driver, "MAX_RPC_LINE_BYTES", 8, raising=False)
+    rpc = driver.PiRpc.__new__(driver.PiRpc)
+    rpc.buffer = b""
+    rpc.discard_partial = False
+    assert rpc._consume(b"a" * 9) == []
+    assert rpc.buffer == b""
+    assert rpc._consume(b"{}") == []
+    assert rpc._consume(b"{}\nvalid\n123456789\nok\n") == [b"valid", b"ok"]
+    assert rpc._consume(b"abc") == []
+    assert rpc._consume(b"d\n") == [b"abcd"]
 
 
 def test_read_available_splits_partial_lines(driver, tmp_path):
@@ -1227,6 +1378,50 @@ def test_digest_publication_replaces_the_old_file(driver, tmp_path, monkeypatch)
     assert (tmp_path / "_commander.md").read_text() == "new digest"
     assert (tmp_path / "._commander.md.tmp").read_text() == "unrelated note"
     assert list(tmp_path.glob(".commander-*.tmp")) == []
+
+
+def test_incomplete_commander_order_never_replaces_queue(driver, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(
+        driver.commander, "call_model", lambda *args: '{"families":[],"priority":["c2"]}'
+    )
+    monkeypatch.setattr(driver.commander, "reorder_entries", lambda queue, priority: [])
+    rc, calls, _ = _drive(
+        driver, monkeypatch, tmp_path, entries=[_challenge("c1"), _challenge("c2")],
+        wall=2, solve_after_poll=("c1", 2),
+        env={"ARENA_PARALLEL": 1, "MODEL_BASE_URL": "http://model.invalid",
+             "MODEL_API_KEY": "test-key", "MODEL_NAME": "test-model"},
+        module={"COMMANDER_ENABLED": True, "POLL_SECONDS": 0.1,
+                "COMMANDER_INTERVAL_SECONDS": 600, "COMMANDER_TIMEOUT_SECONDS": 1},
+    )
+    assert rc == 0
+    assert [call[1] for call in calls if call[0] == "start"] == ["c1", "c2"]
+    assert "pending entries changed" in capsys.readouterr().out
+    assert not (tmp_path / "notes" / "_commander.md").exists()
+
+
+def test_commander_deadline_discards_late_result_without_overlap(
+    driver, monkeypatch, tmp_path, capsys
+):
+    calls = []
+
+    def slow_call(*args):
+        calls.append(time.monotonic())
+        time.sleep(0.5)
+        return '{"families":[],"priority":["c1"]}'
+
+    monkeypatch.setattr(driver.commander, "call_model", slow_call)
+    rc, _, _ = _drive(
+        driver, monkeypatch, tmp_path, entries=[_challenge("c1")], wall=2,
+        env={"ARENA_PARALLEL": 1, "MODEL_BASE_URL": "http://model.invalid",
+             "MODEL_API_KEY": "test-key", "MODEL_NAME": "test-model"},
+        module={"COMMANDER_ENABLED": True, "COMMANDER_INTERVAL_SECONDS": 0.05,
+                "COMMANDER_TIMEOUT_SECONDS": 0.1},
+    )
+    assert rc == 0 and len(calls) == 1
+    assert "commander deadline" in capsys.readouterr().out
+    assert not (tmp_path / "notes" / "_commander.md").exists()
+    audit = json.loads((tmp_path / "notes" / "_lifecycle.json").read_text())
+    assert audit["commander_timeout"] is True
 
 
 def test_commander_runs_off_loop_and_writes_a_bounded_digest(

@@ -54,12 +54,12 @@ class CommanderError(RuntimeError):
     pass
 
 
-class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, response, status, message, headers, target):
         return None
 
 
-_model_opener = urllib.request.build_opener(_RejectRedirects())
+_model_opener = urllib.request.build_opener(RejectRedirects())
 
 
 def redact(text: str, secret_values: Sequence[str] = ()) -> str:

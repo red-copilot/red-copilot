@@ -22,6 +22,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -59,6 +60,8 @@ MIN_WINDOW_SECONDS = 60
 MAX_TURNS = 2000
 MAX_WORKERS = 3
 MAX_RETRIES = 3
+LIST_RETRY_SECONDS = 5
+MAX_RPC_LINE_BYTES = 4 * 1024 * 1024
 # Conclude handoff: at ROTATE_SECONDS - CONCLUDE_SECONDS the worker is asked to
 # submit what it holds and write its four-section note, and is only killed once
 # it settles or its conclude deadline passes.
@@ -188,7 +191,8 @@ _DIRECTION_ORDER = ("e2e", "pwn", "vuln", "crypto", "reverse", "social", "ai", "
 
 
 def _log(message: str) -> None:
-    print(f"[arena] {message}", flush=True)
+    safe = commander.redact(message, _commander_secrets())
+    print(f"[arena] {safe}", flush=True)
 
 
 def _notes_dir() -> Path:
@@ -284,6 +288,10 @@ class SolverError(RuntimeError):
     pass
 
 
+_solver_opener = urllib.request.build_opener(commander.RejectRedirects())
+MAX_SOLVER_RESPONSE_BYTES = 4 * 1024 * 1024
+
+
 def _is_capacity_error(exc: SolverError) -> bool:
     """True when the platform still holds the slot the previous close released."""
     text = str(exc).casefold()
@@ -303,31 +311,40 @@ def _solver_raw(method: str, path: str) -> str:
     request = urllib.request.Request(
         _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], path),
         method=method,
-        headers={
-            "BENCHMARK_TOKEN": token,
-            "Authorization": f"Bearer {token}",
-            "content-type": "application/json",
-        },
+        headers={"content-type": "application/json"},
     )
+    request.add_unredirected_header("BENCHMARK_TOKEN", token)
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    endpoint = path.partition("?")[0]
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.read().decode("utf-8", "replace")
+        with _solver_opener.open(request, timeout=30) as response:
+            data = response.read(MAX_SOLVER_RESPONSE_BYTES + 1)
+            if len(data) > MAX_SOLVER_RESPONSE_BYTES:
+                raise SolverError("solver response too large")
+            return data.decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:200]
-        raise SolverError(f"{method} {path} -> HTTP {exc.code}: {detail}") from exc
+        limited = False
+        with exc, suppress(OSError):
+            limited = b"environment_limit" in exc.read(512).lower()
+        reason = " environment_limit" if limited else ""
+        raise SolverError(f"{method} {endpoint} -> HTTP {exc.code}{reason}") from None
     except (urllib.error.URLError, OSError) as exc:
-        raise SolverError(f"{method} {path} -> {type(exc).__name__}") from exc
+        raise SolverError(f"{method} {endpoint} -> {type(exc).__name__}") from None
 
 
-def _entries(body: Any) -> list[dict[str, Any]]:
+def _entry_list(body: Any) -> list[Any]:
     if isinstance(body, list):
-        return [item for item in body if isinstance(item, dict)]
+        return body
     if isinstance(body, dict):
         for key in ("items", "challenges", "data", "results"):
             value = body.get(key)
             if isinstance(value, list):
-                return [item for item in value if isinstance(item, dict)]
+                return value
     return []
+
+
+def _entries(body: Any) -> list[dict[str, Any]]:
+    return [item for item in _entry_list(body) if isinstance(item, dict)]
 
 
 def _first(entry: dict[str, Any], *keys: str, default: Any = None) -> Any:
@@ -368,9 +385,37 @@ def _correct(entry: dict[str, Any]) -> int:
 
 
 def _completed(entry: dict[str, Any]) -> bool:
-    if bool(_first(entry, "is_completed", "isCompleted", default=False)):
+    value = _first(entry, "is_completed", "isCompleted", default=False)
+    if str(value).strip().casefold() in {"true", "1"}:
         return True
-    return _correct(entry) >= _flag_total(entry)
+    # Display defaults (one flag, zero correct) cannot establish completion.
+    total = str(_first(entry, "flag_count", "flagCount", "flags"))
+    correct = str(_first(entry, "correct_flag_count", "correctFlagCount"))
+    if not all(n.isascii() and n.isdigit() for n in (total, correct)):
+        return False
+    try:
+        return 0 < int(total) <= int(correct)
+    except ValueError:
+        return False
+
+
+def _validated_snapshot(body: Any) -> list[dict[str, Any]]:
+    # Silently dropping a malformed row can make a live attempt look complete.
+    entries = _entries(body)
+    if not entries or len(entries) != len(_entry_list(body)):
+        raise SolverError("empty or malformed challenge list")
+    seen: set[str] = set()
+    for entry in entries:
+        raw = _first(entry, "unique_code", "uniqueCode", "id")
+        code = _code(entry)
+        if (
+            type(raw) not in (str, int) or not code or code in seen
+            or not code.isprintable() or code.strip() != code or "/" in code or "\\" in code
+            or code in {".", "..", "_board", "_commander", "_families", "final-report"}
+        ):
+            raise SolverError("invalid or duplicate challenge code")
+        seen.add(code)
+    return entries
 
 
 class Solver:
@@ -378,7 +423,7 @@ class Solver:
 
     def challenges(self) -> list[dict[str, Any]]:
         body = json.loads(_solver_raw("GET", "/challenges") or "{}")
-        return _entries(body)
+        return _validated_snapshot(body)
 
     def start(self, code: str) -> dict[str, Any]:
         # wait=0 returns the current state immediately; the worker polls
@@ -397,13 +442,15 @@ class Solver:
             _log(f"close {code} failed: {exc}")
 
 
-def _finish_attempt() -> None:
+def _finish_attempt() -> bool:
     """Best effort: the attempt window closes platform-side either way."""
     try:
         body = _solver_raw("POST", "/challenges/finish")
         _log(f"attempt finish requested ({len(body)} bytes returned)")
+        return True
     except (SolverError, KeyError) as exc:
         _log(f"attempt finish failed: {type(exc).__name__}")
+        return False
 
 
 # --------------------------------------------------------------------------
@@ -461,7 +508,10 @@ def _queue_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _read_notes(code: str) -> str:
     """Return the challenge's existing note, truncated for the brief."""
-    return _read_shared_text(f"{code}.md", MAX_NOTES_CHARS, marker="[note truncated for the brief]")
+    return _read_shared_text(
+        f"{code}.md", MAX_NOTES_CHARS, marker="[note truncated for the brief]",
+        redact_for_model=True,
+    )
 
 
 # The shared note index is bounded like the rest of the brief; it lists
@@ -482,7 +532,7 @@ def _read_shared_text(
     tail: bool = False,
     redact_for_model: bool = False,
 ) -> str:
-    if not name or Path(name).name != name or name in {".", ".."}:
+    if limit <= 0 or not name or Path(name).name != name or name in {".", ".."}:
         return ""
     try:
         directory = os.open(_notes_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
@@ -494,7 +544,7 @@ def _read_shared_text(
                     return ""
                 # Read an extra flag-length of overlap before selecting a tail
                 # excerpt, so redaction can see a flag crossing the excerpt edge.
-                byte_limit = 4 * limit + (1024 if tail and redact_for_model else 0)
+                byte_limit = 4 * limit + (1024 if redact_for_model else 0)
                 offset = max(0, info.st_size - byte_limit) if tail else 0
                 if offset:
                     os.lseek(handle.fileno(), offset, os.SEEK_SET)
@@ -507,6 +557,7 @@ def _read_shared_text(
     truncated = bool(offset) or len(data) > byte_limit or len(text) > limit
     if redact_for_model:
         text = commander.redact(text, _commander_secrets())
+        truncated = truncated or len(text) > limit
     if not truncated:
         return text
     if complete_only:
@@ -514,20 +565,36 @@ def _read_shared_text(
     if not tail:
         return text[:limit].rstrip() + "\n" + marker
     marker = "[earlier content omitted]\n"
-    body_limit = max(0, limit - len(marker))
+    if limit <= len(marker):
+        return ""
+    body_limit = limit - len(marker)
     return marker + text[-body_limit:].lstrip()
 
 
 def _write_commander_digest(digest: str) -> None:
+    _publish_note("_commander.md", digest)
+
+
+def _record_lifecycle(outcome: str, commander_timeout: bool = False) -> None:
+    # Diagnostic only. Workers share this directory. Never use it to resume,
+    # evaluate progress or authorize a platform operation.
+    summary = {"outcome": outcome, "commander_timeout": commander_timeout}
+    try:
+        _publish_note("_lifecycle.json", json.dumps(summary) + "\n")
+    except OSError as exc:
+        _log(f"lifecycle summary unavailable: {type(exc).__name__}")
+
+
+def _publish_note(name: str, text: str) -> None:
     directory = os.open(_notes_dir(), os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
-    temporary = f".commander-{uuid.uuid4().hex}.tmp"
+    temporary = f".{Path(name).stem.lstrip('_')}-{uuid.uuid4().hex}.tmp"
     try:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
         descriptor = os.open(temporary, flags, 0o600, dir_fd=directory)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(digest)
-            os.replace(temporary, "_commander.md", src_dir_fd=directory, dst_dir_fd=directory)
+                handle.write(text)
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             with suppress(FileNotFoundError):
                 os.unlink(temporary, dir_fd=directory)
@@ -599,14 +666,29 @@ def _initial_prompt() -> str:
         "",
         "## Driver-managed assignment",
         "The driver runs up to three workers, each owns exactly one challenge, and "
-        "the driver starts and closes the challenge environments. Do not start or "
-        "close other challenges, and do not switch challenges on your own: when the "
+        "the driver starts and closes the challenge environments. Never finish the "
+        "attempt, start or close challenges, or switch challenges on your own. When the "
         "driver wants you elsewhere it stops this worker.",
         "",
         "Begin now: work the challenge assigned below. Do not ask questions; no human "
         "will answer.",
     ]
     return "\n".join(sections)
+
+
+def _safe_start_info(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_safe_start_info(item) for item in value]
+    if isinstance(value, dict):
+        hidden = ("token", "authorization", "apikey", "secret", "password", "cookie", "credential")
+        return {
+            key: _safe_start_info(item)
+            for key, item in value.items()
+            if not any(part in key.casefold().replace("_", "").replace("-", "") for part in hidden)
+        }
+    if isinstance(value, str):
+        return commander.redact(value, _commander_secrets())
+    return value
 
 
 def _brief(
@@ -660,7 +742,7 @@ def _brief(
                 *[f"- {row}" for row in shared],
             ]
         )
-    family = _read_shared_text("_families.md", MAX_FAMILY_CHARS, tail=True)
+    family = _read_shared_text("_families.md", MAX_FAMILY_CHARS, tail=True, redact_for_model=True)
     if family:
         lines.extend(
             [
@@ -671,7 +753,7 @@ def _brief(
                 family,
             ]
         )
-    board = _read_shared_text("_board.md", MAX_BOARD_CHARS, tail=True)
+    board = _read_shared_text("_board.md", MAX_BOARD_CHARS, tail=True, redact_for_model=True)
     if board:
         lines.extend(
             [
@@ -681,7 +763,8 @@ def _brief(
             ]
         )
     commander_digest = (
-        _read_shared_text("_commander.md", COMMANDER_DIGEST_CHARS) if COMMANDER_ENABLED else ""
+        _read_shared_text("_commander.md", COMMANDER_DIGEST_CHARS, redact_for_model=True)
+        if COMMANDER_ENABLED else ""
     )
     if commander_digest:
         lines.extend(
@@ -691,11 +774,7 @@ def _brief(
                 commander_digest,
             ]
         )
-    safe = {
-        key: value
-        for key, value in start_info.items()
-        if "token" not in key.lower() and key.lower() not in {"authorization"}
-    }
+    safe = _safe_start_info(start_info)
     if safe:
         lines.append(
             "- start response: " + json.dumps(safe, ensure_ascii=False)[:800]
@@ -821,11 +900,12 @@ class PiRpc:
     def __init__(self, slot: int) -> None:
         self.slot = slot
         self.buffer = b""
+        self.discard_partial = False
         self.process = subprocess.Popen(
             pi_args(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=None,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
             bufsize=0,
         )
@@ -864,7 +944,8 @@ class PiRpc:
             return []
         fd = stream.fileno()
         chunks: list[bytes] = []
-        while True:
+        # Return control to the deadline checks even under continuous output.
+        for _ in range(8):
             ready, _, _ = select.select([fd], [], [], 0)
             if not ready:
                 break
@@ -875,25 +956,40 @@ class PiRpc:
             if not chunk:
                 break
             chunks.append(chunk)
-        if chunks:
-            self.buffer += b"".join(chunks)
-        lines, self.buffer = _split_lines(self.buffer)
-        return lines
+        return self._consume(b"".join(chunks)) if chunks else []
+
+    def _consume(self, data: bytes) -> list[bytes]:
+        if self.discard_partial:
+            _, boundary, data = data.partition(b"\n")
+            if not boundary:
+                return []
+            self.discard_partial = False
+        lines, self.buffer = _split_lines(self.buffer + data)
+        if len(self.buffer) > MAX_RPC_LINE_BYTES:
+            self.buffer = b""
+            self.discard_partial = True
+        return [line for line in lines if len(line) <= MAX_RPC_LINE_BYTES]
 
     def close(self) -> None:
-        if self.process.poll() is not None:
-            return
         try:
-            os.killpg(os.getpgid(self.process.pid), signal.SIGTERM)
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            self.process.wait(timeout=20)
-        except subprocess.TimeoutExpired:
+            if self.process.poll() is not None:
+                return
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.process.pid, signal.SIGTERM)
             try:
-                os.killpg(os.getpgid(self.process.pid), signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+                self.process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    _log(f"worker {self.slot} still running after kill")
+        finally:
+            for pipe in (self.process.stdin, self.process.stdout):
+                if pipe is not None:
+                    with suppress(OSError):
+                        pipe.close()
 
 
 class Worker:
@@ -1005,12 +1101,9 @@ def main() -> int:
     # returned. Control calls share one thread, so they still reach the
     # platform one at a time, in the order issued, exactly as the blocking
     # loop sent them; the read-only progress poll has its own thread.
-    control = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    polls = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    solver_root = _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], "")
     _log(
         f"driver starting; parallel {parallel}; rotate {int(rotate_seconds)}s; "
-        f"conclude {int(conclude_seconds)}s; solver {solver_root}"
+        f"conclude {int(conclude_seconds)}s"
     )
 
     entries: list[dict[str, Any]] = []
@@ -1020,7 +1113,12 @@ def main() -> int:
             break
         except (SolverError, json.JSONDecodeError) as exc:
             _log(f"challenge list unavailable ({attempt}/5): {exc}")
-            time.sleep(5)
+            if attempt < 5:
+                time.sleep(LIST_RETRY_SECONDS)
+    if not entries or time.monotonic() >= deadline:
+        _log("startup incomplete; leaving attempt open")
+        _record_lifecycle("startup_unavailable")
+        return 1
     challenge_directions = {
         _code(entry): _classify_and_score(entry)[1]
         for entry in entries
@@ -1043,8 +1141,11 @@ def main() -> int:
     ran = False
 
     start_retry_at: dict[str, float] = {}
-    commander_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    control = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    polls = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     commander_future: concurrent.futures.Future | None = None
+    commander_deadline = 0.0
+    commander_expired = False
     commander_last = time.monotonic()
     commander_unavailable_logged = False
     commander_refresh_requested = False
@@ -1109,7 +1210,10 @@ def main() -> int:
 
     def start_commander(now: float) -> None:
         nonlocal commander_future, commander_last, commander_unavailable_logged
-        if not COMMANDER_ENABLED or commander_future is not None or not entries:
+        nonlocal commander_deadline
+        if not COMMANDER_ENABLED or commander_expired or now >= deadline:
+            return
+        if commander_future is not None or not entries:
             return
         base = os.environ.get("MODEL_BASE_URL", "").strip()
         key = os.environ.get("MODEL_API_KEY", "").strip()
@@ -1131,14 +1235,38 @@ def main() -> int:
             secret_values=_commander_secrets(),
         )
         commander_last = now
-        commander_future = commander_pool.submit(
-            commander.call_model, prompt, base, key, model, COMMANDER_TIMEOUT_SECONDS
-        )
+        commander_deadline = min(deadline, now + COMMANDER_TIMEOUT_SECONDS)
+        result: concurrent.futures.Future = concurrent.futures.Future()
+
+        def request() -> None:
+            try:
+                raw = commander.call_model(prompt, base, key, model, COMMANDER_TIMEOUT_SECONDS)
+            except Exception as exc:  # noqa: BLE001 - delivered to the driver
+                result.set_exception(exc)
+            else:
+                result.set_result(raw)
+
+        # Socket timeouts bound individual reads only. A stalled advisory call
+        # must not hold up interpreter shutdown or be replaced while still live.
+        try:
+            threading.Thread(target=request, name="arena-commander", daemon=True).start()
+        except RuntimeError:
+            _log("commander thread unavailable")
+            return
+        commander_future = result
         _log("commander plan requested")
 
     def apply_commander_plan() -> None:
-        nonlocal commander_future, commander_refresh_requested
-        if commander_future is None or not commander_future.done():
+        nonlocal commander_future, commander_refresh_requested, commander_expired
+        if commander_future is None:
+            return
+        if time.monotonic() >= commander_deadline:
+            commander_expired = True
+            commander_refresh_requested = False
+            commander_future = None
+            _log("commander deadline exceeded; disabling advice for this attempt")
+            return
+        if not commander_future.done():
             return
         future = commander_future
         commander_future = None
@@ -1165,6 +1293,9 @@ def main() -> int:
             _log("commander plan rejected")
             return
         pending = commander.reorder_entries(queue, plan.priority)
+        if sorted(map(id, pending)) != sorted(map(id, queue)):
+            _log("commander plan rejected: pending entries changed")
+            return
         try:
             _write_commander_digest(commander.build_digest(plan))
         except OSError as exc:
@@ -1178,6 +1309,8 @@ def main() -> int:
 
     def spawn(slot: int) -> bool:
         """Pick the next challenge for a slot and queue its start off the loop."""
+        if time.monotonic() >= deadline:
+            return False
         attempts = 0
         limit = len(queue)
         while queue and attempts < limit:
@@ -1262,7 +1395,7 @@ def main() -> int:
                 continue
             workers[slot] = Worker(slot, entry, agent)
             ran = True
-            _log(f"worker {slot} -> {code} ({_name(entry)})")
+            _log(f"worker {slot} -> {code}")
 
     def requeue(worker: Worker, front: bool = False, *, failed: bool = False) -> None:
         """Return a challenge to the queue.
@@ -1343,14 +1476,16 @@ def main() -> int:
         requeue(done)
         spawn(worker.slot)
 
-    for slot in range(parallel):
-        spawn(slot)
-
     progress_poll: concurrent.futures.Future | None = None
     last_poll = time.monotonic()
-    attempt_finish_future: concurrent.futures.Future | None = None
+    outcome = "driver_error"
     try:
+        for slot in range(parallel):
+            spawn(slot)
         while workers or starting or queue or commander_waiting_slots:
+            if time.monotonic() >= deadline:
+                _log("window nearly elapsed; closing the attempt")
+                break
             settle_starts()
             apply_commander_plan()
             if commander_future is None:
@@ -1370,23 +1505,24 @@ def main() -> int:
                 and now - commander_last >= COMMANDER_INTERVAL_SECONDS
             ):
                 start_commander(now)
-            if now >= deadline:
-                _log("window nearly elapsed; closing the attempt")
-                break
             fds: dict[int, int] = {}
             for slot, worker in workers.items():
                 stream = worker.agent.process.stdout
                 if stream is not None:
                     fds[stream.fileno()] = slot
+            wake = min(deadline, commander_deadline) if commander_future else deadline
+            remaining = max(0.0, wake - time.monotonic())
             if not fds:
                 # No worker stream to read yet; pace the retry loop.
-                time.sleep(0.2)
+                time.sleep(min(0.2, remaining))
                 ready = []
             else:
                 # A short timeout while a start is in flight, so a started
                 # challenge is not left waiting behind a quiet worker.
                 timeout = 0.2 if starting else 5.0
-                ready = select.select(list(fds), [], [], timeout)[0]
+                ready = select.select(list(fds), [], [], min(timeout, remaining))[0]
+            if time.monotonic() >= deadline:
+                continue
             for fd in ready:
                 slot = fds.get(fd)
                 worker = workers.get(slot) if slot is not None else None
@@ -1400,17 +1536,16 @@ def main() -> int:
                     if worker.warned:
                         _log(f"worker {slot} output resumed")
                         worker.warned = False
-                    # The platform reads stdout; keep it a plain mirror of Pi's stream.
-                    sys.stdout.write(line + "\n")
-                    sys.stdout.flush()
+                    # Worker messages can contain tool output and credentials.
                     try:
                         event = json.loads(line)
-                    except json.JSONDecodeError:
+                    except (ValueError, RecursionError):
                         continue
                     if not isinstance(event, dict):
                         continue
                     if event.get("type") != "agent_settled":
                         continue
+                    print('{"type":"agent_settled"}', flush=True)
                     worker.settled = True
                     if worker.pending:
                         finish_handoff(worker)
@@ -1535,22 +1670,21 @@ def main() -> int:
                 if ran
                 else "no worker could be started; closing the attempt"
             )
-        # Queued behind any close issued above, so every environment is
-        # released before the attempt itself is.
-        attempt_finish_future = control.submit(_finish_attempt)
+        # Stop workers before asking the platform to close the attempt.
+        for slot in list(workers):
+            _stop_worker(workers, slot)
+        # The request stays behind all previously queued control calls.
+        finished = control.submit(_finish_attempt).result()
+        outcome = "finish_requested" if finished else "finish_failed"
+        return 0 if finished else 1
     finally:
         for worker in list(workers.values()):
             worker.agent.close()
-        if attempt_finish_future is None:
-            # A driver-side exception must not leave the platform attempt live.
-            attempt_finish_future = control.submit(_finish_attempt)
-        # The queued closes and the finish request still reach the platform.
+        # Cleanup must never issue an irreversible finish after a driver fault.
         control.shutdown(wait=True)
         polls.shutdown(wait=False)
-        # A commander call is optional advice; never hold the attempt open for it.
-        commander_pool.shutdown(wait=False)
+        _record_lifecycle(outcome, commander_expired)
         _log("agent stopped")
-    return 0
 
 
 if __name__ == "__main__":
