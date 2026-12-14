@@ -261,6 +261,19 @@ def reorder_entries(
     return ordered
 
 
+def _chat_url(base_url: str) -> str:
+    """Join the OpenAI-compatible endpoint, appending /v1 when it is missing.
+
+    The entrypoint already appends /v1 before handing the address to Pi, so a
+    mapped base without it works for the workers; the commander used the raw
+    value and posted to a path the gateway does not serve.
+    """
+    base = base_url.rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    return base + "/chat/completions"
+
+
 def call_model(
     prompt: str,
     base_url: str,
@@ -269,7 +282,7 @@ def call_model(
     timeout: float,
 ) -> str:
     """One bounded OpenAI-compatible chat request; raise on any failure."""
-    url = base_url.rstrip("/") + "/chat/completions"
+    url = _chat_url(base_url)
     payload = {
         "model": model,
         "temperature": 0,

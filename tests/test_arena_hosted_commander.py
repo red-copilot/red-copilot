@@ -166,6 +166,46 @@ def test_call_model_parses_a_chat_completion(monkeypatch) -> None:
     assert text == '{"families": [], "priority": []}'
 
 
+def test_call_model_normalizes_the_base_url_to_v1(monkeypatch) -> None:
+    """An OpenAI-compatible base without /v1 must still reach /v1/chat/completions.
+
+    The entrypoint appends /v1 before handing the address to Pi; the commander
+    used the raw environment value, so a mapped base without /v1 worked for the
+    workers and 404'd for the commander.
+    """
+    commander = _load()
+    seen: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open(request, timeout):
+        seen.append(request.full_url)
+        return Response(
+            json.dumps({"choices": [{"message": {"content": "{}"}}]}).encode()
+        )
+
+    monkeypatch.setattr(commander._model_opener, "open", fake_open)
+    for base in (
+        "http://api.example.com",
+        "http://api.example.com/",
+        "http://api.example.com/v1",
+        "http://api.example.com/v1/",
+    ):
+        commander.call_model("prompt", base, "key", "model", 5)
+
+    assert seen == [
+        "http://api.example.com/v1/chat/completions",
+        "http://api.example.com/v1/chat/completions",
+        "http://api.example.com/v1/chat/completions",
+        "http://api.example.com/v1/chat/completions",
+    ]
+
+
 def test_call_model_reports_http_failure_without_a_body(monkeypatch) -> None:
     commander = _load()
 

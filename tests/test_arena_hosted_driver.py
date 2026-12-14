@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -1569,3 +1570,49 @@ def test_solved_worker_slot_is_released_when_commander_fails(
     output = capsys.readouterr().out
     assert "commander failed" in output
     assert "worker 0 -> c2" in output
+
+
+def _load_driver_with_env(**env: str):
+    """Import a fresh driver module under the given environment."""
+    saved = {key: os.environ.get(key) for key in env}
+    try:
+        os.environ.update(env)
+        spec = importlib.util.spec_from_file_location("arena_hosted_agent_env", DRIVER)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["arena_hosted_agent_env"] = module
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def test_invalid_timing_environment_falls_back_instead_of_crashing() -> None:
+    """A garbled timing value must not stop the driver from importing.
+
+    These three constants were parsed with a bare float() at import time, so a
+    typo in the 夺旗猫 env form killed the container before it logged anything.
+    """
+    module = _load_driver_with_env(
+        ARENA_STALL_WARN_SECONDS="not-a-number",
+        ARENA_STALL_RESTART_SECONDS="",
+        ARENA_POLL_SECONDS="abc",
+    )
+    assert module.STALL_WARN_SECONDS == 180.0
+    assert module.STALL_RESTART_SECONDS == 600.0
+    assert module.POLL_SECONDS == 30.0
+
+
+def test_valid_timing_environment_is_still_honoured() -> None:
+    module = _load_driver_with_env(
+        ARENA_STALL_WARN_SECONDS="90",
+        ARENA_STALL_RESTART_SECONDS="300",
+        ARENA_POLL_SECONDS="10",
+    )
+    assert module.STALL_WARN_SECONDS == 90.0
+    assert module.STALL_RESTART_SECONDS == 300.0
+    assert module.POLL_SECONDS == 10.0

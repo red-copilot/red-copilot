@@ -42,6 +42,26 @@ import commander  # noqa: E402  (path setup must precede the import)
 PROMPT_FILE = Path(os.environ.get("ARENA_PROMPT_FILE", "/opt/arena/prompt.md"))
 HELP_FILE = Path(os.environ.get("CYBER_ARENA_HELP_SOURCE", "/challenge/cyber_arena_help.md"))
 MAX_PROMPT_CHARS = 120_000
+
+def _float_env(name: str, default: float) -> float:
+    """A finite positive float from the environment, or the default.
+
+    A typo in the 夺旗猫 env form must not stop the driver at import time; the
+    value is a tuning knob, not a contract.
+    """
+    try:
+        value = float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) and value > 0 else default
+
+
+def _int_env(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
 # How much of a challenge's note file is folded into the next worker's brief.
 MAX_NOTES_CHARS = 4_000
 MAX_PLAYBOOK_CHARS = 8_000
@@ -74,16 +94,16 @@ MAX_SESSION_RESTARTS = 3
 # The platform injects the API root; the solving API lives under this prefix.
 SOLVER_PREFIX = "/openapi/v1"
 # Operator-visible warning threshold for a silent worker stream.
-STALL_WARN_SECONDS = float(os.environ.get("ARENA_STALL_WARN_SECONDS", "180"))
+STALL_WARN_SECONDS = _float_env("ARENA_STALL_WARN_SECONDS", 180.0)
 # A worker silent this long is treated as stuck, not merely slow: every
 # command is supposed to be bounded, so 10 minutes of no stream output means
 # the process is holding a slot without making progress.
-STALL_RESTART_SECONDS = float(os.environ.get("ARENA_STALL_RESTART_SECONDS", "600"))
+STALL_RESTART_SECONDS = _float_env("ARENA_STALL_RESTART_SECONDS", 600.0)
 # A start failure is retried after this cooldown; a close may still be
 # settling, so retrying immediately only burns retries and drops the task.
 START_RETRY_SECONDS = 5.0
 # How often the driver reads the platform challenge list for progress.
-POLL_SECONDS = float(os.environ.get("ARENA_POLL_SECONDS", "30"))
+POLL_SECONDS = _float_env("ARENA_POLL_SECONDS", 30.0)
 # Bounded Harness commander (ADR 0004). It reads notes and asks the configured
 # model for family clusters and a queue priority; it never submits, verifies or
 # stops anything. One call at a time, off the loop.
@@ -209,20 +229,6 @@ def _knowledge_dir() -> str:
 
 def _playbook_dir() -> Path:
     return Path(os.environ.get("ARENA_PLAYBOOK_DIR", DEFAULT_PLAYBOOK_DIR))
-
-
-def _float_env(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, str(default)))
-    except ValueError:
-        return default
-
-
-def _int_env(name: str, default: int) -> int:
-    try:
-        return int(os.environ.get(name, str(default)))
-    except ValueError:
-        return default
 
 
 # Hard directions get more time before a rotation. The platform's environment
