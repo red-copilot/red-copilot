@@ -20,6 +20,16 @@ fi
 
 # Model connection: the 夺旗猫 env mapping writes these three names. The
 # protocol is OpenAI-compatible because every allowed provider exposes one.
+# Name the missing variables first so a hosted failure is diagnosable from the
+# container log instead of a bare exit code.
+missing=""
+for name in MODEL_BASE_URL MODEL_API_KEY MODEL_NAME; do
+    eval "value=\${$name:-}"
+    [ -n "${value}" ] || missing="${missing} ${name}"
+done
+if [ -n "${missing}" ]; then
+    echo "[arena] missing required model env:${missing}" >&2
+fi
 : "${MODEL_BASE_URL:?MODEL_BASE_URL must be mapped from the model provider}"
 : "${MODEL_API_KEY:?MODEL_API_KEY must be mapped from the model provider}"
 : "${MODEL_NAME:?MODEL_NAME must be mapped from the model provider}"
@@ -73,8 +83,11 @@ elif [ -n "${CYBER_ARENA_HELP_MARKDOWN:-}" ]; then
     printf '%s\n' "${CYBER_ARENA_HELP_MARKDOWN}" > /work/cyber_arena_help.md
     export CYBER_ARENA_HELP_SOURCE=/work/cyber_arena_help.md
 else
-    echo "[arena] no help document injected (file and env are both empty)" >&2
-    exit 2
+    # The solver protocol also ships inside the image; a missing platform
+    # document is not a reason to abandon the attempt.
+    echo "[arena] no help document injected; using the built-in protocol" >&2
+    printf '%s\n' "Cyber Arena hosted attempt. Use the solver API for the challenge list, statements, start/close and flag submission; submit each confirmed flag immediately." > /work/cyber_arena_help.md
+    export CYBER_ARENA_HELP_SOURCE=/work/cyber_arena_help.md
 fi
 
 # Parallel working set: the platform allows three challenge environments at

@@ -48,8 +48,11 @@ curl -sS -X POST -H "$H" -H 'content-type: application/json' \
   are the authoritative progress fields; `points` is the real value.
 - Start a challenge before its first submission; poll again while
   `container_status` is `pending`. Start is idempotent, so a retry is safe.
-- Read the statement and every handout before acting. Statements are only
-  readable through this API.
+- Read the statement and every handout before acting. The challenge list may
+  already carry the statement in `description`; when it does, that is the
+  statement. Handout endpoints (`/challenges/files`) exist on some deployments
+  and not others: try once, and if they return 404, work from the statement and
+  the target addresses you were given.
 - A repeated accepted flag returns `409 duplicate` and adds nothing — do not
   resubmit the same value. A `rejected` verdict is normal feedback: read the
   reason and try a different path.

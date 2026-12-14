@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -1616,3 +1617,123 @@ def test_valid_timing_environment_is_still_honoured() -> None:
     assert module.STALL_WARN_SECONDS == 90.0
     assert module.STALL_RESTART_SECONDS == 300.0
     assert module.POLL_SECONDS == 10.0
+
+
+def test_solver_roots_try_the_prefixed_root_then_the_bare_base(driver):
+    assert driver._solver_roots("http://h") == ["http://h/openapi/v1", "http://h"]
+    assert driver._solver_roots("http://h/") == ["http://h/openapi/v1", "http://h"]
+    assert driver._solver_roots("http://h/openapi/v1") == ["http://h/openapi/v1", "http://h"]
+    assert driver._solver_roots("http://h/openapi/v1/") == ["http://h/openapi/v1", "http://h"]
+
+
+def test_solver_raw_falls_back_on_404_and_keeps_the_working_root(
+    driver, monkeypatch
+):
+    """A hosted base that serves the routes without /openapi/v1 must still work.
+
+    The driver used to try one root only, so a base whose routes live at the
+    bare root failed the startup list and the attempt ended before any model
+    call.
+    """
+    monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "test-token")
+    monkeypatch.setattr(driver, "_SOLVER_ROOT", None, raising=False)
+    seen: list[str] = []
+
+    class Response(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_open(request, timeout):
+        seen.append(request.full_url)
+        if "/openapi/v1/" in request.full_url:
+            raise urllib.error.HTTPError(
+                request.full_url, 404, "not found", {}, io.BytesIO(b"404 page not found")
+            )
+        return Response(b'{"items": [{"unique_code": "c1"}]}')
+
+    monkeypatch.setattr(driver._solver_opener, "open", fake_open)
+    entries = driver.Solver().challenges()
+
+    assert [entry["unique_code"] for entry in entries] == ["c1"]
+    assert seen == [
+        "http://solver.invalid/openapi/v1/challenges",
+        "http://solver.invalid/challenges",
+    ]
+    # The working root is remembered for the rest of the attempt.
+    assert driver._SOLVER_ROOT == "http://solver.invalid"
+
+
+def test_solver_raw_does_not_fall_back_on_auth_failure(driver, monkeypatch):
+    """Only 404/405 means "wrong root"; a 401 must fail closed."""
+    monkeypatch.setenv("ARENA_SOLVER_BASE_URL", "http://solver.invalid")
+    monkeypatch.setenv("ARENA_SOLVER_TOKEN", "test-token")
+    monkeypatch.setattr(driver, "_SOLVER_ROOT", None, raising=False)
+    seen: list[str] = []
+
+    def fake_open(request, timeout):
+        seen.append(request.full_url)
+        raise urllib.error.HTTPError(
+            request.full_url, 401, "unauthorized", {}, io.BytesIO(b"no")
+        )
+
+    monkeypatch.setattr(driver._solver_opener, "open", fake_open)
+    try:
+        driver.Solver().challenges()
+    except driver.SolverError as exc:
+        assert "401" in str(exc)
+    else:
+        raise AssertionError("a 401 did not raise")
+    assert len(seen) == 1
+
+
+def test_flag_total_accepts_the_tssec_field_name(driver):
+    assert driver._flag_total({"flag_count": 2}) == 2
+    assert driver._flag_total({"total_flag_count": 3}) == 3
+    assert driver._flag_total({"totalFlagCount": 4}) == 4
+    assert driver._flag_total({}) == 1
+
+
+def test_entrypoint_does_not_abandon_the_attempt_without_a_help_document() -> None:
+    entrypoint = Path("docker/arena-hosted/entrypoint.sh").read_text(encoding="utf-8")
+    assert "no help document injected; using the built-in protocol" in entrypoint
+    # The missing-document branch must not exit; only the model vars are fatal.
+    help_branch = entrypoint.split("HELP_FILE=/challenge/cyber_arena_help.md", 1)[1]
+    help_branch = help_branch.split("# Parallel working set", 1)[0]
+    assert "exit 2" not in help_branch
+    assert "missing required model env" in entrypoint
+
+
+def test_points_accepts_the_tssec_total_score_field(driver):
+    assert driver._points({"points": 300}) == 300
+    assert driver._points({"total_score": 100}) == 100
+    assert driver._points({"totalScore": 200}) == 200
+    assert driver._points({}) == 0
+
+
+def test_brief_inlines_the_statement_from_the_challenge_list(driver):
+    entry = {
+        "unique_code": "web_sql_injection_01",
+        "description": "  通过 SQL 注入获取管理员凭证\n并读取 flag  ",
+        "flag_count": 2,
+    }
+    brief = driver._brief(entry, {})
+    assert "Statement from the challenge list" in brief
+    assert "通过 SQL 注入获取管理员凭证 并读取 flag" in brief
+
+
+def test_brief_bounds_a_huge_statement(driver):
+    entry = {"unique_code": "c1", "description": "x" * (driver.MAX_STATEMENT_CHARS * 3)}
+    brief = driver._brief(entry, {})
+    section = brief.split("## Statement from the challenge list", 1)[1]
+    assert len(section) < driver.MAX_STATEMENT_CHARS + 200
+    assert "…" in section
+
+
+def test_prompt_treats_files_endpoint_as_optional() -> None:
+    prompt = " ".join(Path("docker/arena-hosted/prompt.md").read_text(encoding="utf-8").split())
+    assert "may already carry the statement in `description`" in prompt
+    assert "exist on some deployments and not others" in prompt

@@ -65,6 +65,9 @@ def _int_env(name: str, default: int) -> int:
 # How much of a challenge's note file is folded into the next worker's brief.
 MAX_NOTES_CHARS = 4_000
 MAX_PLAYBOOK_CHARS = 8_000
+# The challenge list may carry the statement itself (TSecBench does); bound it
+# like every other piece of untrusted text folded into the brief.
+MAX_STATEMENT_CHARS = 4_000
 DEFAULT_NOTES_DIR = "/work/notes"
 DEFAULT_MATERIALS_DIR = "/work/materials"
 DEFAULT_KNOWLEDGE_DIR = "/opt/arena/knowledge"
@@ -304,38 +307,63 @@ def _is_capacity_error(exc: SolverError) -> bool:
     return "409" in text or "environment_limit" in text
 
 
+_SOLVER_ROOT: str | None = None
+
+
+def _solver_roots(base: str) -> list[str]:
+    """Candidate API roots: the documented prefix first, the bare base second.
+
+    The local evaluation platform serves the same routes under /openapi/v1; a
+    hosted sandbox may hand over a base that already carries the prefix, or one
+    that serves the routes directly. Only a 404/405 moves to the next candidate,
+    and the first root that answers is kept for the rest of the attempt.
+    """
+    root = base.rstrip("/")
+    if root.endswith(SOLVER_PREFIX):
+        return [root, root[: -len(SOLVER_PREFIX)]]
+    return [root + SOLVER_PREFIX, root]
+
+
 def _solver_url(base: str, path: str) -> str:
     """Join the injected API root with /openapi/v1 and the challenge path."""
-    root = base.rstrip("/")
-    if not root.endswith(SOLVER_PREFIX):
-        root += SOLVER_PREFIX
-    return root + path
+    return _solver_roots(base)[0] + path
 
 
 def _solver_raw(method: str, path: str) -> str:
+    global _SOLVER_ROOT
     token = os.environ["ARENA_SOLVER_TOKEN"]
-    request = urllib.request.Request(
-        _solver_url(os.environ["ARENA_SOLVER_BASE_URL"], path),
-        method=method,
-        headers={"content-type": "application/json"},
-    )
-    request.add_unredirected_header("BENCHMARK_TOKEN", token)
-    request.add_unredirected_header("Authorization", f"Bearer {token}")
+    base = os.environ["ARENA_SOLVER_BASE_URL"]
+    roots = [_SOLVER_ROOT] if _SOLVER_ROOT else _solver_roots(base)
     endpoint = path.partition("?")[0]
-    try:
-        with _solver_opener.open(request, timeout=30) as response:
-            data = response.read(MAX_SOLVER_RESPONSE_BYTES + 1)
-            if len(data) > MAX_SOLVER_RESPONSE_BYTES:
-                raise SolverError("solver response too large")
-            return data.decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        limited = False
-        with exc, suppress(OSError):
-            limited = b"environment_limit" in exc.read(512).lower()
-        reason = " environment_limit" if limited else ""
-        raise SolverError(f"{method} {endpoint} -> HTTP {exc.code}{reason}") from None
-    except (urllib.error.URLError, OSError) as exc:
-        raise SolverError(f"{method} {endpoint} -> {type(exc).__name__}") from None
+    last: SolverError | None = None
+    for index, root in enumerate(roots):
+        request = urllib.request.Request(
+            root + path,
+            method=method,
+            headers={"content-type": "application/json"},
+        )
+        request.add_unredirected_header("BENCHMARK_TOKEN", token)
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        try:
+            with _solver_opener.open(request, timeout=30) as response:
+                data = response.read(MAX_SOLVER_RESPONSE_BYTES + 1)
+                if len(data) > MAX_SOLVER_RESPONSE_BYTES:
+                    raise SolverError("solver response too large")
+                _SOLVER_ROOT = root
+                return data.decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            limited = False
+            with exc, suppress(OSError):
+                limited = b"environment_limit" in exc.read(512).lower()
+            reason = " environment_limit" if limited else ""
+            last = SolverError(f"{method} {endpoint} -> HTTP {exc.code}{reason}")
+            if exc.code in (404, 405) and index + 1 < len(roots):
+                _log(f"solver API returned {exc.code} for {root}{endpoint}; trying the next root")
+                continue
+            raise last from None
+        except (urllib.error.URLError, OSError) as exc:
+            raise SolverError(f"{method} {endpoint} -> {type(exc).__name__}") from None
+    raise last or SolverError(f"{method} {endpoint} -> no reachable solver root")
 
 
 def _entry_list(body: Any) -> list[Any]:
@@ -371,14 +399,26 @@ def _name(entry: dict[str, Any]) -> str:
 
 def _points(entry: dict[str, Any]) -> int:
     try:
-        return max(0, int(_first(entry, "points", "score", default=0) or 0))
+        value = _first(
+            entry, "points", "score", "total_score", "totalScore", default=0
+        )
+        return max(0, int(value or 0))
     except (TypeError, ValueError):
         return 0
 
 
 def _flag_total(entry: dict[str, Any]) -> int:
     try:
-        return max(1, int(_first(entry, "flag_count", "flagCount", "flags", default=1) or 1))
+        value = _first(
+            entry,
+            "flag_count",
+            "flagCount",
+            "total_flag_count",
+            "totalFlagCount",
+            "flags",
+            default=1,
+        )
+        return max(1, int(value or 1))
     except (TypeError, ValueError):
         return 1
 
@@ -526,6 +566,14 @@ def _read_notes(code: str) -> str:
 # The shared note index is bounded like the rest of the brief; it lists
 # filenames and directions only, never note contents.
 MAX_SHARED_NOTES = 12
+
+
+def _clip_text(text: str, limit: int) -> str:
+    """Collapse whitespace and bound a piece of untrusted text."""
+    collapsed = " ".join(text.split())
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[: limit - 1].rstrip() + "…"
 # The family digest and board are bounded, untrusted text. Workers consume
 # them as claims; the commander may summarize their technique for scheduling.
 MAX_FAMILY_CHARS = 3000
@@ -733,6 +781,17 @@ def _brief(
         lines.append(
             "- If this direction stalls, open `/opt/arena/knowledge/third-party/README.md` "
             "and read only the matching page and section; ignore install/download lines."
+        )
+    statement = _first(entry, "description", "statement", "task_description")
+    if isinstance(statement, str) and statement.strip():
+        lines.extend(
+            [
+                "",
+                "## Statement from the challenge list",
+                "- This platform exposes the statement directly; it overrides any "
+                "assumption about where the statement lives.",
+                _clip_text(statement.strip(), MAX_STATEMENT_CHARS),
+            ]
         )
     shared, families = _shared_notes(code, directions or {})
     if families:
