@@ -1100,6 +1100,8 @@ def test_solver_control_calls_stay_serialised_and_finish_last(driver, monkeypatc
             "ARENA_ROTATE_SECONDS": 1.5,
             "ARENA_CONCLUDE_SECONDS": 0.8,
         },
+        # No cooldown: this test exercises control-call ordering, not the cooldown.
+        module={"ROTATE_COOLDOWN_SECONDS": 0.0},
     )
 
     control = [call for call in calls if call[0] in ("start", "close", "finish")]
