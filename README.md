@@ -186,6 +186,13 @@ with `node:sqlite` on the audit host. The engine checks a private snapshot again
 Legacy runs use the Python reader for trace, progress and World exports.
 A consistent report does not authenticate the inputs or independently prove task success.
 
+## Offline CTF text puzzles · 离线文本题
+
+The independent [TypeScript text puzzle solver](examples/offline-ctf/README.md)
+runs on Linux with a local Python codec adapter. Try
+`./examples/offline-ctf/run.sh --demo` for six offline fixtures. It runs in a
+separate network namespace and has no connection to the hosted execution path.
+
 ## Control Loop · 控制闭环
 
 Red Harness keeps one control spine with two nested loops. The Agent owns the cognitive inner loop;

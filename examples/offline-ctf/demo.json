@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "challenges": [
+    {
+      "id": "layers",
+      "text": "NjY2YzYxNjc3YmU1YjE4MmU1YjE4MmU4YTdhM2U3YTA4MTdk",
+      "answerSha256": "9f067878754ebbc4b6ad01023769bacac6de179c1cfff613cdd2ab6dd45a035f"
+    },
+    {
+      "id": "mirror",
+      "text": "}ebeevz{SGP",
+      "answerSha256": "bc030895054e1a21b5f2be3f96c84f19854fd220643ffc5578cb0ad1dc414cba"
+    },
+    {
+      "id": "octets",
+      "text": "01100110 01101100 01100001 01100111 01111011 01100010 01101001 01110100 01110011 01111101",
+      "answerSha256": "5cc85ee46b500022e32c77ccd9d62e0fa7525abe06481ccadefbf12d9999011b"
+    },
+    {
+      "id": "digits",
+      "text": "102, 108, 97, 103, 123, 110, 117, 109, 98, 101, 114, 115, 125",
+      "answerSha256": "32739a6cec8932f8fa90107ffdc361161b2a7681aec99f17f688877378a3c6e0"
+    },
+    {
+      "id": "base32",
+      "text": "JRHUGQKMPNQWY4DIMFRGK5D5",
+      "answerSha256": "9feb64a3c20aca2be0033bc0547d822d6a0a7d2b08e9db629e12c5529856adc4",
+      "prefix": "LOCAL"
+    },
+    {
+      "id": "percent",
+      "text": "%66%6C%61%67%7B%6F%66%66%6C%69%6E%65%7D",
+      "answerSha256": "dee24ab621b50457ef031713b314861a43e00a3d1a4537b77e76f272108ab21f"
+    }
+  ]
+}

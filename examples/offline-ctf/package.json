@@ -1,0 +1,17 @@
+{
+  "name": "offline-ctf-text",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/cli.mts --format=esm --platform=node --bundle --target=node22 --outfile=agent.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "6.0.3",
+    "esbuild": "0.25.12"
+  }
+}
