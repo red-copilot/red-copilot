@@ -179,9 +179,12 @@ harness audit-run .harness/runs/run_...
 
 The command prints a JSON report with status `consistent`,
 `contradictory`, or `incomplete`; exit codes are 0, 1, and 2 respectively.
-Every run writes an append-only `trace.jsonl`; `harness audit-run` checks that the
-result, trace, progress, and World exports agree. A consistent report does not
-authenticate their sources or independently prove task success.
+For a run containing `core.db` or its WAL, the CLI calls the bundled
+[TypeScript integrity engine](docs/typescript-integrity.md). Install Node.js 22.18+
+with `node:sqlite` on the audit host. The engine checks a private snapshot against
+`result.json`. You can also run `npm run --silent audit -- RUN_DIRECTORY`.
+Legacy runs use the Python reader for trace, progress and World exports.
+A consistent report does not authenticate the inputs or independently prove task success.
 
 ## Control Loop · 控制闭环
 

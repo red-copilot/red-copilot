@@ -15,13 +15,19 @@ The project-wide engineering principles are in [first-principles.md](first-princ
 Diagrams of the current topology, control loop and trust boundary:
 [architecture-map.md](architecture-map.md).
 
-Harness is one deployable Python application, not a collection of microservices.
+The Python runtime ships with a [TypeScript offline integrity engine](typescript-integrity.md).
+The engine runs locally on demand and has no service endpoint.
 Modules are separated by responsibilities and explicit composition points.
 The single closed feedback loop that these modules form, the pruning rationale,
 the Agent-facing cognition layer and the agent-side architecture as a whole
 (adapter/session contracts, solver loop, world contracts, trust tiers, recovery)
 are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 
+- `integrity/` owns offline SQLite input checks, chain validation, accounting replay,
+  evidence checks and terminal comparison. It receives a directory path and returns
+  a versioned JSON report. No code on the control spine consumes this report.
+- `audit.py` validates engine responses, exposes the Python CLI contract and reads
+  legacy trace-only runs.
 - `runtime/`: application-level composition, solver initialization, run state.
 - `core/`: the single core spine. One append-only log, one effect-admission port, one typed
   evidence/verdict port, one pure stop law, one loop and one read model. It imports only the

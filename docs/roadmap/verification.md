@@ -26,7 +26,11 @@ Deliver: content-addressed artifact references, provenance and redaction, revisi
 Accept: audit flags missing evidence, mismatched verdicts and hash corruption; replay yields the same verdict history; no secrets persisted.
 State: implemented; audit treats the highest-revision verdict before terminal completion as authoritative and reports lower-revision verdicts as superseded (see `tests/test_audit.py`).
 
-Arena `audit-run` checks a bounded private snapshot of `core.db` and its committed WAL, verifies the hash chain, and compares the replayed terminal state, cost, score and submission counts with `result.json`. Diagnostic traces are optional for this path. See `tests/test_core_arena.py`.
+Arena `audit-run` uses the [TypeScript integrity engine](../typescript-integrity.md)
+to check a bounded private snapshot of `core.db` and its committed WAL, verify the
+hash chain, recheck evidence and compare replayed state, cost, score and submission
+counts with `result.json`. Diagnostic traces are optional for this path. Coverage
+lives in `tests/integrity/`, `tests/test_typescript_integrity.py` and `tests/test_core_arena.py`.
 
 ### VER-04 [x] P2 — Online/offline verifier parity
 Deliver: one verifier protocol for local tasks and benchmark adapters, sandboxed where required.

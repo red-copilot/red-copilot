@@ -7,15 +7,14 @@ import json
 import math
 import os
 import re
-import sqlite3
-from contextlib import closing
+import shutil
+import subprocess
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .core import CoreError, Effects, EventLog, build_view
 from .secureio import open_beneath, open_regular_file
 from .world.models import is_agent_actor
 
@@ -56,7 +55,7 @@ class _AuditInputError(Exception):
 def _add(
     issues: list[AuditIssue],
     code: str,
-    severity: str,
+    severity: Literal["error", "warning"],
     file: str,
     *,
     line: int | None = None,
@@ -326,102 +325,37 @@ def _add_if_diff(
         )
 
 
-def _input_identity(path: Path) -> tuple[int, int, int, int, int] | None:
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return None
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-
-
 def _audit_core(root: Path) -> AuditReport:
-    """Verify a bounded private snapshot so SQLite never writes beside the inputs."""
-    report = AuditReport(run_id=root.name or None, status="incomplete")
-    issues = report.issues
-    remaining = MAX_INPUT_BYTES
+    """Compatibility adapter. The TypeScript core owns the complete ledger audit."""
+    script = Path(__file__).resolve().with_name("integrity") / "engine.mjs"
+    node = shutil.which("node")
+    failure = AuditReport(run_id=root.name or None, status="incomplete")
+    if not node or not script.is_file():
+        _add(failure.issues, "audit_engine_unavailable", "warning", "core.db")
+        return failure
     try:
-        with TemporaryDirectory() as directory:
-            snapshot = Path(directory)
-            names = ("result.json", "core.db", "core.db-wal")
-            identities = {name: _input_identity(root / name) for name in names}
-            for name in names:
-                try:
-                    raw, metadata = _read(root / name, name, remaining)
-                except _AuditInputError as exc:
-                    if name == "core.db-wal" and exc.code == "missing_required_file":
-                        continue
-                    raise
-                report.inputs[name] = metadata
-                remaining -= len(raw)
-                if metadata["changed_during_read"]:
-                    _add(issues, "input_changed_during_read", "warning", name)
-                    return report
-                if name != "result.json":
-                    (snapshot / name).write_bytes(raw)
-                    continue
-                result = _json(raw, name, issues)
-                if result is None:
-                    return report
-                run_id = result.get("run_id")
-                if not isinstance(run_id, str) or not run_id:
-                    _add(issues, "run_id_missing", "warning", name, field="run_id")
-                    return report
-                report.run_id = run_id
-
-            for name in names:
-                if _input_identity(root / name) != identities[name]:
-                    _add(issues, "input_changed_during_read", "warning", name)
-                    return report
-            with closing(EventLog(snapshot / "core.db", run_id=run_id, read_only=True)) as log:
-                records = log.records(limit=MAX_TRACE_EVENTS + 1)
-                if len(records) > MAX_TRACE_EVENTS:
-                    _add(issues, "event_limit_exceeded", "warning", "core.db")
-                    return report
-                log.verify(records)
-                view = build_view(records, effects=Effects(log))
-    except _AuditInputError as exc:
-        _add(issues, exc.code, "warning", exc.file)
+        # A private parent also removes SQLite scratch files after a timeout.
+        with TemporaryDirectory() as scratch:
+            result = subprocess.run(
+                [str(Path(node).absolute()), str(script), str(root.absolute())],
+                cwd=scratch, env={"TMPDIR": scratch}, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False,
+            )
+        report = AuditReport.model_validate_json(result.stdout, strict=True)
+        if not set(AuditReport.model_fields).issubset(report.model_fields_set):
+            raise ValueError("missing report fields")
+        if report.status == "consistent" and (
+            report.issues or not report.run_id or not {"core.db", "result.json"} <= report.inputs.keys()
+            or report.counts.get("events", 0) < 3 or report.counts.get("objective_verdicts") != 1
+        ):
+            raise ValueError("unsupported consistency claim")
+        expected = {"consistent": 0, "contradictory": 1, "incomplete": 2}
+        if result.returncode != expected[report.status] or report.schema_version != SCHEMA_VERSION:
+            raise ValueError("invalid engine reply")
         return report
-    except OSError:
-        _add(issues, "input_read_error", "warning", "core.db")
-        return report
-    except (sqlite3.Error, CoreError, TypeError, ValueError, KeyError, RecursionError):
-        _add(issues, "invalid_core_ledger", "error", "core.db")
-        report.status = "contradictory"
-        return report
-
-    report.counts = {"events": view.event_count, "objective_verdicts": int(view.verdict is not None)}
-    if view.terminal_reason is None or view.verdict is None:
-        _add(issues, "core_run_unfinished", "warning", "core.db")
-        return report
-    if records[-1].kind != "run.terminal" or sum(r.kind == "run.terminal" for r in records) != 1:
-        _add(issues, "invalid_core_terminal", "error", "core.db")
-    submissions = [obs for obs in view.observations if obs.kind == "benchmark.submission"]
-    scores = [
-        obs.payload.get("score") for obs in view.observations
-        if obs.kind == "benchmark.evaluation" and obs.payload.get("success") is True
-    ]
-    success = view.objective_closed()
-    status = "solved" if success else "ended"
-    if view.terminal_reason == "harness_error":
-        status = "error"
-    expected = {
-        "status": status,
-        "success": success,
-        "reason": view.terminal_reason,
-        "terminal_reason": view.terminal_reason,
-        "verdict": str(view.verdict.status),
-        "metrics": view.charged.as_dict(),
-        "score": scores[-1] if scores else 0.0,
-        "submissions_attempted": len(submissions),
-        "submissions_accepted": sum(obs.payload.get("accepted") is True for obs in submissions),
-    }
-    for field, value in expected.items():
-        actual = result.get(field)
-        if type(actual) is not type(value) or not _same(actual, value):
-            _add(issues, "terminal_result_mismatch", "error", "result.json", field=field)
-    report.status = "contradictory" if issues else "consistent"
-    return report
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        _add(failure.issues, "audit_engine_failed", "warning", "core.db")
+        return failure
 
 
 def audit_run(run_dir: str | Path) -> AuditReport:
@@ -511,7 +445,8 @@ def audit_run(run_dir: str | Path) -> AuditReport:
             action_ids.add(data["tool_call_id"])
     for line, event in unique:
         kind = event.get("type")
-        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        raw_data = event.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
         if kind == "progress.updated" and isinstance(data.get("confirmed_fact"), str):
             counts["claims"] += 1
             _add(
@@ -816,19 +751,20 @@ def audit_run(run_dir: str | Path) -> AuditReport:
                     field="goals",
                 )
 
+    report_status: Literal["consistent", "contradictory", "incomplete"]
     if any(i.severity == "error" for i in issues):
-        status = "contradictory"
+        report_status = "contradictory"
     elif result is None or any(name not in raw_files for name in _REQUIRED) or issues:
-        status = "incomplete"
+        report_status = "incomplete"
     else:
-        status = "consistent"
+        report_status = "consistent"
     return AuditReport(
         run_id=(
             (result or {}).get("run_id")
             if isinstance((result or {}).get("run_id"), str)
             else root.name
         ),
-        status=status,
+        status=report_status,
         inputs=inputs,
         counts=counts,
         issues=issues,
