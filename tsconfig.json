@@ -20,6 +20,8 @@
   },
   "include": [
     "src/harness/integrity/**/*.mts",
-    "tests/integrity/**/*.mts"
+    "tests/integrity/**/*.mts",
+    "src/harness/offline/**/*.mts",
+    "tests/offline/**/*.mts"
   ]
 }

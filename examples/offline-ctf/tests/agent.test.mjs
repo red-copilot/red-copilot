@@ -55,7 +55,7 @@ test("demo runs disconnected with all expected answers", () => {
   assert.equal(run.status, 0, run.stderr);
   const report = JSON.parse(run.stdout);
   assert.equal(report.verified, 6);
-  assert.equal(report.stats.adapterStarts, 1);
+  assert.equal(report.stats.adapterStarts, 0);
   assert.deepEqual(report.results.flatMap(r => r.answers[0].steps),
     ["base64","hex","rot13","reverse","binary","decimal","base32","percent"]);
 });
@@ -73,7 +73,7 @@ test("identical inputs share transformations but never another puzzle's verifica
   const text = Buffer.from("flag{one} flag{two}").toString("base64");
   const report = run(["one","two","absent"].map((id) =>
     ({text, id, answerSha256:sha("flag{"+id+"}")})));
-  assert.equal(report.stats.adapterStarts, 1);
+  assert.equal(report.stats.adapterStarts, 0);
   assert.ok(report.stats.reusedTexts >= 2);
   assert.deepEqual(report.results.map(r => r.status), ["verified","verified","mismatch"]);
   assert.equal(report.results[0].answers[0].value, "flag{one}");
@@ -107,4 +107,35 @@ test("non-regular files, invalid UTF-8 and truncated JSON produce no answers", (
     assert.equal(result.status, 2);
     assert.equal(result.stdout.length, 0);
   }
+});
+
+test("the bundled text solver runs without permission to spawn a decoder", () => {
+  const entry = fileURLToPath(new URL("../agent.mjs", import.meta.url));
+  const fixture = fileURLToPath(new URL("../demo.json", import.meta.url));
+  const r = spawnSync(process.execPath, [
+    "--permission", "--allow-fs-read=" + entry, "--allow-fs-read=" + fixture, entry, "--demo",
+  ], {encoding:"utf8", timeout:5000});
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).verified, 6);
+});
+
+test("strict bytes, padding and Unicode checks reject partially valid input", () => {
+  const inputs = [
+    Buffer.from("flag{good}").toString("base64").slice(0, -1),
+    "102,108,97,103,123,321,125", "flag%7B%c0%af%7D", "flag\\u007b\\ud800\\u007d",
+    "flag%7B%00%7D", "<~uuuuu~>", "666c61677bff7d",
+  ];
+  for (const result of run(inputs.map((s, i) => puzzle(s, "p" + i))).results) {
+    assert.equal(result.status, "unsolved", result.id);
+  }
+});
+
+test("named HTML entities, percent literals and URL-safe Base64 retain Unicode", () => {
+  const inputs = [
+    "flag&lbrace;A&amp;B&rbrace;", "flag%7B75%🌟%7D",
+    Buffer.from("flag{🌟}").toString("base64url"), "flag\\x7B\\xe4\\xbd\\xa0\\x7D",
+  ];
+  const report = run(inputs.map((v,i) => puzzle(v,"s"+i)));
+  assert.deepEqual(report.results.map(r => r.answers[0].value),
+    ["flag{A&B}", "flag{75%🌟}", "flag{🌟}", "flag{你}"]);
 });

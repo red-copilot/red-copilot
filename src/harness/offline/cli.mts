@@ -1,0 +1,51 @@
+import {spawnSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {compare, ReportError, summarize} from "./metrics.mts";
+import {fullReport, readResult} from "./report.mts";
+
+const usage = `Usage: npm start -- COMMAND [ARGS]
+  solve [--measure] [--demo | FILE | - | --text FILE|-]   Isolated Linux text puzzles
+  report [--full] RUN_DIR                     Saved result summary or full report
+  compare RUN_DIR RUN_DIR [RUN_DIR ...]       Resource variation for one task
+  audit RUN_DIR                               SQLite ledger integrity check`;
+
+function* results(paths: string[]) {
+  for (const path of paths) yield readResult(path).result;
+}
+
+function main([command, ...args]: string[]): number {
+  if (!command || command === "--help" || command === "-h") {
+    process.stdout.write(usage + "\n");
+    return 0;
+  }
+  if (command === "solve" || (command === "audit" && args.length === 1)) {
+    // Keep the existing namespace launcher and standalone audit entry point.
+    // No task content is interpreted as a command or passed through a shell.
+    const solve = command === "solve";
+    const path = fileURLToPath(new URL(solve ? "../../../examples/offline-ctf/run.sh" :
+      "../integrity/engine.mjs", import.meta.url));
+    const child = spawnSync(solve ? path : process.execPath,
+      solve ? args : ["--disable-warning=ExperimentalWarning", path, ...args],
+      {env:{PATH:"/usr/bin:/bin", LANG:"C.UTF-8"}, stdio:"inherit"});
+    if (child.status === null) throw new ReportError("Offline entry point unavailable");
+    return child.status;
+  }
+  if (command === "report" && args.length === 2 && args[0] === "--full") {
+    process.stdout.write(fullReport(readResult(args[1]!)) + "\n");
+    return 0;
+  }
+  let output;
+  if (command === "report" && args.length === 1) output = summarize(readResult(args[0]!).result);
+  else if (command === "compare" && args.length >= 2 && args.length <= 32) output = compare(results(args));
+  else throw new ReportError(usage);
+  process.stdout.write(JSON.stringify(output, null, 2) + "\n");
+  return 0;
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
+  process.stderr.write(message + "\n");
+  process.exitCode = 2;
+}

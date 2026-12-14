@@ -1,11 +1,12 @@
 import {createHash} from "node:crypto";
 import type {Puzzle} from "./input.mts";
-import {Decoder} from "./codecs.mts";
+import {transform} from "./codecs.mts";
 import type {Step} from "./codecs.mts";
 
 const maxDepth = 5;
 const maxTexts = 48;
 type Path = Step["codec"][];
+type Status = "verified" | "mismatch" | "candidate" | "ambiguous" | "unsolved";
 type Answer = {value:string; steps:Path};
 type Text = {text:string; steps:Path};
 
@@ -43,7 +44,7 @@ class PuzzleState {
 
   report() {
     const answers = this.confirmed ? [this.confirmed] : Array.from(this.answers.values());
-    let status = "unsolved";
+    let status: Status = "unsolved";
     if (this.confirmed) status = "verified";
     else if (answers.length && this.puzzle.answerSha256) status = "mismatch";
     else if (answers.length > 1) status = "ambiguous";
@@ -53,7 +54,10 @@ class PuzzleState {
 }
 
 /** Compare all texts at the same depth before accepting an unverified candidate. */
-async function decodeBatch(puzzles: Puzzle[], decoder: Decoder) {
+export function solve(puzzles: readonly Puzzle[]) {
+  // Cache only transforms. Prefix, digest, visited set and answers stay per question.
+  const cache = new Map<string, Step[]>();
+  let reusedTexts = 0;
   const states = puzzles.map(p => new PuzzleState(p));
   type Item = Text & {state: PuzzleState};
   let layer: Item[] = states.map(state => ({state, text:state.puzzle.text, steps:[]}));
@@ -67,9 +71,14 @@ async function decodeBatch(puzzles: Puzzle[], decoder: Decoder) {
       break;
     }
     const next: Item[] = [];
-    const results = await decoder.transform(pending.map(item => item.text));
-    for (const [index, {state, steps}] of pending.entries()) {
-      for (const {text, codec} of results[index]!) {
+    for (const {state, steps, text:input} of pending) {
+      let choices = cache.get(input);
+      if (choices) reusedTexts++;
+      else {
+        choices = transform(input);
+        cache.set(input, choices);
+      }
+      for (const {text, codec} of choices) {
         if (state.seen.has(text)) continue;
         if (state.seen.size >= maxTexts) {
           state.limited = true;
@@ -81,16 +90,8 @@ async function decodeBatch(puzzles: Puzzle[], decoder: Decoder) {
     }
     layer = next;
   }
-  return states.map(s => s.report());
-}
-
-export async function solve(puzzles: Puzzle[]) {
-  const decoder = new Decoder();
-  try {
-    const results = await decodeBatch(puzzles, decoder);
-    const verified = results.filter(r => r.status === "verified").length;
-    return {version:1, total:results.length, verified, results, stats:decoder.stats};
-  } finally {
-    await decoder.close();
-  }
+  const results = states.map(s => s.report());
+  const verified = results.filter(r => r.status === "verified").length;
+  const stats = {adapterStarts:0, decodedTexts:cache.size, reusedTexts};
+  return {version:1, total:results.length, verified, results, stats};
 }

@@ -15,14 +15,23 @@ The project-wide engineering principles are in [first-principles.md](first-princ
 Diagrams of the current topology, control loop and trust boundary:
 [architecture-map.md](architecture-map.md).
 
-The Python runtime ships with a [TypeScript offline integrity engine](typescript-integrity.md).
-The engine runs locally on demand and has no service endpoint.
+The [TypeScript offline core](typescript-offline.md) owns text-puzzle computation,
+saved result presentation, resource comparisons and the [SQLite audit](typescript-integrity.md).
+The Python runtime owns live control and the authoritative write path. Offline commands
+have no service endpoint and cannot update a run.
 Modules are separated by responsibilities and explicit composition points.
 The single closed feedback loop that these modules form, the pruning rationale,
 the Agent-facing cognition layer and the agent-side architecture as a whole
 (adapter/session contracts, solver loop, world contracts, trust tiers, recovery)
 are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 
+- `offline/cli.mts` is the repository CLI. It calls the network-isolated text-puzzle
+  launcher and the standalone audit program through fixed entry points.
+- `offline/ctf/` owns text input, transformations and per-question digest checks. Its
+  compiled artifact runs with Node.js alone. It does not import the Harness control spine.
+- `offline/report.mts` and `offline/metrics.mts` read one bounded result at a time,
+  normalize resource fields and compare repeated runs of a single task. Python
+  `harness report` calls the full renderer without forwarding the host environment.
 - `integrity/` owns offline SQLite input checks, chain validation, accounting replay,
   evidence checks and terminal comparison. It receives a directory path and returns
   a versioned JSON report. No code on the control spine consumes this report.

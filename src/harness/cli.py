@@ -773,89 +773,28 @@ def gateway(
 def report(
     run_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
 ) -> None:
-    """Print a saved result bundle."""
-    result_path = run_dir / "result.json"
-    if not result_path.is_file():
-        typer.echo(f"missing {result_path}", err=True)
+    """Print the full saved result through the packaged TypeScript reader."""
+    import shutil
+    import subprocess
+
+    script = Path(__file__).resolve().with_name("offline") / "engine.mjs"
+    node = shutil.which("node")
+    if not node or not script.is_file():
+        typer.echo("Report requires Node.js 22.18+ and the bundled offline engine.", err=True)
         raise typer.Exit(code=2)
-    result = json.loads(result_path.read_text(encoding="utf-8"))
-    attribution = result.get("executor_summary")
-    if isinstance(attribution, list) and attribution:
-        typer.echo("executor attribution (prompt / provider / model):")
-        for entry in attribution:
-            if not isinstance(entry, dict):
-                continue
-            typer.echo(
-                "- {prompt} / {provider} / {model}: sessions={sessions} "
-                "submissions={submissions} completed={completed_sessions} "
-                "tokens={total_tokens}".format(
-                    prompt=entry.get("prompt") or "-",
-                    provider=entry.get("provider") or "-",
-                    model=entry.get("model") or "-",
-                    sessions=entry.get("sessions", 0),
-                    submissions=entry.get("submissions", 0),
-                    completed_sessions=entry.get("completed_sessions", 0),
-                    total_tokens=entry.get("total_tokens", 0),
-                )
-            )
-    metrics = result.get("metrics")
-    if isinstance(metrics, dict):
-        typer.echo(_format_metrics(metrics))
-    typer.echo(result_path.read_text(encoding="utf-8"))
-
-
-def _format_metrics(metrics: dict) -> str:
-    """Render the loop-health block a failing run is judged by.
-
-    Written for the questions the 2026-10-16 sweep review had to answer with
-    hand-written jq: did the run ever submit, how much of the wall clock did
-    tools hold, how much did the Harness talk at the Agent, and how large was
-    the final prompt.
-    """
-    attempted = metrics.get("submissions_attempted")
-    first_ms = metrics.get("first_submission_ms")
-    fraction = metrics.get("submitted_at_fraction")
-    if first_ms is None:
-        submitted = "submitted: never"
-    else:
-        submitted = f"submitted: first at {first_ms} ms"
-        if isinstance(fraction, (int, float)):
-            submitted += f" ({fraction:.2f} of the run)"
-    steers = metrics.get("steer_counts")
-    steer_text = (
-        ", ".join(f"{key}={value}" for key, value in sorted(steers.items()))
-        if isinstance(steers, dict) and steers
-        else "none recorded"
-    )
-    lines = [
-        "run metrics:",
-        f"- candidates attempted: {attempted if attempted is not None else 'unknown'}",
-        f"- {submitted}",
-        f"- steers delivered: {steer_text}",
-        "- tool time: {tool} ms over {calls} calls ({failures} failed)".format(
-            tool=metrics.get("tool_time_ms", 0),
-            calls=metrics.get("tool_calls", 0),
-            failures=metrics.get("tool_failures", 0),
-        ),
-        f"- final prompt size: {metrics.get('context_tokens_final', 0)} tokens",
-    ]
-    refusals = metrics.get("refusal_count")
-    if refusals:
-        reason = metrics.get("last_refusal_reason") or "unknown"
-        lines.append(f"- provider refusals: {refusals} (last: {reason})")
-    slow = metrics.get("slow_tool_calls")
-    if isinstance(slow, list) and slow:
-        lines.append("- slowest calls:")
-        for entry in slow:
-            if not isinstance(entry, dict):
-                continue
-            lines.append(
-                "  - {tool} {duration} ms".format(
-                    tool=entry.get("tool") or "?",
-                    duration=entry.get("duration_ms", 0),
-                )
-            )
-    return "\n".join(lines)
+    try:
+        completed = subprocess.run(
+            [str(Path(node).absolute()), str(script), "report", "--full", str(run_dir.absolute())],
+            cwd=script.parent, env={}, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        typer.echo("Could not run the TypeScript report reader.", err=True)
+        raise typer.Exit(code=2) from exc
+    if completed.returncode != 0 or not completed.stdout:
+        typer.echo("Could not read a valid result.json with the offline engine.", err=True)
+        raise typer.Exit(code=2)
+    typer.echo(completed.stdout.decode("utf-8"), nl=False)
 
 
 if __name__ == "__main__":

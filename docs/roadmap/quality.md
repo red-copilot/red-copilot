@@ -107,3 +107,17 @@ full suite 677 passed, with the 13 bubblewrap-gated verifier failures reproducin
 
 `ruff check .`; `pytest -q`; `pytest tests/test_architecture.py -q` after any module move; `harness validate`/`preflight` on touched fixtures; the hello smoke run. Docker and TSec paths run only in prepared environments and must be reported as unexecuted otherwise.
 
+
+### QA-04 follow-up · 2026-12-14
+
+The [offline TypeScript core](../typescript-offline.md) replaces the Python text
+decoder and the Python report renderer. A single dependency lock, strict type
+check and reproducible bundle checks cover the CLI, text solver and integrity
+reader. The standalone demo started one external decoder per batch at `51c86f2`
+and now starts zero. Twenty paired local runs of `./examples/offline-ctf/run.sh --demo`
+after one warm-up pair gave median elapsed times of 127 ms and 110 ms respectively,
+including namespace creation and Node startup. All six digest matches were
+unchanged. This measures local text processing only. Tests cover the no-child-process
+solver, malformed bytes, isolation of per-question answers, saved results and
+the Python compatibility entry point in `tests/offline/cli.test.mts`,
+`examples/offline-ctf/tests/agent.test.mjs` and `tests/test_cli_contract.py`.

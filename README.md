@@ -1,6 +1,6 @@
 ![Red Copilot — Security Engineering for the Agentic Era](https://raw.githubusercontent.com/red-copilot/.github/main/assets/red-copilot-banner.svg)
 
-# Red Harness · Python Runtime
+# Red Harness · TypeScript Offline Core and Python Runtime
 
 **A reproducible execution and evaluation runtime for security agents and benchmark tasks.**
 
@@ -25,6 +25,26 @@ Task / Benchmark → Harness Runtime → Isolated Agent → Target Environment
                          ↑                                  │
                          └──── World State ← Verifier ←─────┘
 ```
+
+## TypeScript offline core · TypeScript 离线核心
+
+Use Node.js 22.18+ from the repository root. The bundled programs need no install.
+The isolated puzzle launcher additionally requires Linux with user and network namespaces.
+
+```bash
+npm start --silent -- solve --demo
+npm start --silent -- report RUN_DIR
+npm start --silent -- compare RUN_A RUN_B RUN_C
+npm start --silent -- audit RUN_DIR
+```
+
+[离线快速开始与架构说明](docs/typescript-offline.md) · [文本题输入格式](examples/offline-ctf/README.md) ·
+[账本审计](docs/typescript-integrity.md)
+
+TypeScript handles offline text puzzles, saved reports, run comparisons and SQLite audits.
+The Python `harness report` command calls the same bundled TypeScript reader and now requires
+Node.js 22.18+. The Python runtime continues to own live execution and platform integration.
+Local digest matches do not establish a platform score.
 
 ## Capabilities · 当前能力
 
@@ -185,13 +205,6 @@ with `node:sqlite` on the audit host. The engine checks a private snapshot again
 `result.json`. You can also run `npm run --silent audit -- RUN_DIRECTORY`.
 Legacy runs use the Python reader for trace, progress and World exports.
 A consistent report does not authenticate the inputs or independently prove task success.
-
-## Offline CTF text puzzles · 离线文本题
-
-The independent [TypeScript text puzzle solver](examples/offline-ctf/README.md)
-runs on Linux with a local Python codec adapter. Try
-`./examples/offline-ctf/run.sh --demo` for six offline fixtures. It runs in a
-separate network namespace and has no connection to the hosted execution path.
 
 ## Control Loop · 控制闭环
 

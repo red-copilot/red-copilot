@@ -46,10 +46,11 @@ export function parsePuzzles(raw: string): Puzzle[] {
 }
 
 export function readPuzzles(path: string, plain = false): Puzzle[] {
-  const fd = path === "-" ? 0 :
+  const stdin = path === "-";
+  const fd = stdin ? 0 :
     openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (fd !== 0) requireValid(fstatSync(fd).isFile(), "仅接受普通文件");
+    if (!stdin) requireValid(fstatSync(fd).isFile(), "仅接受普通文件");
     const data = Buffer.alloc(128 * 1024 + 1);
     let used = 0;
     while (used < data.length) {
@@ -61,6 +62,6 @@ export function readPuzzles(path: string, plain = false): Puzzle[] {
     const raw = new TextDecoder("utf-8", {fatal:true}).decode(data.subarray(0, used));
     return parsePuzzles(plain ? JSON.stringify({version:1, challenges:[{id:"text", text:raw}]}) : raw);
   } finally {
-    if (fd !== 0) closeSync(fd);
+    if (!stdin) closeSync(fd);
   }
 }

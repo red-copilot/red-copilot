@@ -76,7 +76,7 @@ contains (agent only, or agent plus the benchmark client and loop).
 Accept: a locally built image starts solving with only `BENCHMARK_BASE_URL`/`BENCHMARK_TOKEN`
 injected and no public egress, and the packaging contains no per-challenge state.
 
-### BEN-09 [ ] P2 — Milestone attribution and run-stability metrics
+### BEN-09 [~] P2 — Milestone attribution and run-stability metrics
 Deliver: map `trace.jsonl` to a small reconnaissance/access/execution/impact milestone ladder,
 label failures as setup/tool (Type A) or long-horizon state (Type B), and report cost/time
 coefficient of variation over three runs so a change is compared on stability, not one flag
@@ -84,8 +84,12 @@ score.
 Accept: an offline trace fixture reproduces the milestone mapping and failure attribution; three
 runs of a local fixture report a CV without hand-written `jq`; no Agent self-report can set a
 milestone.
-State: pending. The replayed metrics in `runtime/results.py` and RUN-10 context telemetry are
-the inputs; no milestone model exists. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md),
+State: the offline stability slice is implemented in `src/harness/offline/metrics.mts`.
+The TypeScript CLI compares 2–32 distinct saved runs of the same task, reporting
+population CV for time, cost and tokens given at least three observations and a
+positive mean. Three isolated measurements and a known numeric vector are covered
+in `tests/offline/cli.test.mts`. See [usage](../typescript-offline.md).
+Milestone mapping and failure attribution are still pending. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md),
 defect D6.
 
 ### BEN-10 [~] P2 — Seven-dimension offline coverage
