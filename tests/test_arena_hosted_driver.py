@@ -1198,6 +1198,8 @@ def test_rotation_does_not_spend_a_challenge_retry(driver, monkeypatch, tmp_path
             "ARENA_ROTATE_SECONDS": "0.3",
             "ARENA_CONCLUDE_SECONDS": "0.1",
         },
+        # No cooldown: this test exercises retry accounting, not the cooldown.
+        module={"ROTATE_COOLDOWN_SECONDS": 0.0},
     )
 
     starts = [call for call in calls if call[0] == "start" and call[1] == "c1"]
@@ -1737,3 +1739,96 @@ def test_prompt_treats_files_endpoint_as_optional() -> None:
     prompt = " ".join(Path("docker/arena-hosted/prompt.md").read_text(encoding="utf-8").split())
     assert "may already carry the statement in `description`" in prompt
     assert "exist on some deployments and not others" in prompt
+
+
+def test_queue_order_puts_never_tried_before_rotated_high_priority(driver):
+    """A rotated priority-1 task must not jump ahead of an untried priority-3 task."""
+    entries = [
+        {"unique_code": "web", "name": "web ssrf"},
+        {"unique_code": "pwn", "name": "heap pwn"},
+    ]
+    ordered = driver._queue_order(entries, attempts={"web": 1})
+    assert [driver._code(entry) for entry in ordered] == ["pwn", "web"]
+
+
+def test_queue_order_prefers_partial_progress_and_commander_ties(driver):
+    entries = [
+        {"unique_code": "a", "name": "reverse one", "correct_flag_count": 0},
+        {"unique_code": "b", "name": "reverse two", "correct_flag_count": 2},
+        {"unique_code": "c", "name": "reverse three", "correct_flag_count": 0},
+    ]
+    ordered = driver._queue_order(
+        entries, attempts={"a": 1, "b": 1, "c": 1}, preferred=["c"]
+    )
+    assert [driver._code(entry) for entry in ordered] == ["b", "c", "a"]
+
+
+@pytest.mark.parametrize(
+    ("entry", "attempts", "expected"),
+    [
+        ({"difficulty": "easy"}, 1, 600.0),
+        ({"difficulty": "medium"}, 1, 1200.0),
+        ({"difficulty": "hard"}, 1, 1800.0),
+        ({"difficulty": "easy", "flag_count": 6}, 1, 2700.0),
+        ({"difficulty": "hard"}, 2, 2700.0),
+        ({"difficulty": "hard"}, 4, 3600.0),
+    ],
+)
+def test_rotate_window_uses_difficulty_flag_count_and_attempts(
+    driver, entry, attempts, expected
+):
+    assert driver._rotate_seconds_for(entry, 600.0, attempts=attempts) == expected
+
+
+def test_rotate_window_ignores_difficulty_floors_when_difficulty_absent(driver):
+    assert driver._rotate_seconds_for({"tags": ["web"]}, 1800.0) == 1800.0
+    assert driver._rotate_seconds_for({"tags": ["pwn"]}, 1800.0) == 2700.0
+
+
+def test_has_fresh_candidate_skips_cooling_down_tasks(driver):
+    queue = [{"unique_code": "a"}]
+    assert driver._has_fresh_candidate(
+        queue, used=set(), retries={}, rotated_at={"a": 100.0}, now=110.0
+    ) is False
+    assert driver._has_fresh_candidate(
+        queue,
+        used=set(),
+        retries={},
+        rotated_at={"a": 100.0},
+        now=100.0 + driver.ROTATE_COOLDOWN_SECONDS + 1,
+    ) is True
+    assert driver._has_fresh_candidate(
+        queue, used={"a"}, retries={}, rotated_at={}, now=0.0
+    ) is False
+
+
+def test_rotated_challenge_does_not_preempt_untried_ones(
+    driver, monkeypatch, tmp_path
+):
+    """After a rotation the next start must be a challenge that never ran.
+
+    The old queue re-sorted a rotated priority-1 task back to the front, so the
+    same tasks cycled for four hours while seven challenges were never started.
+    """
+    code, calls, _ = _drive(
+        driver,
+        monkeypatch,
+        tmp_path,
+        entries=[
+            _challenge("web-first", points=100),
+            _challenge("pwn-next", points=500),
+            _challenge("pwn-last", points=500),
+        ],
+        wall=6,
+        env={
+            "ARENA_PARALLEL": 1,
+            "ARENA_ROTATE_SECONDS": "0.3",
+            "ARENA_CONCLUDE_SECONDS": "0.1",
+        },
+        module={"ROTATE_COOLDOWN_SECONDS": 30.0},
+    )
+
+    starts = [call[1] for call in calls if call[0] == "start"]
+    assert code == 0
+    assert len(starts) >= 3, starts
+    assert len(set(starts[:3])) == 3, f"a rotated task preempted untried ones: {starts[:5]}"

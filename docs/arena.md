@@ -214,14 +214,23 @@ three-environment limit. Per challenge the driver calls
 
 - closes the environment and assigns the next challenge when the challenge is
   solved;
-- rotates a worker that produced no new flag for `ARENA_ROTATE_SECONDS`
-  (default 1800) while another challenge is waiting, so one stalled brute force
-  cannot hold the whole window. Pwn/e2e workers and offline (static)
-  challenges get 1.5× that window (45 min at the default), because a
-  15-minute window barely covers reconnaissance and a static challenge has no
-  environment to reclaim;
+- rotates a worker that produced no new flag for its window while another
+  fresh challenge is waiting, so one stalled brute force cannot hold the whole
+  window. The window is adaptive: when the platform reports difficulty and
+  flag count (TSecBench does), easy=600s, medium=1200s, hard=1800s and any
+  multi-flag challenge (a chain whose environment resets on close) gets 2700s;
+  with no difficulty field, pwn/e2e and offline (static) challenges get 1.5×
+  `ARENA_ROTATE_SECONDS` (1800 this way). Each later pass gets 1.5× more,
+  capped at 3600s. A rotated challenge cools down for
+  `ROTATE_COOLDOWN_SECONDS` (1800s) and is not re-picked while a fresh
+  candidate is waiting; the queue always puts never-tried challenges ahead of
+  retried ones and a partially solved challenge ahead of its tier, so a hot
+  priority tier cannot starve the rest of the set (in the 2026-12-14 TSecBench
+  run, seven challenges — six 6-flag chains plus one hard task — were never
+  started in four hours while eight 0-flag tasks consumed 59% of worker time);
 - restarts a worker session after `ARENA_SESSION_RESTART_TURNS` (default 40;
-  50 for pwn/e2e) turns without a new flag, up to three times per challenge.
+  50 for pwn/e2e and hard difficulty) turns without a new flag, up to three
+  times per challenge.
 
 Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
 progress, the `start` response); per-challenge notes under

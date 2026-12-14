@@ -137,6 +137,25 @@ the start-failure path never put the challenge back in the queue, so a burst of 
 close emptied it. Outstanding: the next hosted attempt with this image to measure time-to-first-flag
 per dimension, MCP call count and idle-slot time.
 
+Rotation fairness and adaptive windows (2026-12-14, TSecBench run 65573). The
+closed-book TSecBench v2 run scored 56.51 (34/50 solved, 53/100 flags) with
+101 starts and 98 closes over four hours. The CSV timeline showed the cause: a
+constant `ARENA_ROTATE_SECONDS=600` turned every stuck challenge into ~10-minute
+slices (58 of 101 runs ended at 9-10 minutes); closing the environment reset
+multi-flag chains (Capsulehouse reached 4/6 in its first slice, then three
+fresh environments produced no further flags); and `_queue_order` re-inserted a
+rotated priority-1 challenge ahead of untried lower-priority ones, so eight
+0-flag challenges absorbed 433 of 730 slot-minutes while seven challenges (six
+6-flag chains and PHANTASM) were never started once. The driver now orders by
+attempts first (never-tried before retried, partial progress first within a
+tier), gives rotated challenges a 30-minute cooldown, rotates only when a fresh
+candidate is waiting, and derives the window from difficulty and flag count
+(easy 600s, medium 1200s, hard 1800s, multi-flag 2700s; 1.5× per later pass,
+capped at 3600s). Evidence: `tests/test_arena_hosted_driver.py` (fair order,
+partial-progress tie-break, difficulty/flag windows, fresh-candidate skip,
+rotated challenge not preempting untried ones). Effect on the next run is
+pending; the 10-minute env override is no longer needed.
+
 ### BEN-12 [~] P2 — Curated third-party skill references
 Deliver: deep CTF methodology for the weak dimensions without adding tools, MCP
 servers or runtime downloads: selected MIT-licensed markdown, pinned by commit,

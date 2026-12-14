@@ -239,6 +239,18 @@ def _playbook_dir() -> Path:
 # barely gets a pwn/e2e worker through reconnaissance, and a static challenge
 # has no environment to reclaim, so rotating it only throws away context.
 _HARD_DIRECTIONS = frozenset({"pwn", "e2e"})
+# TSecBench reports difficulty and flag_count on every list entry. A multi-flag
+# challenge is a chain: closing its environment resets the target, so the
+# window has to outlast the chain rather than a single-flag probe. Easy tasks
+# rotate sooner to keep the slots moving.
+ROTATE_DIFFICULTY_SECONDS = {"easy": 600.0, "medium": 1200.0, "hard": 1800.0}
+ROTATE_MULTIFLAG_SECONDS = 2700.0
+ROTATE_SECOND_PASS_FACTOR = 1.5
+ROTATE_WINDOW_CAP_SECONDS = 3600.0
+# A challenge that was just rotated stays out of the queue this long while
+# other work is waiting; without it the same stuck task comes straight back
+# and the rest of the set never gets a turn.
+ROTATE_COOLDOWN_SECONDS = 1800.0
 
 
 def _is_offline(entry: dict[str, Any]) -> bool:
@@ -256,17 +268,53 @@ def _is_offline(entry: dict[str, Any]) -> bool:
     return isinstance(catalog, dict) and str(catalog.get("network", "")).casefold() == "none"
 
 
-def _rotate_seconds_for(entry: dict[str, Any], base: float) -> float:
-    """Base window, extended for hard and offline directions."""
-    direction = _classify(entry)
-    if direction in _HARD_DIRECTIONS or _is_offline(entry):
-        return min(3600.0, base * 1.5)
-    return base
+def _rotate_seconds_for(
+    entry: dict[str, Any], base: float, *, attempts: int = 1
+) -> float:
+    """Rotate window: harder, multi-flag and retried challenges get more time.
+
+    Platform fields (difficulty, flag_count) drive the window when present;
+    the direction fallback keeps the Arena behaviour. A second pass gets
+    ``ROTATE_SECOND_PASS_FACTOR`` on top, capped at one hour.
+    """
+    difficulty = str(
+        _first(entry, "difficulty", "level_name", default="") or ""
+    ).strip().casefold()
+    flags_raw = _first(
+        entry,
+        "flag_count",
+        "flagCount",
+        "total_flag_count",
+        "totalFlagCount",
+        "flags",
+    )
+    try:
+        flags = int(flags_raw) if flags_raw is not None else 1
+    except (TypeError, ValueError):
+        flags = 1
+    if flags > 1:
+        window = max(base, ROTATE_MULTIFLAG_SECONDS)
+    elif difficulty in ROTATE_DIFFICULTY_SECONDS:
+        window = max(base, ROTATE_DIFFICULTY_SECONDS[difficulty])
+    elif _classify(entry) in _HARD_DIRECTIONS or _is_offline(entry):
+        window = min(ROTATE_WINDOW_CAP_SECONDS, base * 1.5)
+    else:
+        window = base
+    if attempts > 1:
+        # Each later pass gets more depth (1.5x, 2.25x, ...), capped at an hour.
+        window = min(
+            ROTATE_WINDOW_CAP_SECONDS,
+            window * ROTATE_SECOND_PASS_FACTOR ** min(attempts - 1, 4),
+        )
+    return min(ROTATE_WINDOW_CAP_SECONDS, window)
 
 
 def _restart_turns_for(entry: dict[str, Any], base: int) -> int:
-    """Session-restart cadence, extended for the hard directions."""
-    if _classify(entry) in _HARD_DIRECTIONS:
+    """Session-restart cadence, extended for the hard directions and difficulty."""
+    difficulty = str(
+        _first(entry, "difficulty", "level_name", default="") or ""
+    ).strip().casefold()
+    if _classify(entry) in _HARD_DIRECTIONS or difficulty == "hard":
         return max(base, 50)
     return base
 
@@ -542,13 +590,57 @@ def _classify_and_score(entry: dict[str, Any]) -> tuple[int, str]:
     return priority, direction
 
 
-def _queue_order(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Stable priority sort; equal priorities keep the platform's order."""
+def _queue_order(
+    entries: list[dict[str, Any]],
+    *,
+    attempts: dict[str, int] | None = None,
+    preferred: list[str] | tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """Fair priority sort: never-tried challenges always come before retried ones.
+
+    A rotated high-priority challenge used to be re-inserted at the head of its
+    priority tier, so the same stuck tasks cycled forever and lower-priority
+    challenges were never started in a whole four-hour attempt. ``attempts``
+    puts every never-tried challenge ahead of any retried one; ``preferred``
+    (the commander order) and the direction priority only break ties inside a
+    tier, and a partially solved challenge leads its tier.
+    """
+    attempt_count = attempts or {}
+    rank = {code: index for index, code in enumerate(preferred)}
     decorated = [
-        (*_classify_and_score(entry), index, entry) for index, entry in enumerate(entries)
+        (
+            attempt_count.get(_code(entry), 0),
+            -_correct(entry),
+            rank.get(_code(entry), len(rank)),
+            *_classify_and_score(entry),
+            index,
+            entry,
+        )
+        for index, entry in enumerate(entries)
     ]
-    decorated.sort(key=lambda item: (item[0], item[2]))
-    return [item[3] for item in decorated]
+    decorated.sort(key=lambda item: item[:-1])
+    return [item[-1] for item in decorated]
+
+
+def _has_fresh_candidate(
+    queue: list[dict[str, Any]],
+    *,
+    used: set[str],
+    retries: dict[str, int],
+    rotated_at: dict[str, float],
+    now: float,
+) -> bool:
+    """True when a queued challenge other than a cooling-down one is waiting."""
+    for entry in queue:
+        code = _code(entry)
+        if not code or code in used or _completed(entry):
+            continue
+        if retries.get(code, 0) >= MAX_RETRIES:
+            continue
+        if rotated_at.get(code, 0.0) + ROTATE_COOLDOWN_SECONDS > now:
+            continue
+        return True
+    return False
 
 
 # --------------------------------------------------------------------------
@@ -1206,6 +1298,13 @@ def main() -> int:
     starting: dict[int, tuple[dict[str, Any], concurrent.futures.Future]] = {}
     used: set[str] = set()
     retries: dict[str, int] = {}
+    # How many times a challenge was actually given to a worker. The queue
+    # orders never-tried challenges ahead of any retried one so a rotated
+    # priority tier cannot starve the rest of the set.
+    attempts: dict[str, int] = {}
+    # When a rotated challenge was released; it stays out of the queue while
+    # another fresh candidate is waiting.
+    rotated_at: dict[str, float] = {}
     ran = False
 
     start_retry_at: dict[str, float] = {}
@@ -1369,7 +1468,7 @@ def main() -> int:
         except OSError as exc:
             _log(f"commander digest write failed: {type(exc).__name__}")
             return
-        queue[:] = pending
+        queue[:] = _queue_order(pending, attempts=attempts, preferred=plan.priority)
         _log(
             f"commander plan applied: {len(plan.families)} families; "
             f"priority {', '.join(plan.priority[:5])}"
@@ -1379,27 +1478,41 @@ def main() -> int:
         """Pick the next challenge for a slot and queue its start off the loop."""
         if time.monotonic() >= deadline:
             return False
-        attempts = 0
-        limit = len(queue)
-        while queue and attempts < limit:
-            entry = queue.pop(0)
-            attempts += 1
-            code = _code(entry)
-            if not code or code in used or _completed(entry):
-                continue
-            if retries.get(code, 0) >= MAX_RETRIES:
-                continue
-            if start_retry_at.get(code, 0.0) > time.monotonic():
-                # The previous close or start is still settling; keep the
-                # challenge and try a different one from the queue.
-                queue.append(entry)
-                continue
-            # Reserved while the start is in flight, so no second slot asks
-            # for the same challenge.
-            used.add(code)
-            starting[slot] = (entry, control.submit(solver.start, code))
-            return True
-        return False
+        now = time.monotonic()
+        chosen: dict[str, Any] | None = None
+        # Prefer a candidate that is not cooling down after a rotation. If
+        # every remaining candidate is cooling down, ignore the cooldown rather
+        # than leave the slot idle.
+        for ignore_cooldown in (False, True):
+            for entry in queue:
+                code = _code(entry)
+                if not code or code in used or _completed(entry):
+                    continue
+                if retries.get(code, 0) >= MAX_RETRIES:
+                    continue
+                if start_retry_at.get(code, 0.0) > now:
+                    continue
+                if (
+                    not ignore_cooldown
+                    and rotated_at.get(code, 0.0) + ROTATE_COOLDOWN_SECONDS > now
+                ):
+                    continue
+                chosen = entry
+                break
+            if chosen is not None:
+                break
+        if chosen is None:
+            return False
+        for index, entry in enumerate(queue):
+            if entry is chosen:
+                del queue[index]
+                break
+        code = _code(chosen)
+        # Reserved while the start is in flight, so no second slot asks for
+        # the same challenge.
+        used.add(code)
+        starting[slot] = (chosen, control.submit(solver.start, code))
+        return True
 
     def retry_worker_launch(slot: int, entry: dict[str, Any], reason: str) -> None:
         """Release a started challenge and retry a worker launch a bounded number of times."""
@@ -1412,6 +1525,7 @@ def main() -> int:
         control.submit(solver.close, code)
         if retries[code] < MAX_RETRIES:
             queue.append(entry)
+            queue[:] = _queue_order(queue, attempts=attempts)
         spawn(slot)
 
     def settle_starts() -> None:
@@ -1438,6 +1552,7 @@ def main() -> int:
                     retries[code] = retries.get(code, 0) + 1
                     if retries[code] < MAX_RETRIES:
                         queue.append(entry)
+                        queue[:] = _queue_order(queue, attempts=attempts)
                 spawn(slot)
                 continue
             try:
@@ -1462,6 +1577,7 @@ def main() -> int:
                 retry_worker_launch(slot, entry, type(exc).__name__)
                 continue
             workers[slot] = Worker(slot, entry, agent)
+            attempts[code] = attempts.get(code, 0) + 1
             ran = True
             _log(f"worker {slot} -> {code}")
 
@@ -1481,7 +1597,7 @@ def main() -> int:
         # A rotated challenge keeps its (possibly improved) priority; it goes
         # behind its peers rather than immediately starving them.
         queue.append(worker.entry)
-        queue[:] = _queue_order(queue)
+        queue[:] = _queue_order(queue, attempts=attempts)
         if front:
             queue.insert(0, queue.pop(queue.index(worker.entry)))
 
@@ -1541,6 +1657,7 @@ def main() -> int:
             else:
                 start_commander(time.monotonic())
             return
+        rotated_at[done.code] = time.monotonic()
         requeue(done)
         spawn(worker.slot)
 
@@ -1681,11 +1798,24 @@ def main() -> int:
             now = time.monotonic()
             for slot in list(workers):
                 worker = workers[slot]
-                rotate_at = _rotate_seconds_for(worker.entry, rotate_seconds) - conclude_seconds
+                rotate_at = (
+                    _rotate_seconds_for(
+                        worker.entry,
+                        rotate_seconds,
+                        attempts=attempts.get(worker.code, 1),
+                    )
+                    - conclude_seconds
+                )
                 action = _handoff_action(
                     worker,
                     now,
-                    queue_present=bool(queue),
+                    queue_present=_has_fresh_candidate(
+                        queue,
+                        used=used,
+                        retries=retries,
+                        rotated_at=rotated_at,
+                        now=now,
+                    ),
                     rotate_at=rotate_at,
                     restart_turns=_restart_turns_for(worker.entry, session_restart_turns),
                 )
