@@ -11,4 +11,4 @@
 
 历史 Python 模块保留同名文件作为过渡适配层，通过 `src/harness/ts_runtime.py`（共享 RPC 客户端、Node 定位与错误映射）调用引擎；Pydantic 模型、文件 I/O、`subprocess`、Docker 调用、异步会话与测试 monkeypatch 缝仍留在 Python。引擎定位不经过 `shutil.which("node")`，避免测试中模拟缺失 Docker/bwrap 时误伤其他引擎。
 
-当前实测：`npm run check` 309 tests（294 pass / 15 namespace 隔离跳过）；`npm run test:coverage` 行覆盖率 97.00%；全量 Python 772 passed、覆盖率 79.93%。新引擎测试位于 `tests/agent/`、`tests/audit/`、`tests/pi_adapter/`、`tests/policies/`。剩余 Python 主要是异步编排（`orchestrator.py`、`solver_loop.py`、`pi_container.py`、`gateway.py`、`cli.py`）与既有兼容适配层。
+当前实测：`npm run check` 323 tests（308 pass / 15 namespace 隔离跳过）；`npm run test:coverage` 行覆盖率 96.77%、分支覆盖率 90.11%（112 个编译源码全部纳入覆盖）；全量 Python 776 passed、覆盖率 80.52%。新引擎测试位于 `tests/agent/`、`tests/audit/`、`tests/pi_adapter/`、`tests/policies/`。剩余 Python 主要是异步编排（`orchestrator.py`、`solver_loop.py`、`pi_container.py`、`gateway.py`、`cli.py`）与既有兼容适配层。

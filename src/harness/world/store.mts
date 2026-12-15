@@ -10,7 +10,14 @@ import {
 } from "node:fs";
 import {dirname, join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
-import {isAgentActor, isRecord} from "./util.mts";
+import {
+  isAgentActor,
+  isLosslessInt,
+  isRecord,
+  losslessIntText,
+  parseJsonLossless,
+  stringifyJsonLossless,
+} from "./util.mts";
 import type {Fields} from "./util.mts";
 import {normalizeRecord, reduceEvent} from "./reducer.mts";
 
@@ -74,6 +81,10 @@ function emptySnapshot(revision = 0): Fields {
 
 function deepEqual(left: unknown, right: unknown): boolean {
   if (left === right) return true;
+  if (isLosslessInt(left) || isLosslessInt(right)) {
+    return isLosslessInt(left) && isLosslessInt(right) &&
+      losslessIntText(left) === losslessIntText(right);
+  }
   if (typeof left !== typeof right) return false;
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
@@ -141,7 +152,7 @@ export class WorldStore {
       const collectionName = KIND_COLLECTIONS[row.kind];
       if (!collectionName) continue;
       const collection = snapshot[collectionName] as Record<string, Fields>;
-      collection[row.object_id] = JSON.parse(row.payload_json) as Fields;
+      collection[row.object_id] = parseJsonLossless(row.payload_json) as Fields;
     }
     return snapshot;
   }
@@ -151,7 +162,7 @@ export class WorldStore {
       "SELECT payload_json FROM world_objects WHERE kind=? AND object_id=?",
     ).get(kind, objectId) as {payload_json?: string} | undefined;
     if (row?.payload_json === undefined) return null;
-    return JSON.parse(row.payload_json) as Fields;
+    return parseJsonLossless(row.payload_json) as Fields;
   }
 
   append(event: Fields, payloadJson: string, expectedRevision: number | null): Fields {
@@ -216,7 +227,7 @@ export class WorldStore {
         this.db.prepare("DELETE FROM world_objects WHERE kind=? AND object_id=?")
           .run(reduced.kind, objectId);
       } else {
-        const recordJson = JSON.stringify(reduced.object);
+        const recordJson = stringifyJsonLossless(reduced.object);
         this.db.prepare(
           "INSERT INTO world_objects(kind, object_id, revision, payload_json) " +
             "VALUES (?, ?, ?, ?) ON CONFLICT(kind, object_id) DO UPDATE SET " +
@@ -281,7 +292,7 @@ export class WorldStore {
       "SELECT payload_json FROM world_events ORDER BY sequence",
     ).all() as Array<{payload_json: string}>;
     for (const row of rows) {
-      const event = JSON.parse(row.payload_json) as Fields;
+      const event = parseJsonLossless(row.payload_json) as Fields;
       const reduced = reduceEvent(event);
       const collectionName = KIND_COLLECTIONS[reduced.kind];
       if (!collectionName) continue;
@@ -299,7 +310,7 @@ export class WorldStore {
       "SELECT payload_json FROM world_events ORDER BY sequence",
     ).all() as Array<{payload_json: string}>;
     const eventsText = rows.map((row) => row.payload_json + "\n").join("");
-    const snapshotText = JSON.stringify(this.snapshot(), null, 2) + "\n";
+    const snapshotText = stringifyJsonLossless(this.snapshot(), 2) + "\n";
     return {events_text: eventsText, snapshot_text: snapshotText};
   }
 
@@ -314,7 +325,9 @@ export class WorldStore {
         .map((row) => String(Object.values(row)[0]));
       materialized = this.snapshot();
       replayed = this.replay();
-      eventCount = Number(materialized["revision"] ?? 0);
+      const countRow = this.db.prepare("SELECT COUNT(*) AS count FROM world_events").get() as
+        {count?: number | bigint} | undefined;
+      eventCount = Number(countRow?.count ?? 0);
     } finally {
       try { this.db.exec("COMMIT"); } catch { /* no active transaction */ }
     }
@@ -325,7 +338,7 @@ export class WorldStore {
     if (!deepEqual(replayed, materialized)) issues.push("event_replay_mismatch");
     if (statSyncExist(this.paths.snapshot_path)) {
       try {
-        const exported = JSON.parse(readFileSync(this.paths.snapshot_path, "utf8")) as unknown;
+        const exported = parseJsonLossless(readFileSync(this.paths.snapshot_path, "utf8")) as unknown;
         if (!deepEqual(exported, materialized)) issues.push("snapshot_mismatch");
       } catch {
         issues.push("snapshot_corrupt");
@@ -337,7 +350,7 @@ export class WorldStore {
         const text = readFileSync(this.paths.export_event_path, "utf8");
         for (const line of text.split(/\r?\n/)) {
           if (!line.trim()) continue;
-          const event = JSON.parse(line) as Fields;
+          const event = parseJsonLossless(line) as Fields;
           const reduced = reduceEvent(event);
           const collectionName = KIND_COLLECTIONS[reduced.kind];
           if (!collectionName) continue;

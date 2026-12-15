@@ -2,6 +2,7 @@
 
 // src/harness/offline/ctf/cli.mts
 import { createHash as createHash2, randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/harness/offline/contract.mts
@@ -755,34 +756,45 @@ function solve(puzzles) {
 }
 
 // src/harness/offline/ctf/cli.mts
-var args = process.argv.slice(2);
-try {
-  const measure = args[0] === "--measure";
-  if (measure) args.shift();
-  const plain = args[0] === "--text";
-  if (plain) args.shift();
-  requireValid(
-    args.length <= 1 && (!plain || args.length === 1 && args[0] !== "--demo"),
-    "\u7528\u6CD5 ./run.sh [--measure] [--demo | \u9898\u5305.json | - | --text \u6587\u4EF6\u6216-]"
-  );
-  const arg = args[0] ?? "--demo";
-  const path = arg === "--demo" ? fileURLToPath(new URL("./demo.json", import.meta.url)) : arg;
-  const puzzles = readPuzzles(path, plain);
-  const started = performance.now();
-  const report = solve(puzzles);
-  const duration_ms = performance.now() - started;
-  const output = measure ? {
-    schema_version: TEXT_MEASUREMENT,
-    run_id: randomUUID(),
-    task_id: createHash2("sha256").update(JSON.stringify(puzzles)).digest("hex"),
-    total: report.total,
-    verified: report.verified,
-    success: puzzles.every((p) => p.answerSha256) ? report.total === report.verified : null,
-    metrics: { duration_ms, total_tokens: 0, cost_usd: 0, ...report.stats }
-  } : report;
-  process.stdout.write(JSON.stringify(output, null, 2) + "\n");
-} catch (error) {
-  const message = error instanceof SyntaxError ? "JSON \u683C\u5F0F\u9519\u8BEF" : error instanceof Error && !("code" in error) ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u6216\u89E3\u6790\u9898\u5305";
-  process.stderr.write(message + "\n");
-  process.exitCode = 2;
+function main(inputArgs) {
+  const args = [...inputArgs];
+  try {
+    const measure = args[0] === "--measure";
+    if (measure) args.shift();
+    const plain = args[0] === "--text";
+    if (plain) args.shift();
+    requireValid(
+      args.length <= 1 && (!plain || args.length === 1 && args[0] !== "--demo"),
+      "\u7528\u6CD5 ./run.sh [--measure] [--demo | \u9898\u5305.json | - | --text \u6587\u4EF6\u6216-]"
+    );
+    const arg = args[0] ?? "--demo";
+    const path = arg === "--demo" ? fileURLToPath(new URL("./demo.json", import.meta.url)) : arg;
+    const puzzles = readPuzzles(path, plain);
+    const started = performance.now();
+    const report = solve(puzzles);
+    const duration_ms = performance.now() - started;
+    const output = measure ? {
+      schema_version: TEXT_MEASUREMENT,
+      run_id: randomUUID(),
+      task_id: createHash2("sha256").update(JSON.stringify(puzzles)).digest("hex"),
+      total: report.total,
+      verified: report.verified,
+      success: puzzles.every((p) => p.answerSha256) ? report.total === report.verified : null,
+      metrics: { duration_ms, total_tokens: 0, cost_usd: 0, ...report.stats }
+    } : report;
+    process.stdout.write(JSON.stringify(output, null, 2) + "\n");
+    return 0;
+  } catch (error) {
+    const message = error instanceof SyntaxError ? "JSON \u683C\u5F0F\u9519\u8BEF" : error instanceof Error && !("code" in error) ? error.message : "\u65E0\u6CD5\u8BFB\u53D6\u6216\u89E3\u6790\u9898\u5305";
+    process.stderr.write(message + "\n");
+    return 2;
+  }
 }
+function isDirectEntry() {
+  const entry = process.argv[1];
+  return entry !== void 0 && resolve(entry) === fileURLToPath(import.meta.url);
+}
+if (isDirectEntry()) process.exitCode = main(process.argv.slice(2));
+export {
+  main
+};

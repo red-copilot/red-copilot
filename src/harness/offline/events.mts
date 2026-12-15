@@ -1,6 +1,8 @@
 /** Offline review of an exported CSV. No handler can control a running task. */
 import {parse} from "csv-parse";
+import {Transform} from "node:stream";
 import {pipeline} from "node:stream/promises";
+import {TextDecoder} from "node:util";
 import {openLocalReadStream} from "./files.mts";
 import {ReportError} from "./contract.mts";
 
@@ -65,6 +67,14 @@ function median(values: readonly number[]): number | null {
   const lower = select(copy, mid - 1);
   const upper = select(copy, mid);
   return (lower + upper) / 2;
+}
+
+function decodeChunk(decoder: TextDecoder, chunk: Buffer, stream: boolean): void {
+  try {
+    decoder.decode(chunk, {stream});
+  } catch {
+    invalid();
+  }
 }
 
 export async function summarizeExport(path: string) {
@@ -140,7 +150,26 @@ export async function summarizeExport(path: string) {
       },
       on_record(row: string[]) { accept(row); return null; },
     });
-    await pipeline(openLocalReadStream(path), parser);
+    const decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
+    const utf8 = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        try {
+          decodeChunk(decoder, chunk, true);
+          callback(null, chunk);
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error("invalid UTF-8"));
+        }
+      },
+      flush(callback) {
+        try {
+          decodeChunk(decoder, Buffer.alloc(0), false);
+          callback();
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error("invalid UTF-8"));
+        }
+      },
+    });
+    await pipeline(openLocalReadStream(path), utf8, parser);
   } catch (error) {
     if (error instanceof ReportError) throw error;
     invalid();

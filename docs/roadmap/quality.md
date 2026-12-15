@@ -262,3 +262,24 @@ coverage (gate 95%). Full Python suite: 772 passed, coverage 79.93% (floor 78%);
 architecture/docs/metrics gates pass. Package source is 111 TS files / 19,643 lines versus 43 Python
 files / 17,675 lines (52.64% TypeScript). Remaining Python: async orchestration (`orchestrator.py`,
 `solver_loop.py`, `pi_container.py`, `gateway.py`, `cli.py`) and compatibility adapters.
+
+### QA-04 review convergence · 2026-12-15
+
+Review fixes landed on top of the top-level TypeScript migration:
+- World store/RPC now use a lossless JSON codec (`world/util.mts`): integers beyond
+  JS `MAX_SAFE_INTEGER` survive event append, replay, snapshots, exports and RPC round-trips;
+  `world/store.mts` reports the actual `world_events` row count in integrity reports instead of
+  using the mutable revision metadata. Regression tests cover both.
+- Legacy audit and the offline result report share `resultMetricIssue`/result-contract rules:
+  blank `run_id`, `tool_failures > tool_calls`, invalid fields and non-finite/huge scores are
+  rejected consistently; cross-language contract tests pin the samples.
+- Streaming CSV now validates UTF-8 strictly before CSV parsing, so invalid byte sequences cannot
+  collapse into replacement characters and merge distinct subject codes.
+- `ts_runtime.py` is now the single JSON-lines RPC client for every compatibility adapter
+  (including core/world/runtime/benchmark), removing duplicated protocol/error handling and
+  keeping Node discovery independent from monkeypatched `shutil.which`.
+- `scripts/build-engines.mjs`, `scripts/run-ts-tests.mjs` and `scripts/pack-offline.sh` make the
+  standalone offline tarball rebuildable (`npm run check` passes in an unpacked package); all
+  compiled TypeScript source is loaded by coverage, with gates at 96.77% lines / 90.11% branches
+  (323 tests, 308 passed, 15 namespace skips). Full Python suite: 776 passed / 80.52%; package is
+  111 TS files / 19,858 lines vs 43 Python files / 17,405 lines (53.29% TypeScript).

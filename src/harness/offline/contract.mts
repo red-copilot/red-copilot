@@ -51,6 +51,21 @@ export function resultContractIssue(result: Fields): ContractIssue | null {
   return null;
 }
 
+export function resultMetricIssue(result: Fields): ContractIssue | null {
+  const metrics = result.metrics;
+  if (!record(metrics)) return null;
+  const calls = metrics.tool_calls;
+  const failures = metrics.tool_failures;
+  if (
+    typeof calls === "number" && Number.isFinite(calls) &&
+    typeof failures === "number" && Number.isFinite(failures) &&
+    failures > calls
+  ) {
+    return {field: "metrics.tool_failures", message: "Tool failures exceed calls"};
+  }
+  return null;
+}
+
 export function validateResultContract(result: unknown): asserts result is SavedResult {
   if (!record(result)) throw new ReportError("Expected a saved run");
   id(result.run_id);
@@ -60,4 +75,6 @@ export function validateResultContract(result: unknown): asserts result is Saved
   }
   const issue = resultContractIssue(result);
   if (issue !== null) throw new ReportError(issue.message);
+  const metricIssue = resultMetricIssue(result);
+  if (metricIssue !== null) throw new ReportError(metricIssue.message);
 }

@@ -58,13 +58,17 @@ class RpcClient:
         engine: str | Path,
         *,
         label: str = "engine",
-        errors: Mapping[str, type[Exception]] | None = None,
+        errors: Mapping[str, type[Exception] | Callable[[str], Exception]] | None = None,
         default: Callable[[Any], Any] | None = None,
+        transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        engine_error: type[Exception] = EngineError,
     ) -> None:
         self._engine = Path(engine)
         self._label = label
         self._default = default
-        self._errors: dict[str, type[Exception]] = {
+        self._transform = transform
+        self._engine_error = engine_error
+        self._errors: dict[str, type[Exception] | Callable[[str], Exception]] = {
             "ValueError": ValueError,
             "TypeError": TypeError,
             "RuntimeError": RuntimeError,
@@ -84,9 +88,9 @@ class RpcClient:
             return self._process
         node = node_executable()
         if node is None:
-            raise EngineError(f"Node.js is required for the {self._label}")
+            raise self._engine_error(f"Node.js is required for the {self._label}")
         if not self._engine.is_file():
-            raise EngineError(
+            raise self._engine_error(
                 f"{self._label} engine bundle is missing; run npm run build"
             )
         self._process = subprocess.Popen(
@@ -110,7 +114,10 @@ class RpcClient:
             process = self._start()
             assert process.stdin is not None and process.stdout is not None
             self._next += 1
-            request = {"id": self._next, "op": op, "args": dict(args or {})}
+            request_args = dict(args or {})
+            if self._transform is not None:
+                request_args = self._transform(request_args)
+            request = {"id": self._next, "op": op, "args": request_args}
             try:
                 payload = (
                     json.dumps(
@@ -129,10 +136,10 @@ class RpcClient:
                 process.stdin.write(payload + "\n")
                 process.stdin.flush()
             except (BrokenPipeError, OSError, ValueError) as exc:
-                raise EngineError(f"{self._label} engine unavailable") from exc
+                raise self._engine_error(f"{self._label} engine unavailable") from exc
             line = process.stdout.readline()
             if not line:
-                raise EngineError(f"{self._label} engine exited")
+                raise self._engine_error(f"{self._label} engine exited")
             response = json.loads(line)
             if not response.get("ok"):
                 error = response.get("error") or {}
@@ -140,8 +147,10 @@ class RpcClient:
                 message = str(error.get("message", f"{self._label} error"))
                 error_type = self._errors.get(name)
                 if error_type is not None:
+                    if isinstance(error_type, type):
+                        raise error_type(message)
                     raise error_type(message)
-                raise EngineError(message)
+                raise self._engine_error(message)
             return response.get("result")
 
     def close(self) -> None:

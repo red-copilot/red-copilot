@@ -6,11 +6,8 @@ pure rules move to src/harness/benchmark/*.mts.
 """
 from __future__ import annotations
 
-from .ts_runtime import node_executable
+from .ts_runtime import RpcClient
 
-import atexit
-import subprocess
-import threading
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from pydantic import BaseModel, Field
@@ -62,82 +59,7 @@ from contextlib import asynccontextmanager
 _BENCHMARK_ENGINE = Path(__file__).resolve().with_name("benchmark") / "engine.mjs"
 
 
-class _EngineError(RuntimeError):
-    pass
-
-
-class _Rpc:
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._process: subprocess.Popen[str] | None = None
-        self._next = 0
-
-    def _start(self) -> subprocess.Popen[str]:
-        if self._process is not None and self._process.poll() is None:
-            return self._process
-        node = node_executable()
-        if node is None:
-            raise _EngineError("Node.js is required for the benchmark core")
-        if not _BENCHMARK_ENGINE.is_file():
-            raise _EngineError("benchmark engine bundle is missing; run npm run build")
-        self._process = subprocess.Popen(
-            [node, "--disable-warning=ExperimentalWarning", str(_BENCHMARK_ENGINE)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-        )
-        return self._process
-
-    def call(self, op: str, args: dict[str, Any] | None = None) -> Any:
-        with self._lock:
-            process = self._start()
-            assert process.stdin is not None and process.stdout is not None
-            self._next += 1
-            request = {"id": self._next, "op": op, "args": args or {}}
-            try:
-                payload = json.dumps(
-                    request, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-                )
-                process.stdin.write(payload + "\n")
-                process.stdin.flush()
-            except (BrokenPipeError, OSError, ValueError) as exc:
-                raise _EngineError("benchmark engine unavailable") from exc
-            line = process.stdout.readline()
-            if not line:
-                raise _EngineError("benchmark engine exited")
-            response = json.loads(line)
-            if not response.get("ok"):
-                error = response.get("error") or {}
-                name = str(error.get("name", ""))
-                message = str(error.get("message", "benchmark error"))
-                if name == "ValueError":
-                    raise ValueError(message)
-                if name == "RuntimeError":
-                    raise RuntimeError(message)
-                if name == "FileNotFoundError":
-                    raise FileNotFoundError(message)
-                if name == "OSError":
-                    raise OSError(message)
-                raise _EngineError(message)
-            return response.get("result")
-
-    def close(self) -> None:
-        with self._lock:
-            process, self._process = self._process, None
-        if process is None:
-            return
-        try:
-            if process.stdin is not None:
-                process.stdin.close()
-            process.wait(timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            process.kill()
-
-
-_client = _Rpc()
-atexit.register(_client.close)
+_client = RpcClient(_BENCHMARK_ENGINE, label="benchmark core")
 
 
 # --- base.py ---

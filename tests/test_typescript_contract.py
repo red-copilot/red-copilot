@@ -101,3 +101,32 @@ def test_valid_boolean_results_agree_across_languages(tmp_path: Path, success: b
     summary = json.loads(offline.stdout)
     assert summary["run_id"] == "run_contract"
     assert summary["success"] is success
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"run_id": " ", "status": "finished", "success": True, "score": 1.0},
+        {
+            "run_id": "run_contract",
+            "status": "finished",
+            "success": True,
+            "score": 1.0,
+            "metrics": {"tool_calls": 1, "tool_failures": 3},
+        },
+        {"run_id": "run_contract", "status": "finished", "success": True, "score": 10**400},
+    ],
+    ids=["blank-run-id", "tool-failures-exceed-calls", "huge-integer-score"],
+)
+def test_python_audit_and_typescript_report_reject_the_same_contract_samples(
+    tmp_path: Path, result: dict
+) -> None:
+    directory = tmp_path / "run"
+    _write_legacy_run(directory, result)
+
+    report = audit_run(directory)
+    assert report.status == "contradictory", report.issues
+
+    offline = _report(directory)
+    assert offline.returncode == 2
+    assert offline.stdout == ""

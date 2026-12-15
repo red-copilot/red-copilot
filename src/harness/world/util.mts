@@ -1,6 +1,116 @@
 export type Fields = Record<string, unknown>;
 export type Snapshot = Fields & {revision: number};
 
+const LOSSLESS_INT = Symbol("harness.lossless-integer");
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+interface LosslessInteger {
+  readonly [LOSSLESS_INT]: string;
+}
+
+export function isLosslessInt(value: unknown): value is LosslessInteger {
+  return typeof value === "object" && value !== null &&
+    Object.prototype.hasOwnProperty.call(value, LOSSLESS_INT);
+}
+
+export function losslessIntText(value: LosslessInteger): string {
+  return value[LOSSLESS_INT];
+}
+
+function losslessInt(text: string): LosslessInteger {
+  return Object.freeze({[LOSSLESS_INT]: text});
+}
+
+export function parseJsonLossless(text: string): unknown {
+  const marker = `\u0000__harness_bigint__${Math.random().toString(36).slice(2)}__:`;
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index]!;
+    if (char === '"') {
+      const start = index;
+      index++;
+      while (index < text.length) {
+        const current = text[index]!;
+        index++;
+        if (current === "\\") {
+          index++;
+        } else if (current === '"') {
+          break;
+        }
+      }
+      out += text.slice(start, index);
+      continue;
+    }
+    if (char === "-" || (char >= "0" && char <= "9")) {
+      const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index));
+      if (match === null) {
+        out += char;
+        index++;
+        continue;
+      }
+      const token = match[0];
+      index += token.length;
+      if (!token.includes(".") && !token.includes("e") && !token.includes("E")) {
+        const value = BigInt(token);
+        if (value > MAX_SAFE || value < -MAX_SAFE) {
+          out += JSON.stringify(marker + token);
+          continue;
+        }
+      }
+      out += token;
+      continue;
+    }
+    out += char;
+    index++;
+  }
+  const revive = (value: unknown): unknown => {
+    if (typeof value === "string" && value.startsWith(marker)) {
+      return losslessInt(value.slice(marker.length));
+    }
+    if (Array.isArray(value)) return value.map(revive);
+    if (isRecord(value)) {
+      const result: Fields = {};
+      for (const [key, item] of Object.entries(value)) result[key] = revive(item);
+      return result;
+    }
+    return value;
+  };
+  return revive(JSON.parse(out));
+}
+
+export function stringifyJsonLossless(value: unknown, space?: number): string {
+  const indentUnit = space && space > 0 ? " ".repeat(space) : "";
+  const serialize = (item: unknown, depth: number): string | undefined => {
+    if (isLosslessInt(item)) return losslessIntText(item);
+    if (item === null) return "null";
+    if (typeof item === "boolean") return item ? "true" : "false";
+    if (typeof item === "number") return Number.isFinite(item) ? JSON.stringify(item) : "null";
+    if (typeof item === "string") return JSON.stringify(item);
+    if (typeof item !== "object") return undefined;
+    if (Array.isArray(item)) {
+      if (item.length === 0) return "[]";
+      const values = item.map((entry) => serialize(entry, depth + 1) ?? "null");
+      if (!indentUnit) return `[${values.join(",")}]`;
+      const inner = `${indentUnit.repeat(depth + 1)}`;
+      const outer = `${indentUnit.repeat(depth)}`;
+      return `[\n${inner}${values.join(`,\n${inner}`)}\n${outer}]`;
+    }
+    const entries: string[] = [];
+    for (const [key, entry] of Object.entries(item as Fields)) {
+      const encoded = serialize(entry, depth + 1);
+      if (encoded === undefined) continue;
+      entries.push(`${JSON.stringify(key)}:${indentUnit ? " " : ""}${encoded}`);
+    }
+    if (entries.length === 0) return "{}";
+    if (!indentUnit) return `{${entries.join(",")}}`;
+    const inner = `${indentUnit.repeat(depth + 1)}`;
+    const outer = `${indentUnit.repeat(depth)}`;
+    return `{\n${inner}${entries.join(`,\n${inner}`)}\n${outer}}`;
+  };
+  return serialize(value, 0) ?? "null";
+}
+
 export const KIND_COLLECTIONS: Record<string, string> = {
   entity: "entities",
   relation: "relations",
@@ -22,7 +132,8 @@ export const TRUST_RANK: Record<string, number> = {
 };
 
 export function isRecord(value: unknown): value is Fields {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    !isLosslessInt(value);
 }
 
 export function cpLength(text: string): number {
@@ -116,6 +227,7 @@ export function canonicalJson(value: unknown, sortKeys = true): string {
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return pyNumber(value);
   if (typeof value === "string") return JSON.stringify(value);
+  if (isLosslessInt(value)) return losslessIntText(value);
   if (Array.isArray(value)) {
     return "[" + value.map((item) => canonicalJson(item, sortKeys)).join(",") + "]";
   }

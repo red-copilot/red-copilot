@@ -424,6 +424,16 @@ function resultContractIssue(result) {
   }
   return null;
 }
+function resultMetricIssue(result) {
+  const metrics = result.metrics;
+  if (!record(metrics)) return null;
+  const calls = metrics.tool_calls;
+  const failures = metrics.tool_failures;
+  if (typeof calls === "number" && Number.isFinite(calls) && typeof failures === "number" && Number.isFinite(failures) && failures > calls) {
+    return { field: "metrics.tool_failures", message: "Tool failures exceed calls" };
+  }
+  return null;
+}
 
 // src/harness/integrity/audit.mts
 var names = ["result.json", "core.db", "core.db-wal"];
@@ -1644,6 +1654,12 @@ function same3(a, b) {
   return pyEqual(a, b);
 }
 function resultContractIssue2(result) {
+  if (Object.hasOwn(result, "run_id")) {
+    const runId = pyGet(result, "run_id");
+    if (typeof runId !== "string" || !runId.trim() || runId.length > 512 || new RegExp("\\p{C}", "u").test(runId)) {
+      return "run_id";
+    }
+  }
   const success = pyGet(result, "success");
   if (success !== null && typeof success !== "boolean") return "success";
   const score = pyGet(result, "score");
@@ -1654,6 +1670,8 @@ function resultContractIssue2(result) {
   if (status !== null && typeof status !== "string") return "status";
   const metrics = pyGet(result, "metrics");
   if (metrics !== null && !isRecord(metrics)) return "metrics";
+  const metricIssue = resultMetricIssue(result);
+  if (metricIssue !== null) return metricIssue.field;
   return null;
 }
 function addIfDiff(issues, line, event, eventKey, result, resultKey) {

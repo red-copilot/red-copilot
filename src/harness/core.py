@@ -9,13 +9,9 @@ ledger, effect, evidence or stop-law logic of its own.
 
 from __future__ import annotations
 
-from .ts_runtime import node_executable
+from .ts_runtime import RpcClient
 
-import atexit
-import json
 import math
-import subprocess
-import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -100,73 +96,18 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
-class _Rpc:
-    def __init__(self) -> None:
-        self._lock = threading.RLock()
-        self._process: subprocess.Popen[str] | None = None
-        self._next = 0
-
-    def _start(self) -> subprocess.Popen[str]:
-        if self._process is not None and self._process.poll() is None:
-            return self._process
-        node = node_executable()
-        if node is None:
-            raise CoreError("Node.js is required for harness.core")
-        if not _ENGINE.is_file():
-            raise CoreError("core engine bundle is missing; run npm run build")
-        self._process = subprocess.Popen(
-            [node, "--disable-warning=ExperimentalWarning", str(_ENGINE)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-        )
-        return self._process
-
-    def call(self, op: str, args: Mapping[str, Any] | None = None) -> Any:
-        with self._lock:
-            process = self._start()
-            assert process.stdin is not None and process.stdout is not None
-            self._next += 1
-            request = {
-                "id": self._next,
-                "op": op,
-                "args": _jsonable(dict(args or {})),
-            }
-            payload = json.dumps(
-                request, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-            )
-            try:
-                process.stdin.write(payload + "\n")
-                process.stdin.flush()
-            except (BrokenPipeError, OSError) as exc:
-                raise CoreError("core engine unavailable") from exc
-            line = process.stdout.readline()
-            if not line:
-                raise CoreError("core engine exited")
-            response = json.loads(line)
-            if not response.get("ok"):
-                error = response.get("error") or {}
-                error_type = _ERROR_TYPES.get(str(error.get("name")), CoreError)
-                raise error_type(str(error.get("message", "core error")))
-            return response.get("result")
-
-    def close(self) -> None:
-        with self._lock:
-            process, self._process = self._process, None
-        if process is None:
-            return
-        try:
-            if process.stdin is not None:
-                process.stdin.close()
-            process.wait(timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            process.kill()
+def _jsonable_request(args: dict[str, Any]) -> dict[str, Any]:
+    result = _jsonable(dict(args))
+    return result if isinstance(result, dict) else {}
 
 
-_client = _Rpc()
-atexit.register(_client.close)
+_client = RpcClient(
+    _ENGINE,
+    label="harness.core",
+    errors=_ERROR_TYPES,
+    transform=_jsonable_request,
+    engine_error=CoreError,
+)
 
 
 def _amounts_from(value: Mapping[str, Any] | None) -> Amounts:

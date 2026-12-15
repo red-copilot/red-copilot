@@ -2,6 +2,7 @@
 
 // src/harness/offline/cli.mts
 import { spawnSync } from "node:child_process";
+import { resolve as resolve2 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // node_modules/csv-parse/lib/index.js
@@ -1587,7 +1588,9 @@ var parse = function() {
 };
 
 // src/harness/offline/events.mts
+import { Transform as Transform2 } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { TextDecoder as TextDecoder2 } from "node:util";
 
 // src/harness/offline/files.mts
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readSync } from "node:fs";
@@ -1625,6 +1628,16 @@ function resultContractIssue(result) {
   }
   return null;
 }
+function resultMetricIssue(result) {
+  const metrics = result.metrics;
+  if (!record(metrics)) return null;
+  const calls = metrics.tool_calls;
+  const failures = metrics.tool_failures;
+  if (typeof calls === "number" && Number.isFinite(calls) && typeof failures === "number" && Number.isFinite(failures) && failures > calls) {
+    return { field: "metrics.tool_failures", message: "Tool failures exceed calls" };
+  }
+  return null;
+}
 function validateResultContract(result) {
   if (!record(result)) throw new ReportError("Expected a saved run");
   id(result.run_id);
@@ -1634,6 +1647,8 @@ function validateResultContract(result) {
   }
   const issue = resultContractIssue(result);
   if (issue !== null) throw new ReportError(issue.message);
+  const metricIssue = resultMetricIssue(result);
+  if (metricIssue !== null) throw new ReportError(metricIssue.message);
 }
 
 // src/harness/offline/metrics.mts
@@ -1834,6 +1849,13 @@ function median(values) {
   const upper = select(copy, mid);
   return (lower + upper) / 2;
 }
+function decodeChunk(decoder, chunk, stream) {
+  try {
+    decoder.decode(chunk, { stream });
+  } catch {
+    invalid();
+  }
+}
 async function summarizeExport(path) {
   const subjects = /* @__PURE__ */ new Map();
   const durations = [], gaps = [];
@@ -1912,7 +1934,26 @@ async function summarizeExport(path) {
         return null;
       }
     });
-    await pipeline(openLocalReadStream(path), parser);
+    const decoder = new TextDecoder2("utf-8", { fatal: true, ignoreBOM: true });
+    const utf8 = new Transform2({
+      transform(chunk, _encoding, callback) {
+        try {
+          decodeChunk(decoder, chunk, true);
+          callback(null, chunk);
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error("invalid UTF-8"));
+        }
+      },
+      flush(callback) {
+        try {
+          decodeChunk(decoder, Buffer.alloc(0), false);
+          callback();
+        } catch (error) {
+          callback(error instanceof Error ? error : new Error("invalid UTF-8"));
+        }
+      }
+    });
+    await pipeline(openLocalReadStream(path), utf8, parser);
   } catch (error) {
     if (error instanceof ReportError) throw error;
     invalid();
@@ -2065,10 +2106,22 @@ async function main([command, ...args]) {
   process.stdout.write(JSON.stringify(output, null, 2) + "\n");
   return 0;
 }
-try {
-  process.exitCode = await main(process.argv.slice(2));
-} catch (error) {
-  const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
-  process.stderr.write(message + "\n");
-  process.exitCode = 2;
+async function runCli(args) {
+  try {
+    return await main(args);
+  } catch (error) {
+    const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
+    process.stderr.write(message + "\n");
+    return 2;
+  }
 }
+function isDirectEntry() {
+  const entry = process.argv[1];
+  return entry !== void 0 && resolve2(entry) === fileURLToPath(import.meta.url);
+}
+if (isDirectEntry()) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
+export {
+  main
+};

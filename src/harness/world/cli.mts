@@ -1,6 +1,7 @@
 import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 import {RpcEngine, encodeError} from "./rpc.mts";
+import {parseJsonLossless, stringifyJsonLossless} from "./util.mts";
 
 function serve(): void {
   const engine = new RpcEngine();
@@ -17,13 +18,13 @@ function serve(): void {
       let id: unknown = null;
       let response: Record<string, unknown>;
       try {
-        const request = JSON.parse(line) as Record<string, unknown>;
+        const request = parseJsonLossless(line) as Record<string, unknown>;
         id = request["id"] ?? null;
         response = {id, ok: true, result: engine.handle(String(request["op"]), request["args"])};
       } catch (error) {
         response = {id, ok: false, error: encodeError(error)};
       }
-      process.stdout.write(JSON.stringify(response) + "\n");
+      process.stdout.write(stringifyJsonLossless(response) + "\n");
     }
   });
   const shutdown = () => process.exit(0);

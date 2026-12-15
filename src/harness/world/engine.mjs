@@ -5,6 +5,111 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/harness/world/util.mts
+var LOSSLESS_INT = Symbol("harness.lossless-integer");
+var MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+function isLosslessInt(value) {
+  return typeof value === "object" && value !== null && Object.prototype.hasOwnProperty.call(value, LOSSLESS_INT);
+}
+function losslessIntText(value) {
+  return value[LOSSLESS_INT];
+}
+function losslessInt(text) {
+  return Object.freeze({ [LOSSLESS_INT]: text });
+}
+function parseJsonLossless(text) {
+  const marker = `\0__harness_bigint__${Math.random().toString(36).slice(2)}__:`;
+  let out = "";
+  let index = 0;
+  while (index < text.length) {
+    const char = text[index];
+    if (char === '"') {
+      const start = index;
+      index++;
+      while (index < text.length) {
+        const current = text[index];
+        index++;
+        if (current === "\\") {
+          index++;
+        } else if (current === '"') {
+          break;
+        }
+      }
+      out += text.slice(start, index);
+      continue;
+    }
+    if (char === "-" || char >= "0" && char <= "9") {
+      const match = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(index));
+      if (match === null) {
+        out += char;
+        index++;
+        continue;
+      }
+      const token = match[0];
+      index += token.length;
+      if (!token.includes(".") && !token.includes("e") && !token.includes("E")) {
+        const value = BigInt(token);
+        if (value > MAX_SAFE || value < -MAX_SAFE) {
+          out += JSON.stringify(marker + token);
+          continue;
+        }
+      }
+      out += token;
+      continue;
+    }
+    out += char;
+    index++;
+  }
+  const revive = (value) => {
+    if (typeof value === "string" && value.startsWith(marker)) {
+      return losslessInt(value.slice(marker.length));
+    }
+    if (Array.isArray(value)) return value.map(revive);
+    if (isRecord(value)) {
+      const result = {};
+      for (const [key, item] of Object.entries(value)) result[key] = revive(item);
+      return result;
+    }
+    return value;
+  };
+  return revive(JSON.parse(out));
+}
+function stringifyJsonLossless(value, space) {
+  const indentUnit = space && space > 0 ? " ".repeat(space) : "";
+  const serialize = (item, depth) => {
+    if (isLosslessInt(item)) return losslessIntText(item);
+    if (item === null) return "null";
+    if (typeof item === "boolean") return item ? "true" : "false";
+    if (typeof item === "number") return Number.isFinite(item) ? JSON.stringify(item) : "null";
+    if (typeof item === "string") return JSON.stringify(item);
+    if (typeof item !== "object") return void 0;
+    if (Array.isArray(item)) {
+      if (item.length === 0) return "[]";
+      const values = item.map((entry) => serialize(entry, depth + 1) ?? "null");
+      if (!indentUnit) return `[${values.join(",")}]`;
+      const inner2 = `${indentUnit.repeat(depth + 1)}`;
+      const outer2 = `${indentUnit.repeat(depth)}`;
+      return `[
+${inner2}${values.join(`,
+${inner2}`)}
+${outer2}]`;
+    }
+    const entries = [];
+    for (const [key, entry] of Object.entries(item)) {
+      const encoded = serialize(entry, depth + 1);
+      if (encoded === void 0) continue;
+      entries.push(`${JSON.stringify(key)}:${indentUnit ? " " : ""}${encoded}`);
+    }
+    if (entries.length === 0) return "{}";
+    if (!indentUnit) return `{${entries.join(",")}}`;
+    const inner = `${indentUnit.repeat(depth + 1)}`;
+    const outer = `${indentUnit.repeat(depth)}`;
+    return `{
+${inner}${entries.join(`,
+${inner}`)}
+${outer}}`;
+  };
+  return serialize(value, 0) ?? "null";
+}
 var KIND_COLLECTIONS = {
   entity: "entities",
   relation: "relations",
@@ -24,7 +129,7 @@ var TRUST_RANK = {
   verified: 3
 };
 function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value) && !isLosslessInt(value);
 }
 function cpLength(text) {
   return Array.from(text).length;
@@ -102,6 +207,7 @@ function canonicalJson(value, sortKeys = true) {
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return pyNumber(value);
   if (typeof value === "string") return JSON.stringify(value);
+  if (isLosslessInt(value)) return losslessIntText(value);
   if (Array.isArray(value)) {
     return "[" + value.map((item) => canonicalJson(item, sortKeys)).join(",") + "]";
   }
@@ -1131,6 +1237,9 @@ function emptySnapshot(revision = 0) {
 }
 function deepEqual(left, right) {
   if (left === right) return true;
+  if (isLosslessInt(left) || isLosslessInt(right)) {
+    return isLosslessInt(left) && isLosslessInt(right) && losslessIntText(left) === losslessIntText(right);
+  }
   if (typeof left !== typeof right) return false;
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) {
@@ -1187,7 +1296,7 @@ var WorldStore = class {
       const collectionName = KIND_COLLECTIONS2[row.kind];
       if (!collectionName) continue;
       const collection = snapshot[collectionName];
-      collection[row.object_id] = JSON.parse(row.payload_json);
+      collection[row.object_id] = parseJsonLossless(row.payload_json);
     }
     return snapshot;
   }
@@ -1196,7 +1305,7 @@ var WorldStore = class {
       "SELECT payload_json FROM world_objects WHERE kind=? AND object_id=?"
     ).get(kind, objectId);
     if (row?.payload_json === void 0) return null;
-    return JSON.parse(row.payload_json);
+    return parseJsonLossless(row.payload_json);
   }
   append(event, payloadJson, expectedRevision) {
     const rawObject = event["object"];
@@ -1258,7 +1367,7 @@ var WorldStore = class {
       if (op === "remove") {
         this.db.prepare("DELETE FROM world_objects WHERE kind=? AND object_id=?").run(reduced.kind, objectId);
       } else {
-        const recordJson = JSON.stringify(reduced.object);
+        const recordJson = stringifyJsonLossless(reduced.object);
         this.db.prepare(
           "INSERT INTO world_objects(kind, object_id, revision, payload_json) VALUES (?, ?, ?, ?) ON CONFLICT(kind, object_id) DO UPDATE SET revision=excluded.revision, payload_json=excluded.payload_json"
         ).run(reduced.kind, objectId, newRevision, recordJson);
@@ -1318,7 +1427,7 @@ var WorldStore = class {
       "SELECT payload_json FROM world_events ORDER BY sequence"
     ).all();
     for (const row of rows) {
-      const event = JSON.parse(row.payload_json);
+      const event = parseJsonLossless(row.payload_json);
       const reduced = reduceEvent(event);
       const collectionName = KIND_COLLECTIONS2[reduced.kind];
       if (!collectionName) continue;
@@ -1335,7 +1444,7 @@ var WorldStore = class {
       "SELECT payload_json FROM world_events ORDER BY sequence"
     ).all();
     const eventsText = rows.map((row) => row.payload_json + "\n").join("");
-    const snapshotText = JSON.stringify(this.snapshot(), null, 2) + "\n";
+    const snapshotText = stringifyJsonLossless(this.snapshot(), 2) + "\n";
     return { events_text: eventsText, snapshot_text: snapshotText };
   }
   integrity() {
@@ -1348,7 +1457,8 @@ var WorldStore = class {
       sqliteResults = this.db.prepare("PRAGMA integrity_check").all().map((row) => String(Object.values(row)[0]));
       materialized = this.snapshot();
       replayed = this.replay();
-      eventCount = Number(materialized["revision"] ?? 0);
+      const countRow = this.db.prepare("SELECT COUNT(*) AS count FROM world_events").get();
+      eventCount = Number(countRow?.count ?? 0);
     } finally {
       try {
         this.db.exec("COMMIT");
@@ -1362,7 +1472,7 @@ var WorldStore = class {
     if (!deepEqual(replayed, materialized)) issues.push("event_replay_mismatch");
     if (statSyncExist(this.paths.snapshot_path)) {
       try {
-        const exported = JSON.parse(readFileSync(this.paths.snapshot_path, "utf8"));
+        const exported = parseJsonLossless(readFileSync(this.paths.snapshot_path, "utf8"));
         if (!deepEqual(exported, materialized)) issues.push("snapshot_mismatch");
       } catch {
         issues.push("snapshot_corrupt");
@@ -1374,7 +1484,7 @@ var WorldStore = class {
         const text = readFileSync(this.paths.export_event_path, "utf8");
         for (const line2 of text.split(/\r?\n/)) {
           if (!line2.trim()) continue;
-          const event = JSON.parse(line2);
+          const event = parseJsonLossless(line2);
           const reduced = reduceEvent(event);
           const collectionName = KIND_COLLECTIONS2[reduced.kind];
           if (!collectionName) continue;
@@ -1530,13 +1640,13 @@ function serve() {
       let id = null;
       let response;
       try {
-        const request = JSON.parse(line2);
+        const request = parseJsonLossless(line2);
         id = request["id"] ?? null;
         response = { id, ok: true, result: engine.handle(String(request["op"]), request["args"]) };
       } catch (error) {
         response = { id, ok: false, error: encodeError(error) };
       }
-      process.stdout.write(JSON.stringify(response) + "\n");
+      process.stdout.write(stringifyJsonLossless(response) + "\n");
     }
   });
   const shutdown = () => process.exit(0);

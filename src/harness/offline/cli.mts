@@ -1,4 +1,5 @@
 import {spawnSync} from "node:child_process";
+import {resolve} from "node:path";
 import {fileURLToPath} from "node:url";
 import {summarizeExport} from "./events.mts";
 import {compare} from "./metrics.mts";
@@ -16,7 +17,7 @@ function* results(paths: string[]) {
   for (const path of paths) yield readResult(path);
 }
 
-async function main([command, ...args]: string[]): Promise<number> {
+export async function main([command, ...args]: string[]): Promise<number> {
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(usage + "\n");
     return 0;
@@ -46,10 +47,21 @@ async function main([command, ...args]: string[]): Promise<number> {
   return 0;
 }
 
-try {
-  process.exitCode = await main(process.argv.slice(2));
-} catch (error) {
-  const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
-  process.stderr.write(message + "\n");
-  process.exitCode = 2;
+async function runCli(args: string[]): Promise<number> {
+  try {
+    return await main(args);
+  } catch (error) {
+    const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
+    process.stderr.write(message + "\n");
+    return 2;
+  }
+}
+
+function isDirectEntry(): boolean {
+  const entry = process.argv[1];
+  return entry !== undefined && resolve(entry) === fileURLToPath(import.meta.url);
+}
+
+if (isDirectEntry()) {
+  process.exitCode = await runCli(process.argv.slice(2));
 }

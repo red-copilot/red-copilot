@@ -19,6 +19,7 @@ import {
   pyGet,
   pyTruthy,
 } from "./json.mts";
+import {resultMetricIssue} from "../offline/contract.mts";
 import {validateObjectiveEvidence} from "./objective.mts";
 import type {ObjectiveStatus} from "./objective.mts";
 import {
@@ -302,6 +303,14 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 function resultContractIssue(result: Fields): string | null {
+  if (Object.hasOwn(result, "run_id")) {
+    const runId = pyGet(result, "run_id");
+    if (
+      typeof runId !== "string" || !runId.trim() || runId.length > 512 || /\p{C}/u.test(runId)
+    ) {
+      return "run_id";
+    }
+  }
   const success = pyGet(result, "success");
   if (success !== null && typeof success !== "boolean") return "success";
   const score = pyGet(result, "score");
@@ -315,6 +324,8 @@ function resultContractIssue(result: Fields): string | null {
   if (status !== null && typeof status !== "string") return "status";
   const metrics = pyGet(result, "metrics");
   if (metrics !== null && !isRecord(metrics)) return "metrics";
+  const metricIssue = resultMetricIssue(result);
+  if (metricIssue !== null) return metricIssue.field;
   return null;
 }
 

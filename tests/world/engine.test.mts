@@ -9,6 +9,7 @@ import {estimateTokens, render} from "../../src/harness/world/context.mts";
 import {reduceEvent} from "../../src/harness/world/reducer.mts";
 import {retrieve} from "../../src/harness/world/retrieval.mts";
 import {WorldStore} from "../../src/harness/world/store.mts";
+import {parseJsonLossless, stringifyJsonLossless} from "../../src/harness/world/util.mts";
 import type {Fields, Snapshot} from "../../src/harness/world/util.mts";
 
 function temp(t: {after(fn: () => void): void}): string {
@@ -535,4 +536,130 @@ test("context renders evidence-backed ruled out and paginated store events", (t)
   );
   assert.equal(store.events(1, 2).length, 1);
   store.close();
+});
+
+test("lossless JSON codec preserves integers beyond the JS safe range", () => {
+  const text = '{"a":9007199254740993,"neg":-9007199254740993,"f":1.5,"s":"9007199254740993"}';
+  const parsed = parseJsonLossless(text);
+  assert.equal(stringifyJsonLossless(parsed), text);
+  assert.equal(typeof (parsed as Fields)["a"], "object");
+  assert.deepEqual(parseJsonLossless('{"x":[1,9007199254740993,true,null]}'), {
+    x: [1, parseJsonLossless("9007199254740993"), true, null],
+  });
+});
+
+test("world store keeps large integers and reports actual event count", (t) => {
+  const dir = temp(t);
+  const paths = {
+    db_path: join(dir, "world.db"), export_event_path: join(dir, "world.events.jsonl"),
+    snapshot_path: join(dir, "world.snapshot.json"), snapshot_interval: 200,
+  };
+  const store = new WorldStore(paths);
+  const payload = '{"schema_version":"harness/world/v1","id":"big","ts":"2026-01-01T00:00:00Z",' +
+    '"kind":"entity","op":"upsert","object":{"id":"e1","type":"host","attributes":' +
+    '{"big":9007199254740993,"neg":-9007199254740993,"items":[9007199254740993]}},' +
+    '"actor":"harness","source_event_id":null}';
+  const event = parseJsonLossless(payload) as Fields;
+  store.append(event, payload, null);
+  const snap = store.snapshot();
+  assert.ok(stringifyJsonLossless(snap).includes("9007199254740993"));
+  assert.ok(stringifyJsonLossless(snap).includes("-9007199254740993"));
+  assert.equal(stringifyJsonLossless(store.replay()), stringifyJsonLossless(snap));
+  const exported = store.exportData();
+  assert.ok(exported.events_text.includes("9007199254740993"));
+  assert.ok(exported.snapshot_text.includes("9007199254740993"));
+  assert.equal(store.integrity()["ok"], true);
+  const db = new DatabaseSync(paths.db_path);
+  db.exec("UPDATE world_meta SET value='7' WHERE key='revision'");
+  db.close();
+  const report = store.integrity();
+  assert.equal(report["event_count"], 1);
+  assert.equal(report["ok"], false);
+  assert.ok((report["issues"] as string[]).includes("event_replay_mismatch"));
+  store.close();
+});
+
+test("reducer normalizes every kind and trust actor branch", () => {
+  const kinds = ["entity", "relation", "observation", "artifact", "capability",
+    "hypothesis", "goal", "action", "constraint", "failure"];
+  for (const kind of kinds) {
+    const reduced = reduceEvent(event(kind, {id: "x"}, "harness"));
+    assert.equal(reduced.kind, kind);
+    assert.equal(reduced.object["id"], "x");
+  }
+  const actors: Array<[string, string, string]> = [
+    ["agent:test", "verified", "claim"],
+    ["agent", "evidence", "claim"],
+    ["benchmark:arena", "claim", "evidence"],
+    ["grader", "claim", "evidence"],
+    ["verifier", "claim", "evidence"],
+    ["harness", "verified", "verified"],
+    ["harness", "evidence", "evidence"],
+    ["harness", "claim", "unclassified"],
+    ["outsider", "verified", "unclassified"],
+  ];
+  for (const [actor, declared, expected] of actors) {
+    const reduced = reduceEvent(event("entity", {
+      id: "e", type: "host", provenance: {epistemic_status: declared},
+    }, actor));
+    assert.equal((reduced.object["provenance"] as Fields)["epistemic_status"], expected,
+      `${actor}:${declared}`);
+  }
+  const removed = reduceEvent({
+    ...event("entity", {id: "e", type: "host"}), op: "remove",
+  });
+  assert.deepEqual(removed.object, {id: "e"});
+  const sourced = reduceEvent({
+    ...event("entity", {id: "e", type: "host"}), source_event_id: "src",
+  });
+  assert.equal((sourced.object["provenance"] as Fields)["source_event_id"], "src");
+  assert.throws(() => reduceEvent({...event("entity", {id: "e"}), kind: "bogus"}), /unknown world/);
+  assert.throws(() => reduceEvent({...event("entity", {id: "e"}), object: null}), /object\.id/);
+  assert.throws(() => reduceEvent({...event("entity", {id: 3})}), /object\.id/);
+});
+
+test("world store error branches and integrity mismatches", (t) => {
+  const dir = temp(t);
+  const paths = {
+    db_path: join(dir, "world.db"), export_event_path: join(dir, "world.events.jsonl"),
+    snapshot_path: join(dir, "world.snapshot.json"), snapshot_interval: 1,
+  };
+  const store = new WorldStore(paths);
+  const first = event("entity", {id: "e1", type: "host"}, "agent:one", "ev1");
+  const payload = JSON.stringify(first);
+  store.append(first, payload, null);
+  assert.equal((store.append(first, payload, null) as Fields)["duplicate"], true);
+  assert.throws(() => store.append(first, payload + " ", null), /different payload/);
+  assert.throws(() => store.append(event("entity", {id: "e2", type: "host"}, "harness", "ev2"),
+    JSON.stringify(event("entity", {id: "e2", type: "host"}, "harness", "ev2")), 0),
+  /world revision conflict/);
+  const second = event("entity", {id: "e1", type: "other"}, "agent:two", "ev2");
+  assert.throws(() => store.append(second, JSON.stringify(second), null), /only the owner/);
+  assert.throws(
+    () => store.append({...first, id: "ev4", object: {}}, JSON.stringify(first), null),
+    /object\.id/,
+  );
+  const remove = {...event("entity", {id: "e1"}, "harness", "ev3"), op: "remove"};
+  store.append(remove, JSON.stringify(remove), null);
+  assert.equal(Object.keys((store.snapshot() as Fields)["entities"] as Fields).length, 0);
+  assert.equal(store.events(1, 0).length, 1);
+  assert.equal(store.sequencedEvents(1, 0).length, 1);
+  writeFileSync(paths.snapshot_path, "{bad");
+  writeFileSync(paths.export_event_path, "{bad\n");
+  const broken = store.integrity();
+  assert.equal(broken["ok"], false);
+  assert.ok((broken["issues"] as string[]).includes("snapshot_corrupt"));
+  assert.ok((broken["issues"] as string[]).includes("event_export_corrupt"));
+  writeFileSync(paths.snapshot_path, "{}");
+  writeFileSync(
+    paths.export_event_path,
+    JSON.stringify(event("goal", {id: "other-goal", description: "x"}, "harness", "other")) + "\n",
+  );
+  const mismatch = store.integrity();
+  assert.ok((mismatch["issues"] as string[]).includes("snapshot_mismatch"));
+  assert.ok((mismatch["issues"] as string[]).includes("event_export_mismatch"));
+  store.close();
+  const reopened = new WorldStore(paths);
+  assert.equal(reopened.revision(), 2);
+  reopened.close();
 });

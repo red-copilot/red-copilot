@@ -596,3 +596,22 @@ def test_replay_streams_events_without_materializing_the_event_list(tmp_path, mo
     monkeypatch.setattr(store, "events", fail)
     assert store.replay() == expected
     assert [event.object["id"] for event in store.iter_events()] == ["a", "b", "a"]
+
+
+def test_sqlite_world_preserves_integers_beyond_js_safe_range(tmp_path) -> None:
+    repo = SQLiteWorldRepository(tmp_path / "world.db")
+    big = 9007199254740993
+    repo.upsert(
+        "entity",
+        {"id": "big", "type": "host", "attributes": {"value": big, "items": [big, -big]}},
+    )
+    assert repo.snapshot.entities["big"].attributes["value"] == big
+    assert repo.replay().entities["big"].attributes["items"] == [big, -big]
+    repo.flush()
+    snapshot_file = json.loads((tmp_path / "world.snapshot.json").read_text(encoding="utf-8"))
+    assert snapshot_file["entities"]["big"]["attributes"]["value"] == big
+    events_file = json.loads(
+        (tmp_path / "world.events.jsonl").read_text(encoding="utf-8").splitlines()[0]
+    )
+    assert events_file["object"]["attributes"]["value"] == big
+    assert repo.integrity_check()["ok"] is True

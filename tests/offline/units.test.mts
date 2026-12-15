@@ -7,6 +7,7 @@ import {
   ReportError,
   TEXT_MEASUREMENT,
   resultContractIssue,
+  resultMetricIssue,
   validateResultContract,
 } from "../../src/harness/offline/contract.mts";
 import {summarizeExport} from "../../src/harness/offline/events.mts";
@@ -241,4 +242,54 @@ test("streaming CSV counts other events, failed answers and odd medians", async 
   assert.equal(summary.closed, 3);
   assert.equal(summary.duration.median_seconds, 20);
   assert.equal(summary.restarts.median_gap_seconds, 5.5);
+});
+
+test("streaming CSV rejects malformed UTF-8 instead of merging subject codes", async (t) => {
+  const dir = temp(t);
+  const path = join(dir, "bad-encoding.csv");
+  const header = Buffer.from('"时间","事件类型","关联题目","题目编码","附加信息"\r\n');
+  const prefix = (time: string, type: string) =>
+    Buffer.from(`"2026/12/14 ${time}","${type}","t","`, "utf8");
+  const suffix = Buffer.from('","d"\r\n', "utf8");
+  const bytes = Buffer.concat([
+    header,
+    prefix("10:00:00", "任务开始"), suffix,
+    prefix("10:00:01", "启动靶场"), Buffer.from([0xff]), suffix,
+    prefix("10:00:10", "关闭靶场"), Buffer.from([0xfe]), suffix,
+  ]);
+  writeFileSync(path, bytes);
+  await assert.rejects(() => summarizeExport(path), ReportError);
+});
+
+test("streaming CSV rejects malformed rows, times and transitions", async (t) => {
+  const dir = temp(t);
+  const path = join(dir, "bad.csv");
+  const header = '"时间","事件类型","关联题目","题目编码","附加信息"';
+  const row = (time: string, type: string, id = "") =>
+    `"${time}","${type}","t","${id}","d"\r\n`;
+  for (const body of [
+    header + "\r\n" + row("bad-time", "任务开始"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") + row("2026/12/13 09:00:00", "其他事件"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") + row("2026/12/14 10:00:00", "任务开始"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") + row("2026/12/14 10:00:01", "关闭靶场", "a"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") + row("2026/12/14 10:00:01", "启动靶场") +
+      row("2026/12/14 10:00:02", "启动靶场", "a"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") +
+      row("2026/12/14 10:00:01", "启动靶场", "a") + row("2026/12/14 10:00:02", "任务开始"),
+    header + "\r\n" + row("2026/12/14 10:00:00", "任务开始") + row("2026/12/14 10:00:01", "任务结束") +
+      row("2026/12/14 10:00:02", "其他事件"),
+    '"wrong","header"\r\n' + row("2026/12/14 10:00:00", "任务开始"),
+  ]) {
+    writeFileSync(path, body);
+    await assert.rejects(() => summarizeExport(path), ReportError);
+  }
+});
+
+test("shared metric contract rejects failure counts above calls", () => {
+  assert.equal(resultMetricIssue({metrics: {tool_calls: 1, tool_failures: 3}})?.field,
+    "metrics.tool_failures");
+  assert.equal(resultMetricIssue({metrics: {tool_calls: 3, tool_failures: 1}}), null);
+  assert.equal(resultMetricIssue({metrics: {}}), null);
+  assert.equal(resultMetricIssue({}), null);
+  assert.equal(resultMetricIssue({metrics: "bad"}), null);
 });
