@@ -1,47 +1,26 @@
 """Compatibility adapter over the TypeScript verifier contract engine."""
-
 from __future__ import annotations
-
-from .ts_runtime import RpcClient
-
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
-
 from pydantic import ValidationError
-
 from .agent import hardened_docker_flags
 from .models import TaskSpec, VerificationResult
 from .trace import TraceRecorder
-
+from .ts_runtime import RpcClient
 _ENGINE = Path(__file__).resolve().with_name("verifier") / "engine.mjs"
-
-
 class VerifierError(RuntimeError):
     pass
-
-
-_client = RpcClient(
-    _ENGINE, label="verifier", errors={"VerifierError": VerifierError}
-)
-
-
-def _call(op: str, args: dict[str, Any] | None = None) -> Any:
-    return _client.call(op, args)
-
-
-
+_client = RpcClient(_ENGINE, label="verifier", errors={"VerifierError": VerifierError})
+_call = _client.call
 def _parse_result(stdout: str) -> VerificationResult:
     payload = _call("parse_result", {"stdout": stdout})
     try:
         return VerificationResult.model_validate(payload)
     except (ValidationError, TypeError, ValueError) as exc:
         raise VerifierError(f"invalid verifier result: {exc}") from exc
-
-
 def _run_python_verifier(
     task: TaskSpec,
     *,
@@ -59,57 +38,51 @@ def _run_python_verifier(
     if bwrap is None:
         raise VerifierError("bubblewrap is required to sandbox Python verifiers")
     command = _python_verifier_sandbox_command(
-        bwrap=bwrap, entrypoint=entrypoint, task_dir=task_dir, run_dir=run_dir,
+        bwrap=bwrap, entrypoint=entrypoint, task_dir=task_dir, run_dir=run_dir
     )
-    env = _call("python_verifier_environment", {
-        "task_id": task.id, "environment_project": environment_project, "seed": seed,
-    })
+    env = _call(
+        "python_verifier_environment",
+        {"task_id": task.id, "environment_project": environment_project, "seed": seed},
+    )
     try:
         return subprocess.run(
-            command, cwd="/", env=env, stdin=subprocess.DEVNULL, capture_output=True,
-            text=True, timeout=task.verification.timeout, check=False, close_fds=True,
+            command, cwd="/", env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=task.verification.timeout, check=False, close_fds=True,
             start_new_session=True, preexec_fn=_verifier_resource_limits(task.verification.timeout),
         )
     except subprocess.TimeoutExpired as exc:
         raise VerifierError(_call("python_timeout_message")) from exc
     except OSError as exc:
-        raise VerifierError(_call("runtime_unavailable_message", {
-            "kind": "Python", "error_name": type(exc).__name__,
-        })) from exc
-
-
+        raise VerifierError(
+            _call("runtime_unavailable_message", {"kind": "Python", "error_name": type(exc).__name__})
+        ) from exc
 def _python_verifier_sandbox_command(
-    *,
-    bwrap: str,
-    entrypoint: Path,
-    task_dir: Path,
-    run_dir: Path,
+    *, bwrap: str, entrypoint: Path, task_dir: Path, run_dir: Path
 ) -> list[str]:
-    command = _call("python_sandbox_command", {
-        "bwrap": bwrap, "entrypoint": str(entrypoint),
-        "task_dir": str(task_dir), "run_dir": str(run_dir),
-        "prefix": str(sys.prefix), "base_prefix": str(sys.base_prefix),
-        "executable": str(sys.executable),
-    })
+    command = _call(
+        "python_sandbox_command",
+        {
+            "bwrap": bwrap,
+            "entrypoint": str(entrypoint),
+            "task_dir": str(task_dir),
+            "run_dir": str(run_dir),
+            "prefix": str(sys.prefix),
+            "base_prefix": str(sys.base_prefix),
+            "executable": str(sys.executable),
+        },
+    )
     return [str(part) for part in command]
-
-
 def _verifier_resource_limits(timeout: int):
     if os.name != "posix":
         return None
     limits = _call("resource_limits", {"timeout": timeout})
-
     def apply_limits() -> None:
         import resource
-
         for entry in limits:
             limit = getattr(resource, str(entry["name"]), None)
             if limit is not None:
                 resource.setrlimit(limit, (int(entry["soft"]), int(entry["hard"])))
-
     return apply_limits
-
-
 def build_docker_verifier_command(
     task: TaskSpec,
     *,
@@ -126,21 +99,28 @@ def build_docker_verifier_command(
     if shutil.which("docker") is None:
         raise VerifierError("docker executable was not found")
     flags = hardened_docker_flags(
-        pids_limit=128, memory="1g", cpus="1",
-        tmpfs=("/tmp:rw,nosuid,nodev,size=128m",),
+        pids_limit=128, memory="1g", cpus="1", tmpfs=("/tmp:rw,nosuid,nodev,size=128m",)
     )
-    command = _call("docker_verifier_command", {
-        "task_id": task.id, "verification_type": task.verification.type,
-        "image": task.verification.image, "verification_network": task.verification.network,
-        "verification_command": list(task.verification.command),
-        "runtime": task.verification.runtime, "task_dir": str(task_dir),
-        "run_dir": str(run_dir), "environment_project": environment_project,
-        "environment_network": environment_network, "seed": seed,
-        "uid": os.getuid(), "gid": os.getgid(), "flags": flags,
-    })
+    command = _call(
+        "docker_verifier_command",
+        {
+            "task_id": task.id,
+            "verification_type": task.verification.type,
+            "image": task.verification.image,
+            "verification_network": task.verification.network,
+            "verification_command": list(task.verification.command),
+            "runtime": task.verification.runtime,
+            "task_dir": str(task_dir),
+            "run_dir": str(run_dir),
+            "environment_project": environment_project,
+            "environment_network": environment_network,
+            "seed": seed,
+            "uid": os.getuid(),
+            "gid": os.getgid(),
+            "flags": flags,
+        },
+    )
     return [str(part) for part in command]
-
-
 def _run_docker_verifier(
     task: TaskSpec,
     *,
@@ -151,8 +131,7 @@ def _run_docker_verifier(
     seed: int,
 ) -> subprocess.CompletedProcess[str]:
     command = build_docker_verifier_command(
-        task, task_dir=task_dir, run_dir=run_dir,
-        environment_project=environment_project,
+        task, task_dir=task_dir, run_dir=run_dir, environment_project=environment_project,
         environment_network=environment_network, seed=seed,
     )
     try:
@@ -163,11 +142,9 @@ def _run_docker_verifier(
     except subprocess.TimeoutExpired as exc:
         raise VerifierError(_call("docker_timeout_message")) from exc
     except OSError as exc:
-        raise VerifierError(_call("runtime_unavailable_message", {
-            "kind": "Docker", "error_name": type(exc).__name__,
-        })) from exc
-
-
+        raise VerifierError(
+            _call("runtime_unavailable_message", {"kind": "Docker", "error_name": type(exc).__name__})
+        ) from exc
 def run_verifier(
     task: TaskSpec,
     *,
@@ -178,14 +155,19 @@ def run_verifier(
     trace: TraceRecorder,
     seed: int,
 ) -> tuple[VerificationResult, str, str]:
-    trace.emit("grader.started", actor="grader", data={
-        "type": task.verification.type,
-        "network": task.verification.network,
-        "runtime": task.verification.runtime,
-    })
-    mode = _call("select_verifier", {
-        "type": task.verification.type, "network": task.verification.network,
-    })
+    trace.emit(
+        "grader.started",
+        actor="grader",
+        data={
+            "type": task.verification.type,
+            "network": task.verification.network,
+            "runtime": task.verification.runtime,
+        },
+    )
+    mode = _call(
+        "select_verifier",
+        {"type": task.verification.type, "network": task.verification.network},
+    )
     if mode == "python":
         proc = _run_python_verifier(
             task, task_dir=task_dir, run_dir=run_dir,
@@ -193,16 +175,15 @@ def run_verifier(
         )
     else:
         proc = _run_docker_verifier(
-            task, task_dir=task_dir, run_dir=run_dir,
-            environment_project=environment_project,
+            task, task_dir=task_dir, run_dir=run_dir, environment_project=environment_project,
             environment_network=environment_network, seed=seed,
         )
     if proc.returncode != 0:
-        raise VerifierError(_call("exit_message", {
-            "returncode": proc.returncode, "stderr": proc.stderr,
-        }))
+        raise VerifierError(
+            _call("exit_message", {"returncode": proc.returncode, "stderr": proc.stderr})
+        )
     result = _parse_result(proc.stdout)
-    trace.emit("grader.result", actor="grader", data={
-        "success": result.success, "score": result.score,
-    })
+    trace.emit(
+        "grader.result", actor="grader", data={"success": result.success, "score": result.score}
+    )
     return result, proc.stdout, proc.stderr
