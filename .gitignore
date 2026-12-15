@@ -25,4 +25,5 @@ agent*/
 # TypeScript source/test directories named agent* are repository content.
 !src/harness/agent/
 !src/harness/agent_workspace/
+!src/harness/agent_events/
 !tests/agent/
