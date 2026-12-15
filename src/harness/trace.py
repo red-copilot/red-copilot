@@ -1,159 +1,54 @@
+"""Trace recorder shell; redaction, clipping and event building live in TypeScript."""
 from __future__ import annotations
-
+from .ts_runtime import RpcClient
 import hashlib
 import json
-import logging
-import re
 import threading
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
 MAX_TRACE_EVENT_BYTES = 256 * 1024
 MAX_TRACE_STRING_CHARS = 16 * 1024
-_SENSITIVE_KEY = re.compile(
-    r"(?:^|[_-])(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|"
-    r"password|passwd|secret|credential|cookie|token)(?:$|[_-])",
-    re.IGNORECASE,
-)
-_ASSIGNMENT_SECRET = re.compile(
-    r"(?i)\b(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|"
-    r"password|passwd|client[_-]?secret|secret|credential|cookie|token)\s*[:=]\s*"
-    r"(?:Bearer\s+)?[^\s,;\"']+"
-)
-_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
-_EMAIL = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
-_logger = logging.getLogger(__name__)
-
-
+_ENGINE = Path(__file__).resolve().with_name("trace") / "engine.mjs"
+_client = RpcClient(_ENGINE, label="trace", default=lambda value: str(value))
 def head_tail_clip(value: str, limit: int) -> str:
-    """Clip oversize text to ``limit`` chars keeping both edges, line-aligned.
-
-    Failure detail lives at the end of tool output (stack-trace tails, test
-    summaries) as often as at the start, so a head-only cut hides exactly the
-    part a reader needs. The kept head is the larger share; the cut is
-    snapped to line boundaries when the edges allow it, and the dropped
-    middle is replaced by an explicit marker so truncation is never silent.
-    """
-    if limit <= 0:
-        return ""
-    if len(value) <= limit:
-        return value
-    marker_template = "\n…[truncated {} chars]…\n"
-    # Reserve the widest marker the drop could produce so the result never
-    # exceeds the limit even after formatting.
-    probe = marker_template.format(len(value))
-    keep = limit - len(probe)
-    head_len = keep * 2 // 3
-    tail_len = keep - head_len
-    head = value[:head_len]
-    tail = value[len(value) - tail_len :] if tail_len > 0 else ""
-    newline = head.rfind("\n")
-    if newline != -1:
-        head = head[: newline + 1]
-    snapped = tail.find("\n")
-    if snapped != -1:
-        tail = tail[snapped + 1 :]
-    marker = marker_template.format(len(value) - len(head) - len(tail))
-    clipped = head + marker + tail
-    return clipped if len(clipped) <= limit else clipped[:limit]
-
-
-def _redact_string(value: str) -> str:
-    value = _ASSIGNMENT_SECRET.sub("[REDACTED]", value)
-    value = _BEARER.sub("Bearer [REDACTED]", value)
-    value = _EMAIL.sub("[REDACTED_EMAIL]", value)
-    if len(value) > MAX_TRACE_STRING_CHARS:
-        value = value[:MAX_TRACE_STRING_CHARS] + "…[TRUNCATED]"
-    return value
-
-
-def _sanitize(value: Any, *, key: str | None = None, depth: int = 0) -> Any:
-    if key is not None and _SENSITIVE_KEY.search(key):
-        return "[REDACTED]"
-    if isinstance(value, str):
-        return _redact_string(value)
-    if isinstance(value, dict):
-        if depth >= 8:
-            return "[MAX_DEPTH]"
-        items = list(value.items())
-        safe = {
-            str(item_key): _sanitize(item_value, key=str(item_key), depth=depth + 1)
-            for item_key, item_value in items[:100]
-        }
-        if len(items) > 100:
-            safe["_truncated_fields"] = len(items) - 100
-        return safe
-    if isinstance(value, (list, tuple)):
-        if depth >= 8:
-            return "[MAX_DEPTH]"
-        items = list(value)
-        safe = [_sanitize(item, depth=depth + 1) for item in items[:100]]
-        if len(items) > 100:
-            safe.append(f"[TRUNCATED {len(items) - 100} ITEMS]")
-        return safe
-    if value is None or isinstance(value, (bool, int, float)):
-        return value
-    return _redact_string(str(value))
-
-
+    return str(_client.call("head_tail_clip", {"value": value, "limit": limit}))
 def sanitize_observability_data(data: dict[str, Any]) -> dict[str, Any]:
-    """Redact secrets and bound user-controlled values before report export."""
-    safe = _sanitize(data)
-    return safe if isinstance(safe, dict) else {}
-
-
+    return dict(_client.call(
+        "sanitize", {"data": data, "max_string_chars": MAX_TRACE_STRING_CHARS}
+    ))
 class TraceRecorder:
-    def __init__(
-        self,
-        path: Path,
-        run_id: str,
-        task_id: str,
-    ) -> None:
+    def __init__(self, path: Path, run_id: str, task_id: str) -> None:
         self.path = path
-        self.run_id = _redact_string(run_id)
-        self.task_id = _redact_string(task_id)
+        max_chars = MAX_TRACE_STRING_CHARS
+        self.run_id = str(_client.call("redact", {"value": run_id, "max_string_chars": max_chars}))
+        self.task_id = str(
+            _client.call("redact", {"value": task_id, "max_string_chars": max_chars})
+        )
         self._lock = threading.Lock()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-
     def emit(
-        self,
-        event_type: str,
-        *,
-        actor: str = "harness",
-        data: dict[str, Any] | None = None,
-        event_id: str | None = None,
-        parent_event_id: str | None = None,
-        plan_id: str | None = None,
-        subgoal_id: str | None = None,
-        action_id: str | None = None,
+        self, event_type: str, *, actor: str = "harness",
+        data: dict[str, Any] | None = None, event_id: str | None = None,
+        parent_event_id: str | None = None, plan_id: str | None = None,
+        subgoal_id: str | None = None, action_id: str | None = None,
         hypothesis_id: str | None = None,
     ) -> str:
-        emitted_id = _redact_string(event_id or f"evt_{uuid.uuid4().hex}")
-        event = {
-            "event_id": emitted_id,
-            "parent_event_id": _redact_string(parent_event_id) if parent_event_id else None,
-            "plan_id": _redact_string(plan_id) if plan_id else None,
-            "subgoal_id": _redact_string(subgoal_id) if subgoal_id else None,
-            "action_id": _redact_string(action_id) if action_id else None,
-            "hypothesis_id": _redact_string(hypothesis_id) if hypothesis_id else None,
+        event = _client.call("build_event", {
+            "event_type": event_type, "actor": actor, "data": data or {},
+            "event_id": event_id, "parent_event_id": parent_event_id, "plan_id": plan_id,
+            "subgoal_id": subgoal_id, "action_id": action_id, "hypothesis_id": hypothesis_id,
+            "run_id": self.run_id, "task_id": self.task_id,
             "ts": datetime.now(UTC).isoformat(),
-            "run_id": self.run_id,
-            "task_id": self.task_id,
-            "type": _redact_string(event_type),
-            "actor": _redact_string(actor),
-            "data": _sanitize(data or {}),
-        }
+            "max_string_chars": MAX_TRACE_STRING_CHARS,
+        })
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
         if len(line.encode("utf-8")) > MAX_TRACE_EVENT_BYTES:
-            event["data"] = {
-                "truncated": True,
-                "sanitized_data_sha256": hashlib.sha256(
-                    json.dumps(event["data"], ensure_ascii=False, sort_keys=True).encode("utf-8")
-                ).hexdigest(),
-            }
+            digest = hashlib.sha256(
+                json.dumps(event["data"], ensure_ascii=False, sort_keys=True).encode("utf-8")
+            ).hexdigest()
+            event["data"] = {"truncated": True, "sanitized_data_sha256": digest}
             line = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
         with self._lock, self.path.open("a", encoding="utf-8") as handle:
             handle.write(line + "\n")
-        return emitted_id
+        return str(event["event_id"])
