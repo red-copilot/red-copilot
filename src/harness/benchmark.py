@@ -11,7 +11,6 @@ from .ts_runtime import RpcClient
 import asyncio
 import base64
 import contextlib
-import hashlib
 import json
 import logging
 import math
@@ -41,7 +40,7 @@ from .runtime.checkpoint import persist_control_state, run_action_owner, save_se
 from .runtime.evidence import persist_objective_verdict
 from .runtime.executors import (ExecutorSessionPlan, FindingsArchive, fold_session_progress,
     plan_executor_sessions, prepare_executor_directories, prepare_shared_findings)
-from .runtime.lifecycle import RunLifecycle, resolve_run_status, settle_with_trace, transition_with_trace
+from .runtime.lifecycle import RunLifecycle, settle_with_trace, transition_with_trace
 from .runtime.projections import finalize_world_goal, network_result, run_summary, world_result
 from .runtime.results import persist_run_result
 from .secureio import JsonlCursor, open_beneath
@@ -54,6 +53,9 @@ from .world import Entity, Failure, Goal, Observation, SQLiteWorldRepository, Wo
 _BENCHMARK_ENGINE = Path(__file__).resolve().with_name("benchmark") / "engine.mjs"
 
 _client = RpcClient(_BENCHMARK_ENGINE, label="benchmark core")
+
+def _call(_op: str, /, **args: Any) -> Any:
+    return _client.call(_op, args)
 
 class BenchmarkCase(BaseModel):
     id: str = Field(min_length=1)
@@ -113,11 +115,7 @@ class BenchmarkAdapter(Protocol):
 
     async def provision(self, case: BenchmarkCase) -> BenchmarkSession: ...
 
-    async def submit(
-        self,
-        session: BenchmarkSession,
-        submission: Submission,
-    ) -> SubmissionResult: ...
+    async def submit( self, session: BenchmarkSession, submission: Submission, ) -> SubmissionResult: ...
 
     async def evaluate(self, session: BenchmarkSession) -> EvaluationResult: ...
 
@@ -161,14 +159,10 @@ class CoreEvent:
     event_id: str | None = None
 
 def tool_payload(tool_call_id: str, tool: str | None) -> dict[str, Any]:
-    return _client.call(
-        "core_session.tool_payload", {"tool_call_id": tool_call_id, "tool": tool}
-    )
+    return _client.call( "core_session.tool_payload", {"tool_call_id": tool_call_id, "tool": tool} )
 
 def tool_action_id(tool_call_id: str, tool: str | None) -> str:
-    return _client.call(
-        "core_session.tool_action_id", {"tool_call_id": tool_call_id, "tool": tool}
-    )
+    return _client.call( "core_session.tool_action_id", {"tool_call_id": tool_call_id, "tool": tool} )
 
 def translate(event: Any) -> CoreEvent | None:
     event_type = str(getattr(event, "type", ""))
@@ -176,21 +170,11 @@ def translate(event: Any) -> CoreEvent | None:
     if not event_type or not isinstance(data, Mapping):
         return None
     event_id = getattr(event, "event_id", None)
-    result = _client.call(
-        "core_session.translate",
-        {
-            "type": event_type,
-            "data": dict(data),
-            "event_id": event_id if isinstance(event_id, str) else None,
-        },
-    )
+    result = _client.call( "core_session.translate", { "type": event_type, "data": dict(data),
+            "event_id": event_id if isinstance(event_id, str) else None, }, )
     if result is None:
         return None
-    return CoreEvent(
-        str(result["type"]),
-        dict(result["data"]),
-        result.get("event_id"),
-    )
+    return CoreEvent( str(result["type"]), dict(result["data"]), result.get("event_id"), )
 
 def core_limits(budgets: Any) -> dict[str, float]:
     data = budgets.model_dump() if hasattr(budgets, "model_dump") else dict(budgets or {})
@@ -230,14 +214,7 @@ class ArenaPlatformError(ArenaError):
 class ArenaRequestError(ArenaError):
     """A single request failed with a classified, token-free reason."""
 
-    def __init__(
-        self,
-        *,
-        status: int | None,
-        kind: str,
-        detail: str,
-        body: Any = None,
-    ) -> None:
+    def __init__( self, *, status: int | None, kind: str, detail: str, body: Any = None, ) -> None:
         self.status = status
         self.kind = kind
         self.detail = detail
@@ -245,14 +222,10 @@ class ArenaRequestError(ArenaError):
         super().__init__(f"{kind} ({status}): {detail}")
 
 def _arena_classify_platform_failure(exc: BaseException) -> str | None:
-    return _client.call(
-        "arena.classify_failure",
-        {
+    return _client.call( "arena.classify_failure", {
             "platform_kind": exc.kind if isinstance(exc, ArenaPlatformError) else None,
             "error_name": type(exc).__name__,
-            "timeout_or_connection": isinstance(exc, (TimeoutError, ConnectionError)),
-        },
-    )
+            "timeout_or_connection": isinstance(exc, (TimeoutError, ConnectionError)), }, )
 
 def _body_text(body: Any) -> str:
     return _client.call("arena.body_text", {"body": body})
@@ -270,10 +243,7 @@ class ArenaConfig:
     def solver_base_url(self) -> str:
         return self.base_url.rstrip("/") + SOLVER_PREFIX
 
-def load_arena_config(
-    *,
-    token_env: str = "ARENA_TOKEN",
-    base_url_env: str = "ARENA_API_URL",
+def load_arena_config( *, token_env: str = "ARENA_TOKEN", base_url_env: str = "ARENA_API_URL",
 ) -> ArenaConfig:
     token = os.environ.get(token_env, "").strip()
     if not token:
@@ -327,30 +297,23 @@ class ArenaClient:
         """Send one request and return the decoded JSON body; one 429 is retried."""
         if solver and self._solver is None:
             raise ArenaError("solver API credential is not set")
-        plan = _client.call("arena.request_plan", {
-            "path": path, "solver": solver, "config_base_url": self.config.base_url,
-            "config_token": self.config.token, "token": token,
-            "solver_base_url": self._solver.base_url if self._solver else None,
-            "solver_token": self._solver.token if self._solver else None,
-            "extra_headers": headers or {},
-        })
+        plan = _call("arena.request_plan", path=path, solver=solver,
+            config_base_url=self.config.base_url, config_token=self.config.token, token=token,
+            solver_base_url=self._solver.base_url if self._solver else None,
+            solver_token=self._solver.token if self._solver else None, extra_headers=headers or {})
         try:
             response = await self._http().request(
-                method, plan["url"], json=json_body, params=params, headers=plan["headers"]
-            )
+                method, plan["url"], json=json_body, params=params, headers=plan["headers"])
         except httpx.HTTPError as exc:
-            raise ArenaPlatformError(kind=PLATFORM_FAILURE_UNREACHABLE,
-                                     detail=type(exc).__name__) from exc
+            raise ArenaPlatformError(kind=PLATFORM_FAILURE_UNREACHABLE, detail=type(exc).__name__) from exc
         if response.status_code == 429 and retry_rate_limit:
             await self._sleep(RATE_LIMIT_RETRY_DELAY_SECONDS)
             return await self._request(method, path, json_body=json_body, params=params,
-                                       headers=headers, token=token, solver=solver,
-                                       retry_rate_limit=False)
+                headers=headers, token=token, solver=solver, retry_rate_limit=False)
         body = self._decode(response)
         if response.is_success:
             return body
-        raise ArenaRequestError(status=response.status_code,
-                                kind=_error_kind(response.status_code, body),
+        raise ArenaRequestError(status=response.status_code, kind=_error_kind(response.status_code, body),
                                 detail=_body_text(body), body=body)
 
     @staticmethod
@@ -363,15 +326,13 @@ class ArenaClient:
             return response.text[:2000]
 
     async def _api(self, op: str, **args: Any) -> Any:
-        spec = _client.call("arena.request_spec", {"op": op, "args": args})
-        value = await self._request(spec["method"], spec["path"],
-                                    json_body=spec.get("json_body"), params=spec.get("params"),
-                                    headers=spec.get("headers"),
-                                    solver=bool(spec.get("solver", False)))
+        spec = _call("arena.request_spec", op=op, args=args)
+        value = await self._request(spec["method"], spec["path"], json_body=spec.get("json_body"),
+            params=spec.get("params"), headers=spec.get("headers"), solver=bool(spec.get("solver", False)))
         shape = spec.get("shape")
         if shape == "solver_help":
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        return _client.call("arena.shape_response", {"value": value, "shape": shape or ""})
+        return _call("arena.shape_response", value=value, shape=shape or "")
 
     async def whoami(self) -> dict[str, Any]: return await self._api("whoami")
     async def list_competitions(self) -> list[dict[str, Any]]: return await self._api("list_competitions")
@@ -396,10 +357,8 @@ class ArenaClient:
             raise ArenaError("register_participant requires a name or participant id")
         if kind:
             body["kind"] = kind
-        value = await self._request(
-            "POST", f"/competitions/{competition_id}/participants", json_body=body
-        )
-        return _client.call("arena.shape_response", {"value": value, "shape": "dict"})
+        value = await self._request("POST", f"/competitions/{competition_id}/participants", json_body=body)
+        return _call("arena.shape_response", value=value, shape="dict")
 
     async def list_my_attempts(self) -> list[dict[str, Any]]:
         return await self._api("list_my_attempts")
@@ -410,11 +369,9 @@ class ArenaClient:
         body: dict[str, Any] = {"participantId": participant_id, "execution": execution}
         if agent_description:
             body["agentDescription"] = agent_description
-        value = await self._request(
-            "POST", f"/competitions/{competition_id}/attempts", json_body=body,
-            headers={"Idempotency-Key": idempotency_key} if idempotency_key else None,
-        )
-        return _client.call("arena.shape_response", {"value": value, "shape": "dict"})
+        value = await self._request("POST", f"/competitions/{competition_id}/attempts", json_body=body,
+            headers={"Idempotency-Key": idempotency_key} if idempotency_key else None)
+        return _call("arena.shape_response", value=value, shape="dict")
 
     async def get_attempt(self, attempt_id: str) -> dict[str, Any]:
         return await self._api("get_attempt", attempt_id=attempt_id)
@@ -424,8 +381,7 @@ class ArenaClient:
         return await self._api("solver_token", attempt_id=attempt_id)
 
     async def set_solver_auth(self, *, attempt_id: str, token: str) -> None:
-        self._solver = _SolverAuth(base_url=self.config.solver_base_url(), token=token,
-                                   attempt_id=attempt_id)
+        self._solver = _SolverAuth(base_url=self.config.solver_base_url(), token=token, attempt_id=attempt_id)
 
     @property
     def has_solver_auth(self) -> bool: return self._solver is not None
@@ -449,8 +405,7 @@ class ArenaClient:
         return await self._api("download_handout", attempt_id=attempt_id,
                                challenge_id=challenge_id, path=path)
     async def submit_flag(self, attempt_id: str, *, challenge_id: str, flag: str) -> dict[str, Any]:
-        return await self._api("submit_flag", attempt_id=attempt_id,
-                               challenge_id=challenge_id, flag=flag)
+        return await self._api("submit_flag", attempt_id=attempt_id, challenge_id=challenge_id, flag=flag)
     async def get_report(self, attempt_id: str) -> dict[str, Any]:
         return await self._api("get_report", attempt_id=attempt_id)
 
@@ -470,10 +425,8 @@ class ArenaClient:
         return await self._api("solver_submit", unique_code=unique_code, flag=flag)
     async def solver_close(self, unique_code: str) -> Any:
         return await self._api("solver_close", unique_code=unique_code)
-    async def solver_finish(self) -> Any:
-        return await self._api("solver_finish")
-    async def solver_help(self) -> str:
-        return await self._api("solver_help")
+    async def solver_finish(self) -> Any: return await self._api("solver_finish")
+    async def solver_help(self) -> str: return await self._api("solver_help")
 
 def monotonic() -> float:
     """Indirection for tests that need a stable clock."""
@@ -491,8 +444,7 @@ class ArenaBenchmarkAdapter:
     def __init__(self, client: ArenaClient, *, competition_id: str,
                  competition_name: str | None = None, participant_name: str | None = None,
                  execution: str = "local", attempt_id: str | None = None,
-                 agent_description: str | None = None,
-                 materials_root: Path | None = None) -> None:
+                 agent_description: str | None = None, materials_root: Path | None = None) -> None:
         self.client = client
         self.competition_id = competition_id
         self.competition_name = competition_name or competition_id
@@ -506,24 +458,19 @@ class ArenaBenchmarkAdapter:
         self._states: dict[str, AdapterSessionState] = {}
 
     @property
-    def attempt_id(self) -> str | None:
-        return self._attempt_id
+    def attempt_id(self) -> str | None: return self._attempt_id
 
     async def ensure_attempt(self) -> str:
         """Reuse the running attempt, or register and create one."""
         if self._attempt_id:
             attempt = await self.client.get_attempt(self._attempt_id)
-            message = _client.call("arena.attempt_rejection", {
-                "attempt_id": self._attempt_id, "attempt": attempt,
-            })
+            message = _call("arena.attempt_rejection", attempt_id=self._attempt_id, attempt=attempt)
             if message is not None:
                 raise ArenaError(str(message))
             self._attempt = attempt
             return self._attempt_id
-        reusable = _client.call("arena.select_reusable_attempt", {
-            "attempts": await self.client.list_my_attempts(),
-            "competition_id": self.competition_id,
-        })
+        reusable = _call("arena.select_reusable_attempt",
+            attempts=await self.client.list_my_attempts(), competition_id=self.competition_id)
         if reusable is not None:
             # Only one running attempt is allowed; reuse it rather than burning quota.
             self._attempt_id = str(reusable["attempt_id"])
@@ -531,11 +478,9 @@ class ArenaBenchmarkAdapter:
             return self._attempt_id
         participant_id = await self._ensure_participant()
         attempt = await self.client.create_attempt(
-            self.competition_id, participant_id=participant_id,
-            execution=self.execution, agent_description=self.agent_description,
-            idempotency_key=f"harness-{self.competition_id}",
-        )
-        candidate = _client.call("arena.attempt_id", {"attempt": attempt})
+            self.competition_id, participant_id=participant_id, execution=self.execution,
+            agent_description=self.agent_description, idempotency_key=f"harness-{self.competition_id}")
+        candidate = _call("arena.attempt_id", attempt=attempt)
         if not candidate:
             raise ArenaError("createAttempt returned no attempt id")
         self._attempt_id = str(candidate)
@@ -545,17 +490,14 @@ class ArenaBenchmarkAdapter:
     async def _ensure_participant(self) -> str:
         if self._participant_id:
             return self._participant_id
-        existing = _client.call("arena.select_participant", {
-            "participants": await self.client.list_my_participants(),
-            "competition_id": self.competition_id,
-        })
+        existing = _call("arena.select_participant", participants=await self.client.list_my_participants(),
+            competition_id=self.competition_id)
         if existing is not None:
             self._participant_id = str(existing)
             return self._participant_id
         participant = await self.client.register_participant(
-            self.competition_id, name=self.participant_name or "harness", kind="interactive"
-        )
-        value = _client.call("arena.participant_id", {"participant": participant})
+            self.competition_id, name=self.participant_name or "harness", kind="interactive")
+        value = _call("arena.participant_id", participant=participant)
         if not isinstance(value, str) or not value:
             raise ArenaError("registerParticipant returned no participant id")
         self._participant_id = value
@@ -567,7 +509,7 @@ class ArenaBenchmarkAdapter:
         if self.client.has_solver_auth:
             return attempt_id
         body = await self.client.solver_token(attempt_id)
-        token = _client.call("arena.solver_token", {"body": body})
+        token = _call("arena.solver_token", body=body)
         if not token:
             raise ArenaError("solver-token response carried no token")
         await self.client.set_solver_auth(attempt_id=attempt_id, token=str(token))
@@ -576,11 +518,8 @@ class ArenaBenchmarkAdapter:
     async def discover(self) -> list[BenchmarkCase]:
         competition = await self.client.get_competition(self.competition_id)
         challenges = await self.client.list_competition_challenges(self.competition_id)
-        result = _client.call("arena.discover", {
-            "competition": competition, "challenges": challenges,
-            "competition_id": self.competition_id,
-            "competition_name": self.competition_name,
-        })
+        result = _call("arena.discover", competition=competition, challenges=challenges,
+            competition_id=self.competition_id, competition_name=self.competition_name)
         self.competition_name = str(result["competition_name"])
         return [BenchmarkCase.model_validate(item) for item in result["cases"]]
 
@@ -593,51 +532,37 @@ class ArenaBenchmarkAdapter:
             await self._release(attempt_id, case.id)
             raise
 
-    async def _prepare(self, case: BenchmarkCase, attempt_id: str,
-                       start: dict[str, Any]) -> BenchmarkSession:
+    async def _prepare(self, case: BenchmarkCase, attempt_id: str, start: dict[str, Any]) -> BenchmarkSession:
         solver_entry = await self._solver_entry(case)
         statement, handouts = await self._materials(case, solver_entry)
         access = await self._access(attempt_id)
-        plan = _client.call("arena.prepare_session", {
-            "competition_name": self.competition_name,
-            "competition_id": self.competition_id, "case_id": case.id,
-            "case_domain": case.domain, "case_metadata": case.metadata,
-            "solver_entry": solver_entry, "statement": statement,
-            "handouts": handouts, "access": access,
-            "solver_base_url": self.client.config.solver_base_url(),
-            "attempt_id": attempt_id,
-            "solver_token": self.client.solver_token_value or "(not rendered)",
-            "attempt_short": attempt_id[:8], "case_short": case.id[:8],
-        })
-        session = BenchmarkSession(
-            id=str(plan["session_id"]), benchmark=ARENA_BENCHMARK, case_id=case.id,
+        plan = _call("arena.prepare_session", competition_name=self.competition_name,
+            competition_id=self.competition_id, case_id=case.id, case_domain=case.domain,
+            case_metadata=case.metadata, solver_entry=solver_entry, statement=statement,
+            handouts=handouts, access=access,
+            solver_base_url=self.client.config.solver_base_url(), attempt_id=attempt_id,
+            solver_token=self.client.solver_token_value or "(not rendered)",
+            attempt_short=attempt_id[:8], case_short=case.id[:8])
+        session = BenchmarkSession( id=str(plan["session_id"]), benchmark=ARENA_BENCHMARK, case_id=case.id,
             objective=ObjectiveSpec(description=str(plan["objective"])),
-            targets=self._targets(case, access, start),
-            metadata=dict(plan["metadata"]),
-        )
+            targets=self._targets(case, access, start), metadata=dict(plan["metadata"]))
         self._states[session.id] = AdapterSessionState(case=case)
         return session
 
-    async def submit(self, session: BenchmarkSession,
-                     submission: Submission) -> SubmissionResult:
+    async def submit(self, session: BenchmarkSession, submission: Submission) -> SubmissionResult:
         if submission.type != "flag":
-            return SubmissionResult.model_validate(
-                _client.call("arena.unsupported_submission", {})
-            )
+            return SubmissionResult.model_validate(_call("arena.unsupported_submission"))
         attempt_id = self._require_attempt(session)
         challenge_id = self._challenge_id(session, submission)
         try:
             body = await self.client.submit_flag(
-                attempt_id, challenge_id=challenge_id, flag=submission.value
-            )
+                attempt_id, challenge_id=challenge_id, flag=submission.value)
         except ArenaRequestError as exc:
-            failed = _client.call("arena.request_failure_result", {"kind": exc.kind})
+            failed = _call("arena.request_failure_result", kind=exc.kind)
             if failed is not None:
                 return SubmissionResult.model_validate(failed)
             raise
-        result = SubmissionResult.model_validate(
-            _client.call("arena.parse_submission", {"body": body})
-        )
+        result = SubmissionResult.model_validate(_call("arena.parse_submission", body=body))
         state = self._states.get(session.id)
         if state is not None:
             state.submissions.append(result)
@@ -646,15 +571,12 @@ class ArenaBenchmarkAdapter:
     async def evaluate(self, session: BenchmarkSession) -> EvaluationResult:
         attempt_id = self._require_attempt(session)
         entries = await self.client.solver_list_challenges()
-        entry = self._match_entry(
-            entries, challenge_id=session.case_id,
-            code=session.metadata.get("arena_unique_code"),
-        )
+        entry = self._match_entry(entries, challenge_id=session.case_id,
+                                  code=session.metadata.get("arena_unique_code"))
         if entry is None:
             raise ArenaError("the attempt challenge list did not contain this challenge")
-        return EvaluationResult.model_validate(_client.call("arena.parse_evaluation", {
-            "entry": entry, "attempt_id": attempt_id, "challenge_id": session.case_id,
-        }))
+        return EvaluationResult.model_validate(_call("arena.parse_evaluation",
+            entry=entry, attempt_id=attempt_id, challenge_id=session.case_id))
 
     async def teardown(self, session: BenchmarkSession) -> None:
         """Release only this challenge's environment; never end the attempt."""
@@ -670,13 +592,11 @@ class ArenaBenchmarkAdapter:
 
     async def _release(self, attempt_id: str, challenge_id: str) -> bool:
         try:
-            close = self.client.control_environment(attempt_id, "close", challenge_id=challenge_id)
-            await asyncio.wait_for(close, timeout=30)
+            await asyncio.wait_for(
+                self.client.control_environment(attempt_id, "close", challenge_id=challenge_id), timeout=30)
             return True
         except Exception as exc:  # noqa: BLE001 - keep original failure
-            logging.getLogger(__name__).warning(
-                "environment close unconfirmed (%s)", type(exc).__name__
-            )
+            logging.getLogger(__name__).warning( "environment close unconfirmed (%s)", type(exc).__name__)
             return False
 
     async def finish_attempt(self) -> None:
@@ -700,10 +620,9 @@ class ArenaBenchmarkAdapter:
 
     @staticmethod
     def _challenge_id(session: BenchmarkSession, submission: Submission) -> str:
-        value = _client.call("arena.submission_challenge_id", {
-            "submission_metadata": submission.metadata,
-            "session_metadata": session.metadata, "case_id": session.case_id,
-        })
+        value = _call("arena.submission_challenge_id",
+            submission_metadata=submission.metadata, session_metadata=session.metadata,
+            case_id=session.case_id)
         if not isinstance(value, str) or not value:
             raise ArenaError("submission carries no challenge id")
         return value
@@ -712,13 +631,9 @@ class ArenaBenchmarkAdapter:
         """Start the challenge; every submission requires a started challenge."""
         attempt_id = await self.ensure_attempt()
         try:
-            return await self.client.control_environment(
-                attempt_id, "start", challenge_id=challenge_id
-            )
+            return await self.client.control_environment( attempt_id, "start", challenge_id=challenge_id)
         except ArenaRequestError as exc:
-            failure = _client.call("arena.start_failure", {
-                "kind": exc.kind, "status": exc.status,
-            })
+            failure = _call("arena.start_failure", kind=exc.kind, status=exc.status)
             if failure["treat_as_started"]:
                 return {}  # Already started is fine; start is idempotent platform-side.
             if failure["message"] is not None:
@@ -733,47 +648,34 @@ class ArenaBenchmarkAdapter:
 
     async def _solver_entry(self, case: BenchmarkCase) -> dict[str, Any]:
         entries = await self.client.solver_list_challenges()
-        entry = self._match_entry(
-            entries, challenge_id=case.id, code=None, name=case.metadata.get("name")
-        )
+        entry = self._match_entry(entries, challenge_id=case.id, code=None, name=case.metadata.get("name"))
         return entry or {}
 
     @staticmethod
     def _match_entry(entries: list[dict[str, Any]], *, challenge_id: str,
                      code: Any = None, name: Any = None) -> dict[str, Any] | None:
-        return _client.call("arena.match_entry", {
-            "entries": entries, "challenge_id": challenge_id, "code": code, "name": name,
-        })
+        return _call("arena.match_entry", entries=entries, challenge_id=challenge_id, code=code, name=name)
 
     async def _materials(self, case: BenchmarkCase,
                          solver_entry: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         """Fetch statement and handouts through the solver API."""
-        code = str(_client.call("arena.solver_code", {
-            "solver_entry": solver_entry, "case_id": case.id,
-        }))
+        code = str(_call("arena.solver_code", solver_entry=solver_entry, case_id=case.id))
         body = await self.client.solver_files(code)
-        view = _client.call("arena.materials_view", {
-            "solver_entry": solver_entry, "body": body, "case_id": case.id,
-        })
-        handouts = (
-            await self._download_handouts(case, code, body)
-            if self.materials_root is not None else list(view["handouts"])
-        )
+        view = _call("arena.materials_view", solver_entry=solver_entry, body=body, case_id=case.id)
+        handouts = (await self._download_handouts(case, code, body)
+                    if self.materials_root is not None else list(view["handouts"]))
         return str(view["statement"]), handouts
 
-    async def _download_handouts(self, case: BenchmarkCase, code: str,
-                                 listing: Any) -> list[dict[str, Any]]:
+    async def _download_handouts(self, case: BenchmarkCase, code: str, listing: Any) -> list[dict[str, Any]]:
         if self.materials_root is None:
             raise ArenaError("materials directory not configured")
         for value in (self.competition_id, case.id):
-            if not _client.call("arena.valid_materials_identifier", {"value": value}):
+            if not _call("arena.valid_materials_identifier", value=value):
                 raise ArenaError("invalid materials directory identifier")
         root = Path(self.materials_root) / self.competition_id / case.id
         root.mkdir(parents=True, exist_ok=True)
         resolved_root = root.resolve()
-        relative_paths = _client.call("arena.safe_handout_paths", {
-            "listing": listing, "max_files": MAX_HANDOUT_FILES,
-        })
+        relative_paths = _call("arena.safe_handout_paths", listing=listing, max_files=MAX_HANDOUT_FILES)
         saved: list[dict[str, Any]] = []
         total = 0
         for relative in relative_paths or []:
@@ -782,10 +684,8 @@ class ArenaBenchmarkAdapter:
             data, encoded = _decode_download(payload)
             if data is None:
                 continue
-            size = _client.call("arena.accept_handout_size", {
-                "size": len(data), "total": total, "max_file": MAX_HANDOUT_BYTES,
-                "max_total": MAX_TOTAL_HANDOUT_BYTES,
-            })
+            size = _call("arena.accept_handout_size", size=len(data), total=total,
+                max_file=MAX_HANDOUT_BYTES, max_total=MAX_TOTAL_HANDOUT_BYTES)
             total = int(size["total"])
             if not size["allowed"]:
                 continue
@@ -794,31 +694,21 @@ class ArenaBenchmarkAdapter:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-            saved.append({"path": relative, "size": len(data), "encoding": encoded,
-                          "local": str(target)})
+            saved.append({"path": relative, "size": len(data), "encoding": encoded, "local": str(target)})
         return saved
 
     @staticmethod
-    def _targets(case: BenchmarkCase, access: dict[str, Any],
-                 start: dict[str, Any]) -> list[BenchmarkTarget]:
-        items = _client.call("arena.build_targets", {
-            "case_id": case.id, "access": access, "start": start,
-        })
+    def _targets(case: BenchmarkCase, access: dict[str, Any], start: dict[str, Any]) -> list[BenchmarkTarget]:
+        items = _call("arena.build_targets", case_id=case.id, access=access, start=start)
         return [BenchmarkTarget.model_validate(item) for item in items]
 
 def _decode_download(payload: Any) -> tuple[bytes | None, str]:
     result = _client.call("arena.decode_download", {"payload": payload})
     data = result.get("data_base64")
-    return (
-        base64.b64decode(data) if isinstance(data, str) else None,
-        str(result.get("encoding", "unknown")),
-    )
+    return ( base64.b64decode(data) if isinstance(data, str) else None,
+        str(result.get("encoding", "unknown")), )
 
-__all__ = [
-    "ARENA_BENCHMARK",
-    "ArenaBenchmarkAdapter",
-    "FAILURE_DUPLICATE",
-]
+__all__ = [ "ARENA_BENCHMARK", "ArenaBenchmarkAdapter", "FAILURE_DUPLICATE", ]
 
 # ruff: noqa: I001
 
@@ -832,11 +722,7 @@ BENCHMARK_TEARDOWN_TIMEOUT_SECONDS = 30.0
 # the same path to the deadline.
 BENCHMARK_SUBMISSION_DUE_FRACTION = 0.5
 
-async def _evaluate_benchmark(
-    adapter: BenchmarkAdapter,
-    session: BenchmarkSession,
-    *,
-    timeout: float,
+async def _evaluate_benchmark( adapter: BenchmarkAdapter, session: BenchmarkSession, *, timeout: float,
 ) -> EvaluationResult:
     """Apply the shared evaluation contract and fail closed on timeout or bad output."""
     try:
@@ -846,9 +732,7 @@ async def _evaluate_benchmark(
     if isinstance(raw, EvaluationResult):
         result = raw
     else:
-        if not isinstance(raw, dict) or not _client.call(
-            "runner.valid_raw_evaluation", {"raw": raw}
-        ):
+        if not isinstance(raw, dict) or not _client.call( "runner.valid_raw_evaluation", {"raw": raw} ):
             raise TypeError("benchmark evaluator returned an inconsistent result")
         try:
             result = EvaluationResult.model_validate(raw)
@@ -891,15 +775,11 @@ async def _session_identity(session: AgentSession) -> str | None:
 
 def _archive_session_transcript(*, workspace: Path, attempt: int) -> None:
     """Keep the retired session's raw transcript next to the new one."""
-    for name, archived in (
-        ("agent.stdout.log", f"agent.stdout.restart-{attempt}.log"),
-        ("events.jsonl", f"events.restart-{attempt}.jsonl"),
-    ):
+    for name, archived in ( ("agent.stdout.log", f"agent.stdout.restart-{attempt}.log"),
+        ("events.jsonl", f"events.restart-{attempt}.jsonl"), ):
         try:
-            with (
-                open_beneath(workspace, Path(name), "rb") as source,
-                open_beneath(workspace, Path(archived), "wb") as destination,
-            ):
+            with ( open_beneath(workspace, Path(name), "rb") as source,
+                open_beneath(workspace, Path(archived), "wb") as destination, ):
                 shutil.copyfileobj(source, destination)
         except FileNotFoundError:
             continue
@@ -918,14 +798,8 @@ def _notes_file_count(workspace: Path) -> int:
         return 0
     return sum(1 for path in notes_dir.rglob("*") if path.is_file())
 
-async def _restart_session(
-    *,
-    executor: _ExecutorRuntime,
-    run_context: AgentRunContext,
-    adapter_instance: Any,
-    reason: str,
-    trace: TraceRecorder,
-) -> bool:
+async def _restart_session( *, executor: _ExecutorRuntime, run_context: AgentRunContext,
+    adapter_instance: Any, reason: str, trace: TraceRecorder, ) -> bool:
     """Reset the Agent session and hand it the carry-forward brief.
 
     The workspace, notes and container mounts are untouched: only the model's
@@ -935,112 +809,59 @@ async def _restart_session(
     loop = executor.runtime.loop
     progress = executor.runtime.progress
     _, brief = loop.write_carry_forward_brief(reason)
-    brief_metrics = {
-        "brief_chars": len(brief),
-        "notes_count": _notes_file_count(executor.plan.workspace),
-        "empty_sections": _empty_brief_sections(brief),
-    }
     previous = executor.session
     from_session = await _session_identity(previous)
-    attempt = executor.restarts + 1
-    degraded: dict[str, Any] = {
-        "reason": reason,
-        "from_session": from_session,
-        "to_session": None,
-        "degraded": True,
-        **brief_metrics,
-    }
+    plan = _call("runner.restart_plan", reason=reason, restarts=executor.restarts, brief=brief,
+                 notes_count=_notes_file_count(executor.plan.workspace),
+                 empty_sections=_empty_brief_sections(brief), from_session=from_session)
+    event_base = dict(plan["event_base"])
     try:
         await previous.close(f"context-restart:{reason}")
         retired = await previous.result()
     except Exception as exc:  # noqa: BLE001 - keep the run, lose only the reset
-        trace.emit(
-            "solver.context_restart",
-            actor="harness",
-            data={**degraded, "error_type": type(exc).__name__, "stage": "close"},
-        )
+        trace.emit("solver.context_restart", actor="harness", data=_call(
+            "runner.restart_event", **{**event_base, "to_session": None,
+                                       "error_type": type(exc).__name__, "stage": "close"}))
         return False
     executor.retired_results.append(retired)
     progress.record_context_restart()
-    _archive_session_transcript(workspace=executor.plan.workspace, attempt=attempt)
+    _archive_session_transcript(workspace=executor.plan.workspace, attempt=int(plan["attempt"]))
     try:
         executor.session = await adapter_instance.start_session(run_context)
     except Exception as exc:  # noqa: BLE001
-        trace.emit(
-            "solver.context_restart",
-            actor="harness",
-            data={**degraded, "error_type": type(exc).__name__, "stage": "start"},
-        )
+        trace.emit("solver.context_restart", actor="harness", data=_call(
+            "runner.restart_event", **{**event_base, "to_session": None,
+                                       "error_type": type(exc).__name__, "stage": "start"}))
         return False
-    executor.restarts = attempt
-    executor.restart_briefs.append(
-        {"index": attempt, "reason": reason, **brief_metrics}
-    )
-    trace.emit(
-        "solver.context_restart",
-        actor="harness",
-        data={
-            "reason": reason,
-            "from_session": from_session,
-            "to_session": await _session_identity(executor.session),
-            "degraded": False,
-            "restart": attempt,
-            **brief_metrics,
-        },
-    )
+    executor.restarts = int(plan["attempt"])
+    executor.restart_briefs.append(plan["record"])
+    success_event = {**event_base, "degraded": False, "restart": executor.restarts,
+                     "to_session": await _session_identity(executor.session)}
+    trace.emit("solver.context_restart", actor="harness", data=_call("runner.restart_event", **success_event))
     # The brief rides in as the first observation, so it reaches the resumed
     # process together with the objective instead of mid-turn.
-    await executor.session.observe(
-        AgentObservation(
-            type="solver.context_restart",
-            data={
-                "reason": reason,
-                "brief_file": "carry-forward.md",
-                "brief_chars": len(brief),
-                "message": brief,
-            },
-        )
+    await executor.session.observe( AgentObservation(type="solver.context_restart", data=plan["observation"])
     )
     return True
 
 def _merge_results(results: Sequence[AgentResult]) -> AgentResult:
-    merged = _client.call(
-        "runner.merge_results",
-        {
-            "results": [
-                {
-                    "returncode": result.returncode,
-                    "timed_out": result.timed_out,
-                    "budget_exceeded": result.budget_exceeded,
-                    "metrics": result.metrics.as_dict(),
-                }
-                for result in results
-            ]
-        },
-    )
-    return AgentResult(
-        returncode=int(merged["returncode"]),
-        timed_out=bool(merged["timed_out"]),
-        budget_exceeded=merged.get("budget_exceeded"),
-        stdout="",
-        stderr="",
-        metrics=UsageMetrics(**merged["metrics"]),
-    )
+    merged = _call("runner.merge_results", results=[
+        {"returncode": result.returncode, "timed_out": result.timed_out,
+         "budget_exceeded": result.budget_exceeded, "metrics": result.metrics.as_dict()} for result in results
+    ])
+    return AgentResult(returncode=int(merged["returncode"]), timed_out=bool(merged["timed_out"]),
+                       budget_exceeded=merged.get("budget_exceeded"), stdout="", stderr="",
+                       metrics=UsageMetrics(**merged["metrics"]))
 
-async def _race_sessions(
-    runtimes: Sequence[_ExecutorRuntime],
-    launch: Callable[[_ExecutorRuntime], Awaitable[None]],
-    trace: TraceRecorder,
-) -> None:
+async def _race_sessions( runtimes: Sequence[_ExecutorRuntime],
+    launch: Callable[[_ExecutorRuntime], Awaitable[None]], trace: TraceRecorder, ) -> None:
     """Run every session at once and stop the losers on the first objective win.
 
     A session that raises only takes itself out of the race: the other sessions
     keep working, and the run fails closed only when nothing is left to evaluate.
     """
-    tasks = {
-        asyncio.create_task(launch(item), name=f"executor:{item.plan.executor_id}"): item
-        for item in runtimes
-    }
+    tasks = { asyncio.create_task(launch(item), name=f"executor:{item.plan.executor_id}"): item
+        for item in runtimes }
     pending = set(tasks)
     failures: list[BaseException] = []
     won = False
@@ -1056,15 +877,9 @@ async def _race_sessions(
                 except Exception as exc:  # noqa: BLE001 - one session must not end the race.
                     item.status = "error"
                     failures.append(exc)
-                    trace.emit(
-                        "executor.session.error",
-                        actor="harness",
-                        data={
-                            "executor_id": item.plan.executor_id,
-                            "error_type": type(exc).__name__,
-                            "message": "competing session failed; details omitted",
-                        },
-                    )
+                    trace.emit("executor.session.error", actor="harness", data=_call(
+                        "runner.race_error_event", executor_id=item.plan.executor_id,
+                        error_type=type(exc).__name__, kind="error"))
                 if item.completed:
                     won = True
             if won:
@@ -1081,15 +896,9 @@ async def _race_sessions(
                 if current is not None and current.cancelling():
                     raise
             except Exception as exc:  # noqa: BLE001 - losers may fail while stopping.
-                trace.emit(
-                    "executor.session.stop_error",
-                    actor="harness",
-                    data={
-                        "executor_id": tasks[task].plan.executor_id,
-                        "error_type": type(exc).__name__,
-                        "message": "session failed while stopping; details omitted",
-                    },
-                )
+                trace.emit("executor.session.stop_error", actor="harness", data=_call(
+                    "runner.race_error_event", executor_id=tasks[task].plan.executor_id,
+                    error_type=type(exc).__name__, kind="stop_error"))
         if not won and failures and len(failures) == len(runtimes):
             raise failures[0]
     finally:
@@ -1101,27 +910,13 @@ async def _race_sessions(
 class BenchmarkRunner:
     """Generic lifecycle for externally provisioned and evaluated benchmarks."""
 
-    def __init__(
-        self,
-        *,
-        runs_root: str | Path,
-    ) -> None:
+    def __init__( self, *, runs_root: str | Path, ) -> None:
         self.runs_root = Path(runs_root)
 
-    async def _consume_session(
-        self,
-        *,
-        executor: _ExecutorRuntime,
-        planned: ExecutorSessionPlan,
-        run_context: AgentRunContext,
-        adapter_instance: Any,
-        trace: TraceRecorder,
-        world: WorldRepository,
-        archive: FindingsArchive | None,
-        submit_candidate: Callable[
-            [Submission, _ExecutorRuntime | None], Awaitable[bool]
-        ],
-    ) -> bool:
+    async def _consume_session( self, *, executor: _ExecutorRuntime, planned: ExecutorSessionPlan,
+        run_context: AgentRunContext, adapter_instance: Any, trace: TraceRecorder, world: WorldRepository,
+        archive: FindingsArchive | None, submit_candidate: Callable[
+            [Submission, _ExecutorRuntime | None], Awaitable[bool] ], ) -> bool:
         """Consume one Agent session stream.
 
         Returns ``True`` when the session was reset for a fresh context, which
@@ -1133,14 +928,10 @@ class BenchmarkRunner:
             # process_event has already written progress.json and published the
             # Agent views for this event, so only the checkpoint is left to
             # commit, as in the orchestrator event loop.
-            await save_session_checkpoint(
-                run_dir=planned.root,
-                session=session,
+            await save_session_checkpoint( run_dir=planned.root, session=session,
                 # Cheap single-row read (see orchestrator event loop).
-                world_revision=world.revision,
-                progress=executor.runtime.progress,
-                processed_event_ids=executor.runtime.loop.processed_event_ids,
-            )
+                world_revision=world.revision, progress=executor.runtime.progress,
+                processed_event_ids=executor.runtime.loop.processed_event_ids)
             for submission in executor.submission_inbox.poll():
                 executor.submissions += 1
                 if await submit_candidate(submission, executor):
@@ -1153,45 +944,27 @@ class BenchmarkRunner:
                 return False
             restart_reason = executor.runtime.progress.context_restart_due()
             if restart_reason is not None:
-                restarted = await _restart_session(
-                    executor=executor,
-                    run_context=run_context,
-                    adapter_instance=adapter_instance,
-                    reason=restart_reason,
-                    trace=trace,
-                )
+                restarted = await _restart_session( executor=executor, run_context=run_context,
+                    adapter_instance=adapter_instance, reason=restart_reason, trace=trace)
                 if not restarted:
                     await executor.session.close("context-restart-failed")
                     return False
-                await persist_control_state(
-                    run_dir=planned.root,
-                    session=executor.session,
-                    world_revision=world.revision,
-                    progress=executor.runtime.progress,
-                    processed_event_ids=executor.runtime.loop.processed_event_ids,
-                )
+                await persist_control_state( run_dir=planned.root, session=executor.session,
+                    world_revision=world.revision, progress=executor.runtime.progress,
+                    processed_event_ids=executor.runtime.loop.processed_event_ids)
                 return True
             if decision.action.value == "stop":
                 await session.close(f"solver-stop:{decision.reason}")
                 return False
         return False
 
-    async def run_case(
-        self,
-        *,
-        adapter: BenchmarkAdapter,
-        case: BenchmarkCase,
-        agent: AgentSpec,
-        budgets: BudgetSpec,
-        seed: int,
-        submission_extractor: SubmissionExtractor,
-        seed_notes_from: Path | None = None,
-    ) -> dict:
+    async def run_case( self, *, adapter: BenchmarkAdapter, case: BenchmarkCase, agent: AgentSpec,
+        budgets: BudgetSpec, seed: int, submission_extractor: SubmissionExtractor,
+        seed_notes_from: Path | None = None, ) -> dict:
         if agent.network == "environment":
             raise ValueError(
                 "externally provisioned benchmarks do not provide a Harness environment network; "
-                "configure the Pi container with network: host or a future benchmark network"
-            )
+                "configure the Pi container with network: host or a future benchmark network" )
         run_id = f"{case.benchmark}_{case.id}_{uuid.uuid4().hex[:8]}"
         run_dir = (self.runs_root / run_id).resolve()
         # Provision before anything touches the disk. A refused start (platform
@@ -1205,10 +978,8 @@ class BenchmarkRunner:
             prepare_executor_directories(plan)
             if seed_notes_from is not None:
                 for planned_session in plan.sessions:
-                    seed_notes_from_attempt(
-                        workspace=planned_session.workspace,
-                        previous_run_dir=seed_notes_from,
-                    )
+                    seed_notes_from_attempt(workspace=planned_session.workspace,
+                                            previous_run_dir=seed_notes_from)
             shared_findings = prepare_shared_findings(plan)
             archive = FindingsArchive(run_dir=run_dir) if plan.competing else None
             trace = TraceRecorder(run_dir / "trace.jsonl", run_id, case.id)
@@ -1216,18 +987,12 @@ class BenchmarkRunner:
             # Bounded like the terminal teardown: a refused setup must not turn
             # into a hung sweep, and the setup error is the one that matters.
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(
-                    adapter.teardown(session),
-                    timeout=BENCHMARK_TEARDOWN_TIMEOUT_SECONDS,
-                )
+                await asyncio.wait_for(adapter.teardown(session), timeout=BENCHMARK_TEARDOWN_TIMEOUT_SECONDS)
             raise
         lifecycle = RunLifecycle()
         previous_phase = lifecycle.phase
         lifecycle.transition("running")
-        trace.emit(
-            "run.phase",
-            data={"previous": previous_phase, "phase": lifecycle.phase},
-        )
+        trace.emit("run.phase", data={"previous": previous_phase, "phase": lifecycle.phase})
         teardown_error: str | None = None
         teardown_started = False
 
@@ -1239,18 +1004,12 @@ class BenchmarkRunner:
             cleanup_task = asyncio.create_task(adapter.teardown(session))
             interrupted = False
             cleanup_exception: BaseException | None = None
-            deadline = (
-                asyncio.get_running_loop().time() + BENCHMARK_TEARDOWN_TIMEOUT_SECONDS
-            )
+            deadline = asyncio.get_running_loop().time() + BENCHMARK_TEARDOWN_TIMEOUT_SECONDS
             try:
                 while True:
-                    remaining = max(
-                        0.0, deadline - asyncio.get_running_loop().time()
-                    )
+                    remaining = max(0.0, deadline - asyncio.get_running_loop().time())
                     try:
-                        await asyncio.wait_for(
-                            asyncio.shield(cleanup_task), timeout=remaining
-                        )
+                        await asyncio.wait_for(asyncio.shield(cleanup_task), timeout=remaining)
                         break
                     except asyncio.CancelledError as exc:
                         if cleanup_task.done():
@@ -1282,42 +1041,21 @@ class BenchmarkRunner:
                 if not cleanup_task.done():
                     cleanup_task.cancel()
             if cleanup_exception is not None:
-                teardown_error = f"{type(cleanup_exception).__name__}: details omitted"
-                _logger.warning(
-                    "benchmark teardown failed error_type=%s",
-                    type(cleanup_exception).__name__,
-                )
-                trace.emit(
-                    "benchmark.teardown.error",
-                    data={
-                        "error_type": type(cleanup_exception).__name__,
-                        "message": "benchmark teardown failed; details omitted",
-                    },
-                )
+                failure = _call("runner.teardown_failure", error_type=type(cleanup_exception).__name__)
+                teardown_error = str(failure["error"])
+                _logger.warning("benchmark teardown failed error_type=%s", type(cleanup_exception).__name__)
+                trace.emit("benchmark.teardown.error", data=failure["event_data"])
             current_task = asyncio.current_task()
             if interrupted or (current_task is not None and current_task.cancelling()):
                 raise asyncio.CancelledError
 
         try:
             started = time.monotonic()
-            root_goal = Goal(
-                id=f"goal:{session.case_id}:objective",
-                description=session.objective.description,
-                status="active",
-                priority=1.0,
-                attributes={"benchmark": session.benchmark, "case_id": session.case_id},
-            )
-            targets = [
-                Entity(
-                    id=target.id,
-                    type="benchmark.target",
-                    attributes={
-                        "address": target.address,
-                        **sanitize_observability_data(target.metadata),
-                    },
-                )
-                for target in session.targets
-            ]
+            root_goal = Goal(**_call("runner.goal_spec", benchmark=session.benchmark,
+                case_id=session.case_id, description=session.objective.description))
+            targets = [Entity(**item) for item in _call("runner.target_specs", targets=[
+                {"id": target.id, "address": target.address,
+                 "metadata": sanitize_observability_data(target.metadata)} for target in session.targets ])]
             # Every competing session attaches to the same authoritative world
             # but keeps its own progress ledger, views and checkpoint. The first
             # session seeds the world; the rest only attach control state.
@@ -1326,101 +1064,47 @@ class BenchmarkRunner:
             registry = None
             for planned in plan.sessions:
                 attach = world is not None
-                session_runtime = bootstrap_solver(
-                    run_dir=planned.root,
-                    trace=trace,
-                    goal=root_goal,
-                    actor=f"agent:{planned.session_id}",
-                    context_query=session.objective.description,
-                    targets=() if attach else targets,
-                    target_actor=f"benchmark:{session.benchmark}",
-                    budget_limits=enforced_budget_limits(planned.budgets),
-                    agent_workspace=planned.workspace,
-                    context_window_tokens=(
-                        planned.agent.pi.context_window_tokens
-                        if planned.agent.pi is not None
-                        else None
-                    ),
-                    max_consecutive_refusals=(
-                        planned.agent.pi.max_consecutive_refusals
-                        if planned.agent.pi is not None
-                        else 0
-                    ),
+                pi = planned.agent.pi
+                session_runtime = bootstrap_solver( run_dir=planned.root, trace=trace, goal=root_goal,
+                    actor=f"agent:{planned.session_id}", context_query=session.objective.description,
+                    targets=() if attach else targets, target_actor=f"benchmark:{session.benchmark}",
+                    budget_limits=enforced_budget_limits(planned.budgets), agent_workspace=planned.workspace,
+                    context_window_tokens=pi.context_window_tokens if pi is not None else None,
+                    max_consecutive_refusals=pi.max_consecutive_refusals if pi is not None else 0,
                     finalize_requests_submission=True,
-                    submission_due_fraction=BENCHMARK_SUBMISSION_DUE_FRACTION,
-                    world_repository_factory=(
-                        (lambda _path, shared=world: shared) if attach else SQLiteWorldRepository
-                    ),
-                    verifier_registry=registry,
-                    seed_world=not attach,
-                )
+                    submission_due_fraction=BENCHMARK_SUBMISSION_DUE_FRACTION, world_repository_factory=(
+                        (lambda _path, shared=world: shared) if attach else SQLiteWorldRepository ),
+                    verifier_registry=registry, seed_world=not attach, )
                 if world is None:
                     world = session_runtime.world
                     registry = session_runtime.verifier_registry
-                runtimes.append(
-                    _ExecutorRuntime(
-                        plan=planned,
-                        task=TaskSpec(
-                            apiVersion="harness/v1",
-                            id=session.case_id,
-                            name=session.case_id,
-                            category=session.benchmark,
-                            difficulty=case.difficulty,
-                            objective=session.objective,
-                            budgets=planned.budgets,
-                        ),
-                        runtime=session_runtime,
-                        progress_path=planned.root / "progress.json",
-                        submission_inbox=SubmissionInbox(
-                            planned.workspace / "submission.inbox.jsonl"
-                        ),
-                    )
-                )
+                task = TaskSpec(**_call("runner.task_spec", case_id=session.case_id,
+                    benchmark=session.benchmark, difficulty=case.difficulty,
+                    objective_description=session.objective.description), budgets=planned.budgets)
+                runtimes.append(_ExecutorRuntime( plan=planned, task=task, runtime=session_runtime,
+                    progress_path=planned.root / "progress.json",
+                    submission_inbox=SubmissionInbox(planned.workspace / "submission.inbox.jsonl"), ))
             solver_loop = runtimes[0].runtime.loop
             context_builder = runtimes[0].runtime.context_builder
-            progress = (
-                ProgressLedger(
-                    active_goal=root_goal.id,
+            progress = ( ProgressLedger( active_goal=root_goal.id,
                     budget_limits=enforced_budget_limits(budgets),
-                    wall_time_grace_seconds=FINALIZE_GRACE_SECONDS,
-                )
-                if plan.competing
-                else runtimes[0].runtime.progress
-            )
+                    wall_time_grace_seconds=FINALIZE_GRACE_SECONDS, ) if plan.competing
+                else runtimes[0].runtime.progress )
             progress_path = run_dir / "progress.json"
             progress.write(progress_path)
             for planned in runtimes:
                 sync_agent_workspace(run_dir=planned.plan.root, workspace=planned.plan.workspace)
             benchmark_verifier_authority = registry.register("benchmark_evaluator")
 
-            trace.emit(
-                "run.started",
-                data={
-                    "benchmark": session.benchmark,
-                    "case_id": session.case_id,
-                    "agent_id": agent.id,
-                    "seed": seed,
-                    "world_revision": world.revision,
-                },
-            )
-            trace.emit(
-                "executor.sessions.planned",
-                actor="harness",
-                data={
-                    "count": len(runtimes),
-                    "competing": plan.competing,
-                    "shared_findings": str(shared_findings) if shared_findings else None,
-                    "sessions": [
-                        {
-                            "executor_id": item.plan.executor_id,
-                            "session_id": item.plan.session_id,
-                            "model": item.plan.agent.pi.model if item.plan.agent.pi else None,
-                            "root": item.plan.root.name,
-                        }
-                        for item in runtimes
-                    ],
-                },
-            )
+            events = _call("runner.start_events", benchmark=session.benchmark,
+                case_id=session.case_id, agent_id=agent.id, seed=seed,
+                world_revision=world.revision, competing=plan.competing,
+                shared_findings=str(shared_findings) if shared_findings else None,
+                runtimes=[{"executor_id": item.plan.executor_id, "session_id": item.plan.session_id,
+                           "model": item.plan.agent.pi.model if item.plan.agent.pi else None,
+                           "root": item.plan.root.name} for item in runtimes])
+            trace.emit("run.started", data=events["run_started"])
+            trace.emit("executor.sessions.planned", actor="harness", data=events["sessions_planned"])
 
             agent_result: AgentResult | None = None
             submission_results: list[dict] = []
@@ -1429,17 +1113,13 @@ class BenchmarkRunner:
             evaluation_error: Exception | None = None
 
         except asyncio.CancelledError as exc:
-            _logger.error(
-                "benchmark session cancelled error_type=%s", type(exc).__name__
-            )
+            _logger.error("benchmark session cancelled error_type=%s", type(exc).__name__)
             if not lifecycle.terminal:
                 settle_with_trace(lifecycle, trace, "cancelled")
             await teardown_once()
             raise
         except BaseException as exc:
-            _logger.error(
-                "benchmark session failed error_type=%s", type(exc).__name__
-            )
+            _logger.error("benchmark session failed error_type=%s", type(exc).__name__)
             if not lifecycle.terminal:
                 settle_with_trace(lifecycle, trace, "error")
             await teardown_once()
@@ -1451,10 +1131,7 @@ class BenchmarkRunner:
                 return False
             try:
                 evaluation = await _evaluate_benchmark(
-                    adapter,
-                    session,
-                    timeout=budgets.wall_time - (time.monotonic() - started),
-                )
+                    adapter, session, timeout=budgets.wall_time - (time.monotonic() - started))
             except Exception as exc:  # noqa: BLE001 - unavailable evaluators fail closed.
                 evaluation_error = exc
                 return False
@@ -1467,23 +1144,13 @@ class BenchmarkRunner:
             snapshot = world.readonly_snapshot
             for planned in runtimes:
                 builder = planned.runtime.context_builder
-                focus = builder.build_focus(
-                    snapshot,
-                    reference=session.objective.description,
-                )
+                focus = builder.build_focus(snapshot, reference=session.objective.description)
                 (planned.plan.root / "world.context.txt").write_text(
-                    builder.render(
-                        snapshot,
-                        query=session.objective.description,
-                        focus=focus,
-                    ),
-                    encoding="utf-8",
-                )
+                    builder.render(snapshot, query=session.objective.description, focus=focus),
+                    encoding="utf-8")
                 sync_agent_workspace(run_dir=planned.plan.root, workspace=planned.plan.workspace)
 
-        async def submit_candidate(
-            submission: Submission,
-            executor: _ExecutorRuntime | None = None,
+        async def submit_candidate( submission: Submission, executor: _ExecutorRuntime | None = None,
         ) -> bool:
             nonlocal evaluation
             key = (submission.type, submission.value)
@@ -1494,41 +1161,23 @@ class BenchmarkRunner:
                 executor.first_submission_at = time.monotonic()
             evaluation = None
             submission_digest = _submission_hash(submission.value)
-            trace.emit(
-                "benchmark.submission.proposed",
-                actor="agent",
-                data={
-                    "type": submission.type,
-                    "value_sha256": submission_digest,
-                    "executor_id": executor.plan.executor_id if executor else None,
-                },
-            )
+            trace.emit("benchmark.submission.proposed", actor="agent", data=_call(
+                "runner.submission_proposed_event", submission_type=submission.type,
+                value_sha256=submission_digest, executor_id=executor.plan.executor_id if executor else None))
             submitted = await adapter.submit(session, submission)
             safe_submission_metadata = sanitize_observability_data(submitted.metadata)
             # The submitting session owns the stall signal (a rejected candidate
             # is a wrong lead), and the run ledger folds the session counters
             # once at the end, so submissions are recorded exactly once.
             competing_executor = executor if executor is not None and plan.competing else None
-            submission_ledger = (
-                competing_executor.runtime.progress if competing_executor else progress
-            )
-            submission_ledger.record_submission(
-                accepted=submitted.accepted, completed=submitted.completed
-            )
+            submission_ledger = ( competing_executor.runtime.progress if competing_executor else progress)
+            submission_ledger.record_submission( accepted=submitted.accepted, completed=submitted.completed)
             submission_ledger.write(
-                competing_executor.progress_path if competing_executor else progress_path
-            )
-            artifacts = _client.call(
-                "runner.submission_artifacts",
-                {
-                    "submission_type": submission.type,
-                    "value_sha256": submission_digest,
-                    "accepted": submitted.accepted,
-                    "score_delta": submitted.score_delta,
-                    "completed": submitted.completed,
-                    "metadata": safe_submission_metadata,
-                },
-            )
+                competing_executor.progress_path if competing_executor else progress_path)
+            artifacts = _call("runner.submission_artifacts", submission_type=submission.type,
+                value_sha256=submission_digest, accepted=submitted.accepted,
+                score_delta=submitted.score_delta, completed=submitted.completed,
+                metadata=safe_submission_metadata)
             result_record = dict(artifacts["result_record"])
             submission_results.append(result_record)
             trace.emit("benchmark.submission.result", data=result_record)
@@ -1541,47 +1190,24 @@ class BenchmarkRunner:
                 if not callable(note_verdict):
                     continue
                 try:
-                    note_verdict(
-                        ObservationRecord(
-                            observation_id=str(artifacts["observation_id"]),
-                            run_id=trace.run_id,
-                            producer="benchmark_evaluator",
-                            captured_at=datetime.now(UTC),
-                            world_revision=world.revision,
-                            kind="benchmark.submission.verdict",
-                            summary=str(artifacts["verdict_summary"]),
-                        )
-                    )
+                    note_verdict(ObservationRecord(
+                        observation_id=str(artifacts["observation_id"]), run_id=trace.run_id,
+                        producer="benchmark_evaluator", captured_at=datetime.now(UTC),
+                        world_revision=world.revision, kind="benchmark.submission.verdict",
+                        summary=str(artifacts["verdict_summary"]), ))
                 except (TypeError, ValueError):
                     # Telemetry for the next verdict, never a control path.
                     continue
-            submission_completed = (
-                await evaluate_final() if submitted.completed else False
-            )
+            submission_completed = await evaluate_final() if submitted.completed else False
             actor = f"benchmark:{session.benchmark}"
-            world.upsert(
-                "observation",
-                Observation(
-                    id=str(artifacts["observation_id"]),
-                    type="benchmark.submission.feedback",
-                    content=dict(artifacts["observation_content"]),
-                    confidence=1.0,
-                    source=session.benchmark,
-                ),
-                actor=actor,
-            )
+            world.upsert("observation", Observation(
+                id=str(artifacts["observation_id"]), type="benchmark.submission.feedback",
+                content=dict(artifacts["observation_content"]), confidence=1.0,
+                source=session.benchmark), actor=actor)
             if not submitted.accepted:
-                world.upsert(
-                    "failure",
-                    Failure(
-                        id=str(artifacts["rejection_id"]),
-                        type="benchmark.candidate_rejected",
-                        message="Benchmark rejected submitted candidate",
-                        recoverable=True,
-                        attributes=dict(artifacts["failure_attributes"]),
-                    ),
-                    actor=actor,
-                )
+                world.upsert("failure", Failure(**_call("runner.rejection_record",
+                    rejection_id=str(artifacts["rejection_id"]),
+                    failure_attributes=dict(artifacts["failure_attributes"]))), actor=actor)
             revision_after_feedback = world.revision
             refresh_session_views()
             feedback_data = dict(artifacts["feedback_data"])
@@ -1591,124 +1217,70 @@ class BenchmarkRunner:
             if executor is not None and executor.session is not None:
                 executor.runtime.loop.note_delivered_steer("verification")
                 await executor.session.observe(
-                    AgentObservation(type="benchmark.feedback", data=feedback_data)
-                )
+                    AgentObservation(type="benchmark.feedback", data=feedback_data))
             return submission_completed
 
         async def run_executor(executor: _ExecutorRuntime) -> None:
             """Drive one competing session to its own stop or the objective win."""
             planned = executor.plan
             executor.status = "running"
-            trace.emit(
-                "executor.session.started",
-                actor="harness",
-                data={
-                    "executor_id": planned.executor_id,
-                    "session_id": planned.session_id,
-                    "model": planned.agent.pi.model if planned.agent.pi else None,
-                    "budgets": planned.budgets.model_dump(mode="json"),
-                },
-            )
             adapter_instance = build_agent_adapter(planned.agent, trace=trace)
             capabilities = adapter_instance.capabilities
-            trace.emit(
-                "agent.capabilities",
-                actor="harness",
-                data={
-                    "executor_id": planned.executor_id,
-                    "live_steer": capabilities.live_steer,
-                    "typed_event_channel": capabilities.typed_event_channel,
-                    "submission_channels": list(capabilities.submission_channels),
-                },
-            )
+            events = _call("runner.executor_start_events", executor_id=planned.executor_id,
+                session_id=planned.session_id, model=planned.agent.pi.model if planned.agent.pi else None,
+                budgets=planned.budgets.model_dump(mode="json"), live_steer=capabilities.live_steer,
+                typed_event_channel=capabilities.typed_event_channel,
+                submission_channels=list(capabilities.submission_channels))
+            trace.emit("executor.session.started", actor="harness", data=events["started"])
+            trace.emit("agent.capabilities", actor="harness", data=events["capabilities"])
             # Externally provisioned benchmarks have no verifier-bearing task
             # tree to sanitize; the session workspace is the task view. Passing
             # it directly avoids the local-run guard that rejects a task
             # directory nested under the authoritative run root.
-            run_context = AgentRunContext(
-                task=executor.task,
-                task_dir=planned.workspace,
-                agent_task_dir=planned.workspace,
-                run_dir=planned.workspace,
-                seed=seed,
-                shared_findings_dir=plan.shared_dir,
-            )
+            run_context = AgentRunContext( task=executor.task, task_dir=planned.workspace,
+                agent_task_dir=planned.workspace, run_dir=planned.workspace,
+                seed=seed, shared_findings_dir=plan.shared_dir, )
 
             executor.session = await adapter_instance.start_session(run_context)
             try:
                 await persist_control_state(
-                    run_dir=planned.root,
-                    session=executor.session,
-                    world_revision=world.revision,
+                    run_dir=planned.root, session=executor.session, world_revision=world.revision,
                     progress=executor.runtime.progress,
-                    processed_event_ids=executor.runtime.loop.processed_event_ids,
-                )
+                    processed_event_ids=executor.runtime.loop.processed_event_ids)
                 startup_decision = executor.runtime.loop.decide()
                 if startup_decision.action.value == "stop":
-                    trace.emit(
-                        "solver.decision",
-                        actor="harness",
-                        data={
-                            "action": "stop",
-                            "reason": startup_decision.reason,
-                            "executor_id": planned.executor_id,
-                        },
-                    )
-                    await executor.session.observe(
-                        AgentObservation(
-                            type="solver.stop", data={"reason": startup_decision.reason}
-                        )
-                    )
-                    await executor.session.close(
-                        f"solver-stop:{startup_decision.reason}"
-                    )
+                    trace.emit("solver.decision", actor="harness", data={
+                        "action": "stop", "reason": startup_decision.reason,
+                        "executor_id": planned.executor_id})
+                    await executor.session.observe(AgentObservation(
+                        type="solver.stop", data={"reason": startup_decision.reason}))
+                    await executor.session.close(f"solver-stop:{startup_decision.reason}")
                 else:
                     while True:
                         restarted = await self._consume_session(
-                            executor=executor,
-                            planned=planned,
-                            run_context=run_context,
-                            adapter_instance=adapter_instance,
-                            trace=trace,
-                            world=world,
-                            archive=archive,
-                            submit_candidate=submit_candidate,
-                        )
+                            executor=executor, planned=planned, run_context=run_context,
+                            adapter_instance=adapter_instance, trace=trace, world=world,
+                            archive=archive, submit_candidate=submit_candidate)
                         if not restarted:
                             break
                 executor.result = await executor.session.result()
                 if executor.retired_results:
-                    executor.result = _merge_results(
-                        [*executor.retired_results, executor.result]
-                    )
+                    executor.result = _merge_results([*executor.retired_results, executor.result])
                 await persist_control_state(
-                    run_dir=planned.root,
-                    session=executor.session,
-                    world_revision=world.revision,
-                    progress=executor.runtime.progress,
-                    budget_used=executor.result.metrics.as_dict(),
-                    processed_event_ids=executor.runtime.loop.processed_event_ids,
-                )
+                    run_dir=planned.root, session=executor.session, world_revision=world.revision,
+                    progress=executor.runtime.progress, budget_used=executor.result.metrics.as_dict(),
+                    processed_event_ids=executor.runtime.loop.processed_event_ids)
             except BaseException as stream_exc:
                 if not executor.completed:
                     close = getattr(executor.session, "close", None)
                     if callable(close):
                         try:
-                            close_reason = (
-                                "cancelled"
-                                if isinstance(stream_exc, asyncio.CancelledError)
-                                else "benchmark_run_error"
-                            )
+                            close_reason = ("cancelled" if isinstance(stream_exc, asyncio.CancelledError)
+                                else "benchmark_run_error")
                             await close(close_reason)
                         except Exception as close_exc:  # noqa: BLE001 - preserve original failure
-                            trace.emit(
-                                "agent.close_error",
-                                data={
-                                    "executor_id": planned.executor_id,
-                                    "error_type": type(close_exc).__name__,
-                                    "message": str(close_exc),
-                                },
-                            )
+                            trace.emit("agent.close_error", data={ "executor_id": planned.executor_id,
+                                "error_type": type(close_exc).__name__, "message": str(close_exc)})
                 raise
 
             executor.runtime.loop.finish_ingest()
@@ -1718,20 +1290,11 @@ class BenchmarkRunner:
             # hand-off is visible in the run result instead of silently lost.
             summary_path = planned.workspace / "agent.summary.md"
             executor.summary_missing_sections = missing_summary_sections(summary_path)
-            if executor.summary_missing_sections:
-                trace.emit(
-                    "solver.summary_incomplete",
-                    actor="harness",
-                    data={
-                        "executor_id": planned.executor_id,
-                        "reason": (
-                            "summary_missing"
-                            if not summary_path.is_file()
-                            else "sections_missing"
-                        ),
-                        "sections_missing": executor.summary_missing_sections,
-                    },
-                )
+            summary_data = _call("runner.summary_incomplete_event",
+                executor_id=planned.executor_id, has_file=summary_path.is_file(),
+                sections=executor.summary_missing_sections)
+            if summary_data is not None:
+                trace.emit("solver.summary_incomplete", actor="harness", data=summary_data)
 
             if not executor.completed:
                 for submission in executor.submission_inbox.poll():
@@ -1748,15 +1311,9 @@ class BenchmarkRunner:
                         break
 
             executor.status = "completed" if executor.completed else "finished"
-            trace.emit(
-                "executor.session.finished",
-                actor="harness",
-                data={
-                    "executor_id": planned.executor_id,
-                    "status": executor.status,
-                    "submissions": executor.submissions,
-                },
-            )
+            trace.emit("executor.session.finished", actor="harness", data=_call(
+                "runner.executor_finished_event", executor_id=planned.executor_id,
+                status=executor.status, submissions=executor.submissions))
 
         action_owner = run_action_owner(run_dir)
         action_owner_acquired = False
@@ -1771,15 +1328,11 @@ class BenchmarkRunner:
                 await run_executor(runtimes[0])
 
             if plan.competing:
-                session_results = [
-                    item.result for item in runtimes if item.result is not None
-                ]
+                session_results = [item.result for item in runtimes if item.result is not None]
                 if not session_results:
                     raise RuntimeError("agent did not start")
                 agent_result = _merge_results(session_results)
-                fold_session_progress(
-                    progress, (item.runtime.progress for item in runtimes)
-                )
+                fold_session_progress(progress, (item.runtime.progress for item in runtimes))
             else:
                 agent_result = runtimes[0].result
                 if agent_result is None:
@@ -1790,56 +1343,34 @@ class BenchmarkRunner:
                 await evaluate_final()
             # The final evaluator is authoritative. A submission marked
             # completed is feedback, not a substitute for this result.
-            if evaluation_error is None and evaluation is not None:
-                persist_objective_verdict(
-                    run_dir=run_dir,
-                    run_id=run_id,
-                    world_revision=world.revision,
-                    producer_authority=benchmark_verifier_authority,
-                    registry=registry,
-                    progress=progress,
-                    trace=trace,
-                    success=evaluation.success,
-                    score=evaluation.score,
-                    milestones=evaluation.milestones,
-                )
+            has_evaluation = evaluation_error is None and evaluation is not None
+            verdict_kwargs = dict(run_dir=run_dir, run_id=run_id, world_revision=world.revision,
+                producer_authority=benchmark_verifier_authority, registry=registry,
+                progress=progress, trace=trace)
+            if has_evaluation:
+                persist_objective_verdict(**verdict_kwargs, success=evaluation.success,
+                    score=evaluation.score, milestones=evaluation.milestones)
             else:
-                persist_objective_verdict(
-                    run_dir=run_dir,
-                    run_id=run_id,
-                    world_revision=world.revision,
-                    producer_authority=benchmark_verifier_authority,
-                    registry=registry,
-                    progress=progress,
-                    trace=trace,
-                    status="unavailable",
-                    failure_type=type(evaluation_error).__name__
-                    if evaluation_error is not None
-                    else "RuntimeError",
-                )
-                evaluation = EvaluationResult(
-                    success=False,
-                    score=0.0,
-                    message="benchmark evaluator unavailable",
-                    metadata={
-                        "available": False,
-                        "error_type": type(evaluation_error).__name__
-                        if evaluation_error is not None
-                        else "RuntimeError",
-                    },
-                )
+                failure_type = (type(evaluation_error).__name__
+                                if evaluation_error is not None else "RuntimeError")
+                persist_objective_verdict(**verdict_kwargs, status="unavailable",
+                                          failure_type=failure_type)
+            outcome = _call("runner.finalize_outcome",
+                evaluation=evaluation.model_dump(mode="json") if evaluation is not None else None,
+                evaluation_error=type(evaluation_error).__name__ if evaluation_error is not None else None,
+                objective_completed=progress.objective_completed, timed_out=agent_result.timed_out,
+                agent_budget_exceeded=agent_result.budget_exceeded,
+                remaining_budget_fraction=progress.remaining_budget_fraction)
+            if not has_evaluation:
+                evaluation = EvaluationResult.model_validate(outcome["fallback_evaluation"])
             progress.write(progress_path)
         except asyncio.CancelledError as exc:
-            _logger.error(
-                "benchmark session cancelled error_type=%s", type(exc).__name__
-            )
+            _logger.error("benchmark session cancelled error_type=%s", type(exc).__name__)
             if not lifecycle.terminal:
                 settle_with_trace(lifecycle, trace, "cancelled")
             raise
         except Exception as exc:
-            _logger.error(
-                "benchmark finalization failed error_type=%s", type(exc).__name__
-            )
+            _logger.error("benchmark finalization failed error_type=%s", type(exc).__name__)
             if not lifecycle.terminal:
                 settle_with_trace(lifecycle, trace, "error")
             raise
@@ -1853,161 +1384,54 @@ class BenchmarkRunner:
         if agent_result is None:
             raise RuntimeError("agent did not start")
 
-        # The Pi session may be stopped by the solver's own budget check before
-        # the RPC session records its own exhaustion, so treat an empty remaining
-        # budget as exhaustion too. Otherwise a budget stop would be reported as
-        # an ordinary solver failure.
-        budget_exhausted = (
-            bool(agent_result.budget_exceeded) or progress.remaining_budget_fraction <= 0.0
-        )
-        status = (
-            "error"
-            if evaluation_error is not None or evaluation is None
-            else resolve_run_status(
-                objective_completed=progress.objective_completed,
-                timed_out=agent_result.timed_out,
-                budget_exceeded=budget_exhausted,
-            )
-        )
+        status = str(outcome["status"])
+        success = bool(outcome["success"])
+        score = float(outcome["score"])
+        termination_reason = outcome["termination_reason"]
         if not lifecycle.terminal:
-            settle_with_trace(
-                lifecycle,
-                trace,
-                status,
-                success=bool(evaluation and evaluation.success),
-            )
-        finalize_world_goal(
-            world=world,
-            goal=root_goal,
-            context_builder=context_builder,
-            run_dir=run_dir,
-            status=status,
-            success=bool(evaluation and evaluation.success),
-            score=evaluation.score if evaluation is not None else 0.0,
-        )
+            settle_with_trace(lifecycle, trace, status, success=success)
+        finalize_world_goal( world=world, goal=root_goal, context_builder=context_builder,
+            run_dir=run_dir, status=status, success=success, score=score, )
         world.flush()
 
-        termination_reason = (
-            "objective-complete"
-            if progress.objective_completed
-            else "budget-exhausted"
-            if budget_exhausted
-            else None
-        )
         # The winning session owns the run narrative; a run with no winner falls
         # back to the first session so the artifact is deterministic.
-        report_executor = next(
-            (item for item in runtimes if item.completed), runtimes[0]
-        )
+        report_executor = next( (item for item in runtimes if item.completed), runtimes[0] )
+        report_summary = report_executor.plan.workspace / "agent.summary.md"
         duration_ms = int((time.monotonic() - started) * 1000)
-        success = bool(evaluation and evaluation.success)
-        summary = run_summary(
-            world=world,
-            progress=progress,
-            run_dir=run_dir,
-            agent_report_path=report_executor.plan.workspace / "agent.summary.md",
-            outcome={
-                "status": status,
-                "success": success,
-                "score": evaluation.score if evaluation is not None else 0.0,
-                "termination_reason": termination_reason,
-            },
-        )
-        runtime_records = []
-        for item in runtimes:
-            pi = item.plan.agent.pi
-            metrics = item.result.metrics.as_dict() if item.result else {}
-            runtime_records.append(
-                {
-                    "executor_id": item.plan.executor_id,
-                    "session_id": item.plan.session_id,
-                    "index": item.plan.index,
-                    "agent_id": item.plan.agent.id,
-                    "model": pi.model if pi else None,
-                    "provider": pi.provider if pi else None,
-                    "prompt": pi.system_prompt_file if pi else None,
-                    "status": item.status,
-                    "completed": item.completed,
-                    "submissions": item.submissions,
-                    "budget_used": dict(item.runtime.progress.budget_used),
-                    "metrics": metrics,
-                    "result_metrics": metrics if item.result else None,
-                    "summary_present": (
-                        item.plan.workspace / "agent.summary.md"
-                    ).is_file(),
-                    "summary_missing_sections": list(item.summary_missing_sections),
-                    "restart_briefs": item.restart_briefs,
-                    "loop_snapshot": item.runtime.loop.metrics_snapshot(),
-                    "first_submission_at": item.first_submission_at,
-                }
-            )
-        result = _client.call(
-            "runner.build_result",
-            {
-                "run_id": run_id,
-                "case_id": session.case_id,
-                "case_domain": case.domain,
-                "case_difficulty": case.difficulty,
-                "benchmark_type": session.benchmark,
-                "session_metadata": sanitize_observability_data(session.metadata),
-                "agent_id": agent.id,
-                "status": status,
-                "termination_reason": termination_reason,
-                "summary": summary,
-                "agent_report": {
-                    "present": (
-                        report_executor.plan.workspace / "agent.summary.md"
-                    ).is_file(),
-                    "sections_missing": list(report_executor.summary_missing_sections),
-                },
-                "success": success,
-                "score": evaluation.score if evaluation is not None else 0.0,
-                "message": (
-                    sanitize_observability_data({"message": evaluation.message}).get(
-                        "message"
-                    )
-                    if evaluation is not None
-                    else "benchmark evaluator unavailable"
-                ),
-                "milestones": (
-                    sanitize_observability_data(evaluation.milestones)
-                    if evaluation is not None
-                    else {}
-                ),
-                "evaluation": (
-                    sanitize_observability_data(evaluation.metadata)
-                    if evaluation is not None
-                    else {}
-                ),
-                "submissions": submission_results,
-                "cleanup": {
-                    "ok": teardown_error is None,
-                    "error": teardown_error,
-                },
-                "world": world_result(
-                    world=world,
-                    solver_loop=solver_loop,
-                    agent_id=agent.id,
-                    agent_ids=(
-                        [item.plan.session_id for item in runtimes]
-                        if plan.competing
-                        else None
-                    ),
-                    extra_solver_loops=(
-                        [item.runtime.loop for item in runtimes[1:]]
-                        if plan.competing
-                        else ()
-                    ),
-                ),
-                "network": network_result(agent),
-                "progress": progress.model_dump(mode="json"),
-                "duration_ms": duration_ms,
-                "agent_metrics": agent_result.metrics.as_dict(),
-                "started": started,
-                "runtimes": runtime_records,
-                "competing": plan.competing,
-            },
-        )
+        summary = run_summary( world=world, progress=progress, run_dir=run_dir,
+            agent_report_path=report_summary, outcome={"status": status, "success": success, "score": score,
+                     "termination_reason": termination_reason}, )
+        runtime_entries = [{ "executor_id": item.plan.executor_id, "session_id": item.plan.session_id,
+            "index": item.plan.index, "agent_id": item.plan.agent.id,
+            "model": item.plan.agent.pi.model if item.plan.agent.pi else None,
+            "provider": item.plan.agent.pi.provider if item.plan.agent.pi else None,
+            "prompt": item.plan.agent.pi.system_prompt_file if item.plan.agent.pi else None,
+            "status": item.status, "completed": item.completed, "submissions": item.submissions,
+            "budget_used": dict(item.runtime.progress.budget_used),
+            "metrics": item.result.metrics.as_dict() if item.result else {},
+            "result_present": item.result is not None,
+            "summary_present": (item.plan.workspace / "agent.summary.md").is_file(),
+            "summary_missing_sections": list(item.summary_missing_sections),
+            "restart_briefs": item.restart_briefs, "loop_snapshot": item.runtime.loop.metrics_snapshot(),
+            "first_submission_at": item.first_submission_at, } for item in runtimes]
+        result = _call("runner.assemble_result",
+            run_id=run_id, case_id=session.case_id, case_domain=case.domain,
+            case_difficulty=case.difficulty, benchmark_type=session.benchmark,
+            session_metadata=sanitize_observability_data(session.metadata),
+            agent_id=agent.id, outcome=outcome, summary=summary,
+            agent_report={"present": report_summary.is_file(),
+                          "sections_missing": list(report_executor.summary_missing_sections)},
+            message=sanitize_observability_data({"message": outcome["message"]}).get("message"),
+            milestones=sanitize_observability_data(dict(outcome["milestones"])),
+            evaluation=sanitize_observability_data(dict(outcome["evaluation_metadata"])),
+            submissions=submission_results, cleanup={"ok": teardown_error is None, "error": teardown_error},
+            world=world_result( world=world, solver_loop=solver_loop, agent_id=agent.id,
+                agent_ids=[item.plan.session_id for item in runtimes] if plan.competing else None,
+                extra_solver_loops=[item.runtime.loop for item in runtimes[1:]] if plan.competing else ()),
+            network=network_result(agent), progress=progress.model_dump(mode="json"),
+            duration_ms=duration_ms, agent_metrics=agent_result.metrics.as_dict(),
+            started=started, runtimes=runtime_entries, competing=plan.competing)
         persist_run_result(run_dir=run_dir, trace=trace, result=result)
         return result
 
@@ -2043,11 +1467,10 @@ class CoreCaseResult:
         return result
 
 def _statement(case: BenchmarkCase) -> str:
-    statement = case.metadata.get("statement")
-    if isinstance(statement, str) and statement:
-        return statement
-    logging.getLogger(__name__).warning("missing public statement; using placeholder")
-    return f"Solve challenge {case.id} ({case.benchmark})."
+    result = _call("core.statement", case_id=case.id, benchmark=case.benchmark, metadata=case.metadata)
+    if result["placeholder"]:
+        logging.getLogger(__name__).warning("missing public statement; using placeholder")
+    return str(result["statement"])
 
 def _project(run_dir: Path, context: str, result: CoreCaseResult, trace: TraceRecorder) -> None:
     persist_run_result(run_dir=run_dir, result=result.as_dict(), trace=trace)
@@ -2060,17 +1483,9 @@ def _project(run_dir: Path, context: str, result: CoreCaseResult, trace: TraceRe
         finally:
             temporary.unlink(missing_ok=True)
 
-async def run_case_core(
-    *,
-    adapter: BenchmarkAdapter,
-    case: BenchmarkCase,
-    agent: AgentSpec,
-    budgets: BudgetSpec,
-    seed: int,
-    run_dir: Path,
-    run_id: str,
-    submission_extractor: Callable[[Any], list[Submission]] | None = None,
-    wall_time: float | None = None,
+async def run_case_core( *, adapter: BenchmarkAdapter, case: BenchmarkCase, agent: AgentSpec,
+    budgets: BudgetSpec, seed: int, run_dir: Path, run_id: str,
+    submission_extractor: Callable[[Any], list[Submission]] | None = None, wall_time: float | None = None,
 ) -> CoreCaseResult:
     """Provision, drive, evaluate and tear down one case on the core."""
     if submission_extractor is not None:
@@ -2085,9 +1500,7 @@ async def run_case_core(
                 raise RuntimeError("run already contains a ledger or terminal result")
             return await _drive_case(
                 adapter=adapter, session=session, case=case, agent=agent, budgets=budgets,
-                seed=seed, run_dir=run_dir, run_id=run_id, log=log, started=started,
-                wall_time=wall_time,
-            )
+                seed=seed, run_dir=run_dir, run_id=run_id, log=log, started=started, wall_time=wall_time, )
         finally:
             log.close()
     finally:
@@ -2096,45 +1509,25 @@ async def run_case_core(
         except Exception as exc:  # noqa: BLE001 - preserve the primary error
             logging.getLogger(__name__).warning("case cleanup failed (%s)", type(exc).__name__)
 
-async def _drive_case(
-    *, adapter: BenchmarkAdapter, session: BenchmarkSession, case: BenchmarkCase,
+async def _drive_case( *, adapter: BenchmarkAdapter, session: BenchmarkSession, case: BenchmarkCase,
     agent: AgentSpec, budgets: BudgetSpec, seed: int, run_dir: Path, run_id: str,
-    log: EventLog, started: float, wall_time: float | None,
-) -> CoreCaseResult:
+    log: EventLog, started: float, wall_time: float | None, ) -> CoreCaseResult:
     effects = Effects(log, limits=core_limits(budgets))
     authority = VerdictAuthority(EVALUATOR_PRODUCER)
     objective = f"{case.id}:{PROPOSITION_SUFFIX}"
     effective_wall = float(budgets.wall_time if wall_time is None else wall_time)
-    loop = CoreLoop(
-        log=log,
-        effects=effects,
-        run_id=run_id,
-        authority=authority,
-        objective=objective,
-        wall_time=effective_wall,
-    )
+    loop = CoreLoop( log=log, effects=effects, run_id=run_id, authority=authority, objective=objective,
+        wall_time=effective_wall, )
     loop.open()
 
     trace = TraceRecorder(run_dir / "trace.jsonl", run_id, case.id)
     adapter_instance = build_agent_adapter(agent, trace=trace)
     workspace = run_dir / "agent-workspace"
     workspace.mkdir(parents=True, exist_ok=True)
-    task = TaskSpec(
-        apiVersion="harness/v1",
-        id=case.id,
-        name=case.id,
-        category=case.benchmark,
-        difficulty=case.difficulty,
-        objective=ObjectiveSpec(description=_statement(case)),
-        budgets=budgets,
-    )
-    context = AgentRunContext(
-        task=task,
-        task_dir=workspace,
-        agent_task_dir=workspace,
-        run_dir=workspace,
-        seed=seed,
-    )
+    task = TaskSpec(**_call("runner.task_spec", case_id=case.id, benchmark=case.benchmark,
+        difficulty=case.difficulty, objective_description=_statement(case)), budgets=budgets)
+    context = AgentRunContext(task=task, task_dir=workspace, agent_task_dir=workspace,
+                              run_dir=workspace, seed=seed)
 
     attempted = 0
     accepted = 0
@@ -2149,23 +1542,14 @@ async def _drive_case(
         outcome = await adapter.submit(session, submission)
         if outcome.accepted:
             accepted += 1
-        loop.record_observation(
-            observation_id=f"submit:{attempted}",
-            producer=EVALUATOR_PRODUCER,
-            kind="benchmark.submission",
-            payload={
-                "accepted": outcome.accepted,
-                "completed": outcome.completed,
-                "value_sha256": hashlib.sha256(submission.value.encode()).hexdigest(),
-            },
-        )
+        loop.record_observation(**_call("core.submission_observation",
+            attempted=attempted, accepted=outcome.accepted,
+            completed=outcome.completed, value=submission.value))
 
     def record_decision() -> None:
         view = loop.view()
-        loop.record_verdict(authority.decide(
-            objective, view.evidence,
-            {item.observation_id: item for item in view.observations},
-        ))
+        loop.record_verdict(authority.decide( objective, view.evidence,
+            {item.observation_id: item for item in view.observations}, ))
 
     async def refresh_evaluation() -> bool:
         """Poll the platform; a completed evaluation is the only objective witness."""
@@ -2177,19 +1561,9 @@ async def _drive_case(
         evaluation = current
         if not current.success:
             return False
-        loop.record_observation(
-            observation_id="platform-evaluation",
-            producer=EVALUATOR_PRODUCER,
-            kind="benchmark.evaluation",
-            payload={"success": True, "score": current.score},
-        )
-        loop.record_evidence(
-            evidence_id=f"{case.id}:objective",
-            proposition=objective,
-            observations=("platform-evaluation",),
-            producer=EVALUATOR_PRODUCER,
-            supports=True,
-        )
+        witness = _call("core.evaluation_witness", case_id=case.id, objective=objective, score=current.score)
+        loop.record_observation(**witness["observation"])
+        loop.record_evidence(**witness["evidence"])
         record_decision()
         return True
 
@@ -2206,12 +1580,8 @@ async def _drive_case(
                 break
             if translated is not None and translated.type == TURN_BOUNDARY:
                 view = loop.view()
-                await agent_session.observe(
-                    AgentObservation(
-                        type="core.context",
-                        data={"text": view.context(), "revision": view.event_count},
-                    )
-                )
+                await agent_session.observe( AgentObservation( type="core.context",
+                        data={"text": view.context(), "revision": view.event_count}, ) )
                 trace.emit("core.context_recorded", data={"delivery": "unconfirmed"})
             for submission in inbox.poll():
                 await submit(submission)
@@ -2240,54 +1610,33 @@ async def _drive_case(
             record_decision()
         result = loop.terminate(reason)
         view = result.view
-        outcome = CoreCaseResult(
-            run_id=run_id,
-            case_id=case.id,
-            status="error" if error_type else ("solved" if view.objective_closed() else "ended"),
-            success=view.objective_closed(),
-            score=float(evaluation.score) if evaluation is not None and evaluation.success else 0.0,
-            reason=result.reason,
+        outcome_data = _call("core.case_result", run_id=run_id, case_id=case.id, error_type=error_type,
+            objective_closed=view.objective_closed(), reason=result.reason,
             duration_ms=int((time.monotonic() - started) * 1000),
-            submissions_attempted=attempted,
-            submissions_accepted=accepted,
+            submissions_attempted=attempted, submissions_accepted=accepted,
             terminal_reason=view.terminal_reason,
             verdict=str(view.verdict.status) if view.verdict is not None else None,
             metrics=effects.charged.as_dict(),
-            error_type=error_type,
-        )
+            score=float(evaluation.score) if evaluation is not None and evaluation.success else 0.0)
+        outcome_data["score"] = float(outcome_data["score"])
+        outcome = CoreCaseResult(**outcome_data)
         _project(run_dir, view.context(), outcome, trace)
     return outcome
 
-__all__ = [
-    "CoreCaseResult",
-    "EVALUATOR_PRODUCER",
-    "run_case_core",
-]
+__all__ = [ "CoreCaseResult", "EVALUATOR_PRODUCER", "run_case_core", ]
 
 # Models the competition forbids by rule; the platform also blocks these
 # domains in the hosted runtime, and an interactive run must not route
 # around the rule either.
-FORBIDDEN_MODEL_DOMAINS = (
-    "openai.com",
-    "anthropic.com",
-    "opencode.ai",
-    "models.dev",
-)
+FORBIDDEN_MODEL_DOMAINS = ( "openai.com", "anthropic.com", "opencode.ai", "models.dev", )
 
 def extract_flag_submissions(result: AgentResult) -> list[Submission]:
     values = _client.call("arena.extract_flags", {"stdout": result.stdout})
     return [Submission(type="flag", value=str(flag)) for flag in values]
 
-def model_provider_guard(
-    agent: AgentSpec, *, model_upstream: str | None
-) -> tuple[bool, str]:
-    result = _client.call(
-        "arena.model_guard",
-        {
-            "provider": (agent.pi.provider if agent.pi else None) or "",
-            "model_upstream": model_upstream,
-        },
-    )
+def model_provider_guard( agent: AgentSpec, *, model_upstream: str | None ) -> tuple[bool, str]:
+    result = _client.call( "arena.model_guard", { "provider": (agent.pi.provider if agent.pi else None) or "",
+            "model_upstream": model_upstream, }, )
     return bool(result["ok"]), str(result["detail"])
 
 def _forbidden_status(status: int | None, kind: str) -> bool:
@@ -2324,15 +1673,11 @@ class ArenaRunReport:
 
     def as_dict(self) -> dict[str, Any]:
         return dict(_client.call("arena.report_dict", {
-            "report": asdict(self), "finished_at": datetime.now(UTC).isoformat(),
-        }))
+            "report": asdict(self), "finished_at": datetime.now(UTC).isoformat(), }))
 
 async def _resolve_competition(client: ArenaClient, selector: str) -> dict[str, Any]:
     competitions = await client.list_competitions()
-    result = _client.call(
-        "arena.resolve_competition",
-        {"competitions": competitions, "selector": selector},
-    )
+    result = _call("arena.resolve_competition", competitions=competitions, selector=selector)
     if result.get("error"):
         raise ArenaError(str(result["error"]))
     return dict(result["competition"] or {})
@@ -2345,26 +1690,19 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
     if not report.model_guard.get("ok"):
         raise ArenaError(report.model_guard["detail"])
     competition = await _resolve_competition(client, config.competition)
-    competition_id = str(competition.get("id"))
-    report.competition_id = competition_id
-    report.competition_name = str(competition.get("name", competition_id))
-    if competition.get("status") != "running":
-        raise ArenaError(
-            f"competition {report.competition_name!r} is {competition.get('status')}; "
-            "wait for it to start"
-        )
-    adapter = ArenaBenchmarkAdapter(
-        client, competition_id=competition_id, competition_name=report.competition_name,
-        participant_name=config.participant_name, attempt_id=config.attempt_id,
-        agent_description=config.agent_description, materials_root=config.materials_root,
-    )
-    cases = await adapter.discover()
-    if config.challenge_ids:
-        wanted = set(config.challenge_ids)
-        cases = [case for case in cases
-                 if case.id in wanted or case.metadata.get("name") in wanted]
-    if config.max_cases is not None:
-        cases = cases[: config.max_cases]
+    state = _call("arena.competition_state", competition=competition)
+    if state["error"]:
+        raise ArenaError(state["error"])
+    report.competition_id = str(state["competition_id"])
+    report.competition_name = str(state["competition_name"])
+    adapter = ArenaBenchmarkAdapter( client, competition_id=report.competition_id,
+        competition_name=report.competition_name, participant_name=config.participant_name,
+        attempt_id=config.attempt_id, agent_description=config.agent_description,
+        materials_root=config.materials_root, )
+    discovered = await adapter.discover()
+    cases = [BenchmarkCase.model_validate(item) for item in _call("arena.select_run_cases",
+        cases=[case.model_dump(mode="json") for case in discovered],
+        challenge_ids=list(config.challenge_ids), max_cases=config.max_cases)]
     if not cases:
         raise ArenaError("no challenges selected")
     case_wall_time = float(config.budgets.wall_time)
@@ -2374,23 +1712,19 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
             result = await run_case_core(
                 adapter=adapter, case=case, agent=config.agent, budgets=config.budgets,
                 seed=config.seed, run_dir=(config.runs_root / run_id).resolve(),
-                run_id=run_id, wall_time=case_wall_time,
-            )
+                run_id=run_id, wall_time=case_wall_time, )
             result_dict = result.as_dict()
         except ArenaRequestError as exc:
-            report.failures.append(dict(_client.call("arena.request_failure_entry", {
-                "challenge_id": case.id, "kind": exc.kind, "status": exc.status,
-            })))
+            report.failures.append(dict(_call("arena.request_failure_entry",
+                challenge_id=case.id, kind=exc.kind, status=exc.status)))
             if _forbidden_status(exc.status, exc.kind):
                 report.platform_failure = exc.kind
                 break
             continue
         except Exception as exc:  # noqa: BLE001 - one case must not end the sweep
-            report.failures.append(dict(_client.call("arena.case_failure_entry", {
-                "challenge_id": case.id,
-                "kind": _arena_classify_platform_failure(exc),
-                "error_type": type(exc).__name__,
-            })))
+            report.failures.append(dict(_call("arena.case_failure_entry",
+                challenge_id=case.id, kind=_arena_classify_platform_failure(exc),
+                error_type=type(exc).__name__)))
             continue
         report.results.append(result_dict)
     report.attempt_id = adapter.attempt_id
@@ -2399,9 +1733,7 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
             await adapter.finish_attempt()
             report.finished = True
         except ArenaError as exc:
-            report.failures.append(dict(_client.call(
-                "arena.finish_failure_entry", {"error": str(exc)}
-            )))
+            report.failures.append(dict(_call("arena.finish_failure_entry", error=str(exc))))
     report.summary_written = _write_summary(config.summary_out, report)
     return report
 
@@ -2413,10 +1745,7 @@ def _write_summary(path: Path | None, report: ArenaRunReport) -> bool:
     if path is None:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(report.as_dict(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    path.write_text( json.dumps(report.as_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8", )
     return True
 
 class TSecAdapterError(RuntimeError):
@@ -2440,10 +1769,7 @@ class TSecPlatformError(TSecAdapterError):
         super().__init__(f"{kind}: {detail}" if detail else kind)
 
 def _tsec_classify_platform_failure(exc: BaseException) -> str | None:
-    return _client.call(
-        "tsec.classify_failure",
-        {"error_name": type(exc).__name__, "message": str(exc)},
-    )
+    return _call("tsec.classify_failure", error_name=type(exc).__name__, message=str(exc))
 
 TSEC_REQUESTS_PER_SECOND = 3.0
 TSEC_RATE_LIMIT_BURST = 3
@@ -2464,35 +1790,22 @@ class TSecConfig:
     # proven by the challenge listing).
     check_vpn: bool = True
 
-def load_tsec_config(
-    *,
-    base_url_env: str = "BENCHMARK_BASE_URL",
-    token_env: str = "BENCHMARK_TOKEN",
-    skip_vpn_env: str = "TSEC_SKIP_VPN_CHECK",
-) -> TSecConfig:
+def load_tsec_config( *, base_url_env: str = "BENCHMARK_BASE_URL", token_env: str = "BENCHMARK_TOKEN",
+    skip_vpn_env: str = "TSEC_SKIP_VPN_CHECK", ) -> TSecConfig:
     base_url = os.environ.get(base_url_env, "")
     token = os.environ.get(token_env, "")
     if not base_url:
         raise TSecAdapterError(f"missing {base_url_env}")
     if not token:
         raise TSecAdapterError(f"missing {token_env}")
-    return TSecConfig(
-        base_url=base_url,
-        token=token,
-        check_vpn=os.environ.get(skip_vpn_env, "") != "1",
-    )
+    return TSecConfig( base_url=base_url, token=token, check_vpn=os.environ.get(skip_vpn_env, "") != "1", )
 
 class _TokenBucket:
     """Async token bucket enforcing the platform's 3 requests/second cap."""
 
-    def __init__(
-        self,
-        *,
-        rate: float = TSEC_REQUESTS_PER_SECOND,
-        capacity: int = TSEC_RATE_LIMIT_BURST,
+    def __init__( self, *, rate: float = TSEC_REQUESTS_PER_SECOND, capacity: int = TSEC_RATE_LIMIT_BURST,
         clock: typing.Callable[[], float] = time.monotonic,
-        sleep: typing.Callable[[float], typing.Awaitable[None]] = asyncio.sleep,
-    ) -> None:
+        sleep: typing.Callable[[float], typing.Awaitable[None]] = asyncio.sleep, ) -> None:
         self._rate = rate
         self._capacity = float(capacity)
         self._tokens = float(capacity)
@@ -2504,18 +1817,9 @@ class _TokenBucket:
     async def acquire(self) -> None:
         async with self._lock:
             while True:
-                step = _client.call(
-                    "tsec.bucket_step",
-                    {
-                        "tokens": self._tokens,
-                        "updated_at": self._updated_at,
-                        "now": self._clock(),
-                        "rate": self._rate,
-                        "capacity": self._capacity,
-                    },
-                )
-                self._tokens = float(step["tokens"])
-                self._updated_at = float(step["updated_at"])
+                step = _call("tsec.bucket_step", tokens=self._tokens,
+                    updated_at=self._updated_at, now=self._clock(), rate=self._rate, capacity=self._capacity)
+                self._tokens, self._updated_at = float(step["tokens"]), float(step["updated_at"])
                 if step["granted"]:
                     return
                 await self._sleep(float(step["sleep"]))
@@ -2532,43 +1836,22 @@ class _InstanceRegistry:
         return frozenset(self._open)
 
     def register(self, unique_code: str) -> None:
-        result = _client.call(
-            "tsec.register_instance",
-            {
-                "open": sorted(self._open),
-                "code": unique_code,
-                "limit": self._limit,
-            },
-        )
-        if result["error"] == "duplicate":
-            raise TSecAdapterError(
-                f"challenge already has a running instance: {unique_code}"
-            )
-        if result["error"] == "limit":
+        result = _call("tsec.register_instance_outcome", open=sorted(self._open),
+                       code=unique_code, limit=self._limit)
+        if result["message"]:
             # Case-local by construction (our dispatcher bounds concurrency):
             # the server-side stop_pending race is retried in _start, and a
             # sweep must not die over a slot that frees itself in seconds.
-            raise TSecAdapterError(
-                f"concurrent instance limit reached ({self._limit}); "
-                "retry this case on a later pass"
-            )
-        self._open = set(str(item) for item in result["open"])
+            raise TSecAdapterError(str(result["message"]))
+        self._open = {str(item) for item in result["open"]}
 
     def release(self, unique_code: str) -> None:
         self._open.discard(unique_code)
 
 def _is_rate_limited(exc: Exception) -> bool:
     status = getattr(exc, "status_code", None)
-    return bool(
-        _client.call(
-            "tsec.is_rate_limited",
-            {
-                "status_code": status if isinstance(status, int) else None,
-                "error_name": type(exc).__name__,
-                "message": str(exc),
-            },
-        )
-    )
+    return bool(_call("tsec.is_rate_limited", status_code=status if isinstance(status, int) else None,
+        error_name=type(exc).__name__, message=str(exc)))
 
 class TSecClientAdapter:
     """Async wrapper over the official TSec Benchmark SDK.
@@ -2578,28 +1861,19 @@ class TSecClientAdapter:
     retried at most once before the call fails closed.
     """
 
-    def __init__(
-        self,
-        config: TSecConfig,
-        *,
-        sdk_factory: typing.Callable[..., typing.Any] | None = None,
-        limiter: _TokenBucket | None = None,
-        registry: _InstanceRegistry | None = None,
+    def __init__( self, config: TSecConfig, *, sdk_factory: typing.Callable[..., typing.Any] | None = None,
+        limiter: _TokenBucket | None = None, registry: _InstanceRegistry | None = None,
         sleep: typing.Callable[[float], typing.Awaitable[None]] = asyncio.sleep,
-        rate_limit_retry_delay: float = TSEC_RATE_LIMIT_RETRY_DELAY_SECONDS,
-    ) -> None:
+        rate_limit_retry_delay: float = TSEC_RATE_LIMIT_RETRY_DELAY_SECONDS, ) -> None:
         factory = sdk_factory or _default_sdk_factory
         try:
             try:
-                self._client = factory(
-                    config.base_url, config.token, check_vpn=config.check_vpn
-                )
+                self._client = factory( config.base_url, config.token, check_vpn=config.check_vpn )
             except TypeError:
                 # Injected factories with the older two-argument signature.
                 self._client = factory(config.base_url, config.token)
         except ImportError as exc:  # pragma: no cover - import guard
-            raise TSecAdapterError(
-                'tsec-benchmark is not installed; install red-harness with ".[tsec]"'
+            raise TSecAdapterError( 'tsec-benchmark is not installed; install red-harness with ".[tsec]"'
             ) from exc
         self._limiter = limiter or _TokenBucket(sleep=sleep)
         self._registry = registry or _InstanceRegistry()
@@ -2657,9 +1931,7 @@ class TSecClientAdapter:
 def _default_sdk_factory(base_url: str, token: str, *, check_vpn: bool = True) -> typing.Any:
     from tsec_benchmark import TSecBenchmarkAsync
 
-    return TSecBenchmarkAsync(
-        base_url=base_url, token=token, auto_check_vpn=check_vpn
-    )
+    return TSecBenchmarkAsync( base_url=base_url, token=token, auto_check_vpn=check_vpn )
 
 # One managed evaluation task may run for up to eight hours. The local wall
 # clock is capped at the platform's task limit (not the historical one-hour
@@ -2679,12 +1951,7 @@ INSTANCE_CONFLICT_WAIT_SECONDS = 15.0
 _SWEEP_FATAL_KINDS = frozenset({PLATFORM_FAILURE_VPN, PLATFORM_FAILURE_UNREACHABLE})
 
 def _is_instance_conflict(exc: BaseException) -> bool:
-    return bool(
-        _client.call(
-            "tsec.is_instance_conflict",
-            {"error_name": type(exc).__name__, "message": str(exc)},
-        )
-    )
+    return bool(_call("tsec.is_instance_conflict", error_name=type(exc).__name__, message=str(exc)))
 
 # When instance conflicts are persistent (stale instances from a crashed
 # task, a slow stop_pending reclaim), burning the dispatch queue one case at
@@ -2710,32 +1977,14 @@ EARLY_EXIT_FRACTION = 0.6
 # Only hard challenges get more than the declared budget: a relay genuinely
 # needs the extra stage time. Every other difficulty keeps the operator's
 # declared per-case budget untouched.
-DIFFICULTY_WALL_SECONDS = {
-    "hard": 3600,
-}
+DIFFICULTY_WALL_SECONDS = { "hard": 3600, }
 
 def _attempt_counts(runs_root: str | Path, benchmark: str = "tsec") -> dict[str, int]:
-    return dict(
-        _client.call(
-            "tsec.attempt_counts",
-            {"runs_root": str(runs_root), "benchmark": benchmark},
-        )
-    )
+    return dict(_call("tsec.attempt_counts", runs_root=str(runs_root), benchmark=benchmark))
 
-def _case_budget(
-    case: BenchmarkCase,
-    effective: BudgetSpec,
-    *,
-    ceiling: int | None = None,
-) -> BudgetSpec:
-    target = _client.call(
-        "tsec.case_budget",
-        {
-            "difficulty": case.difficulty,
-            "effective_wall_time": effective.wall_time,
-            "ceiling": ceiling,
-        },
-    )
+def _case_budget( case: BenchmarkCase, effective: BudgetSpec, *, ceiling: int | None = None, ) -> BudgetSpec:
+    target = _client.call( "tsec.case_budget", { "difficulty": case.difficulty,
+            "effective_wall_time": effective.wall_time, "ceiling": ceiling, }, )
     if target is None:
         return effective
     return effective.model_copy(update={"wall_time": int(target)})
@@ -2753,59 +2002,30 @@ async def _discover_with_retry(adapter: BenchmarkAdapter) -> list[BenchmarkCase]
             return await adapter.discover()
         except Exception as exc:
             last_error = exc
-            if _tsec_classify_platform_failure(exc) == PLATFORM_FAILURE_VPN:
+            action = _call("tsec.retry_action", kind=_tsec_classify_platform_failure(exc), attempt=attempt,
+                attempts=DISCOVER_ATTEMPTS)
+            if action == "raise":
                 raise
-            if attempt < DISCOVER_ATTEMPTS - 1:
-                typer.echo(
-                    f"[tsec] challenge listing failed ({type(exc).__name__}); "
-                    f"retrying in {DISCOVER_RETRY_WAIT_SECONDS:.0f}s "
-                    f"({attempt + 1}/{DISCOVER_ATTEMPTS})",
-                    err=True,
-                )
-                await asyncio.sleep(DISCOVER_RETRY_WAIT_SECONDS)
+            typer.echo(_call("tsec.discover_retry_message", error_name=type(exc).__name__,
+                wait=DISCOVER_RETRY_WAIT_SECONDS, attempt=attempt + 1, attempts=DISCOVER_ATTEMPTS), err=True)
+            await asyncio.sleep(DISCOVER_RETRY_WAIT_SECONDS)
     raise last_error  # type: ignore[misc]
 
 def _is_sdk_error(exc: Exception, name: str) -> bool:
     return type(exc).__name__ == name
 
-def _write_sweep_summary(
-    path: str | Path | None,
-    *,
-    runs_root: Path,
-    selected: list[BenchmarkCase],
-    skipped: list[dict],
-    failures: list[dict],
-    results: dict[str, dict],
-    parallel: int,
-    started_at: datetime,
-    platform_error: TSecPlatformError | None,
-) -> None:
-    _client.call(
-        "tsec.write_sweep_summary",
-        {
-            "path": str(path) if path is not None else None,
-            "runs_root": str(runs_root),
-            "selected": [{"id": case.id} for case in selected],
-            "skipped": skipped,
-            "failures": failures,
-            "results": results,
-            "parallel": parallel,
-            "started_at": started_at.isoformat(),
-            "platform_error": (
-                {"kind": platform_error.kind, "detail": platform_error.detail}
-                if platform_error is not None
-                else None
-            ),
-            "finished_at": datetime.now(UTC).isoformat(),
-        },
-    )
+def _write_sweep_summary( path: str | Path | None, *, runs_root: Path, selected: list[BenchmarkCase],
+    skipped: list[dict], failures: list[dict], results: dict[str, dict], parallel: int, started_at: datetime,
+    platform_error: TSecPlatformError | None, ) -> None:
+    _call("tsec.write_sweep_summary", path=str(path) if path is not None else None,
+        runs_root=str(runs_root), selected=[{"id": case.id} for case in selected],
+        skipped=skipped, failures=failures, results=results, parallel=parallel,
+        started_at=started_at.isoformat(),
+        platform_error=({"kind": platform_error.kind, "detail": platform_error.detail}
+                        if platform_error is not None else None), finished_at=datetime.now(UTC).isoformat())
 
-async def _platform_preflight(
-    client: TSecClientAdapter,
-    *,
-    timeout: float = TSEC_PREFLIGHT_TIMEOUT_SECONDS,
-    check_vpn: bool = True,
-) -> None:
+async def _platform_preflight( client: TSecClientAdapter, *, timeout: float = TSEC_PREFLIGHT_TIMEOUT_SECONDS,
+    check_vpn: bool = True, ) -> None:
     """Fail closed on a platform-wide outage before any run directory exists.
 
     The SDK's own context entry already checks the VPN; this gate re-checks it
@@ -2819,10 +2039,8 @@ async def _platform_preflight(
                 await client.check_vpn()
             await client.list_challenges()
     except TimeoutError as exc:
-        raise TSecPlatformError(
-            kind="platform_unreachable",
-            detail=f"platform preflight exceeded {timeout:.0f}s",
-        ) from exc
+        raise TSecPlatformError( kind="platform_unreachable",
+            detail=f"platform preflight exceeded {timeout:.0f}s", ) from exc
     except Exception as exc:
         kind = _tsec_classify_platform_failure(exc)
         if kind is None:
@@ -2830,30 +2048,13 @@ async def _platform_preflight(
         raise TSecPlatformError(kind=kind, detail=_platform_error_detail(exc)) from exc
 
 def _platform_error_detail(exc: BaseException) -> str:
-    return str(
-        _client.call(
-            "tsec.platform_error_detail",
-            {"message": str(exc), "error_name": type(exc).__name__},
-        )
-    )
+    return str(_call("tsec.platform_error_detail", message=str(exc), error_name=type(exc).__name__))
 
 def locally_solved_cases(runs_root: str | Path, benchmark: str = "tsec") -> dict[str, str]:
-    return dict(
-        _client.call(
-            "tsec.locally_solved",
-            {"runs_root": str(runs_root), "benchmark": benchmark},
-        )
-    )
+    return dict(_call("tsec.locally_solved", runs_root=str(runs_root), benchmark=benchmark))
 
-def _latest_attempt_summary(
-    runs_root: str | Path,
-    case_id: str,
-    benchmark: str = "tsec",
-) -> Path | None:
-    result = _client.call(
-        "tsec.latest_attempt",
-        {"runs_root": str(runs_root), "case_id": case_id, "benchmark": benchmark},
-    )
+def _latest_attempt_summary( runs_root: str | Path, case_id: str, benchmark: str = "tsec", ) -> Path | None:
+    result = _call("tsec.latest_attempt", runs_root=str(runs_root), case_id=case_id, benchmark=benchmark)
     return Path(result) if result is not None else None
 
 class TSecBenchmarkAdapter(BenchmarkAdapter):
@@ -2877,8 +2078,7 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
         for challenge in challenges:
             self._raw_cases[challenge.unique_code] = challenge
             raw = {key: getattr(challenge, key, None) for key in keys}
-            payload = _client.call("tsec.discover_case", {"challenge": raw})
-            cases.append(BenchmarkCase.model_validate(payload))
+            cases.append(BenchmarkCase.model_validate( _call("tsec.discover_case", challenge=raw)))
         return cases
 
     async def _start(self, case_id: str):
@@ -2887,17 +2087,19 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
             try:
                 return await self.client.start_challenge(case_id)
             except Exception as exc:
-                if _is_sdk_error(exc, "ResourceUnavailable") and resource_attempts < self.start_retries:
+                action = _call("tsec.start_retry_action", error_name=type(exc).__name__,
+                    message=str(exc), resource_attempts=resource_attempts,
+                    resource_retries=self.start_retries, conflict_attempts=conflict_attempts,
+                    conflict_attempts_limit=INSTANCE_CONFLICT_ATTEMPTS)
+                if action == "resource":
                     resource_attempts += 1
                     await asyncio.sleep(self.retry_delay)
                     continue
-                if _is_instance_conflict(exc) and conflict_attempts < INSTANCE_CONFLICT_ATTEMPTS:
+                if action == "conflict":
                     conflict_attempts += 1
-                    typer.echo(
-                        f"[tsec] instance slots full for {case_id}; waiting "
-                        f"{INSTANCE_CONFLICT_WAIT_SECONDS:.0f}s "
-                        f"({conflict_attempts}/{INSTANCE_CONFLICT_ATTEMPTS})", err=True,
-                    )
+                    typer.echo(_call("sweep.conflict_wait_message", case_id=case_id,
+                        wait=INSTANCE_CONFLICT_WAIT_SECONDS, attempt=conflict_attempts,
+                        limit=INSTANCE_CONFLICT_ATTEMPTS), err=True)
                     await asyncio.sleep(INSTANCE_CONFLICT_WAIT_SECONDS)
                     continue
                 raise
@@ -2914,9 +2116,7 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
             self._raw_cases[case.id] = challenge
             raw = {key: getattr(challenge, key, None)
                    for key in ("flag_count", "correct_flag_count", "is_completed")}
-            case.metadata = dict(_client.call("tsec.refreshed_metadata", {
-                "case_metadata": case.metadata, "challenge": raw,
-            }))
+            case.metadata = dict(_call("tsec.refreshed_metadata", case_metadata=case.metadata, challenge=raw))
             return
 
     async def provision(self, case: BenchmarkCase) -> BenchmarkSession:
@@ -2933,33 +2133,23 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
             await self.client.close_challenge(case.id)
             raise
         initial_correct = int(getattr(challenge, "correct_flag_count", 0))
-        plan = _client.call("tsec.provision_plan", {
-            "case_id": case.id, "case_metadata": case.metadata,
-            "description": getattr(challenge, "description", None),
-            "initial_correct": initial_correct, "total": int(challenge.flag_count),
-            "hint": hint, "use_hint": self.use_hint, "addresses": addresses,
-            "session_uuid": uuid.uuid4().hex,
-        })
-        session = BenchmarkSession(
-            id=str(plan["session_id"]), benchmark="tsec", case_id=case.id,
+        plan = _call("tsec.provision_plan", case_id=case.id, case_metadata=case.metadata,
+            description=getattr(challenge, "description", None),
+            initial_correct=initial_correct, total=int(challenge.flag_count),
+            hint=hint, use_hint=self.use_hint, addresses=addresses, session_uuid=uuid.uuid4().hex)
+        session = BenchmarkSession( id=str(plan["session_id"]), benchmark="tsec", case_id=case.id,
             objective=ObjectiveSpec(description=str(plan["objective"])),
             targets=[BenchmarkTarget.model_validate(item) for item in plan["targets"]],
-            metadata=dict(plan["metadata"]),
-        )
+            metadata=dict(plan["metadata"]))
         self._case_sessions[case.id] = session
-        self._sessions[session.id] = AdapterSessionState(
-            case=case, extras={"challenge": challenge}
-        )
+        self._sessions[session.id] = AdapterSessionState( case=case, extras={"challenge": challenge})
         return session
 
-    async def submit(self, session: BenchmarkSession,
-                     submission: Submission) -> SubmissionResult:
+    async def submit(self, session: BenchmarkSession, submission: Submission) -> SubmissionResult:
         # Loot gate: a value already submitted (accepted or not) is not retried;
         # the set spans continuation sessions because the adapter outlives one run_case.
         seen = self._submitted_values.setdefault(session.case_id, set())
-        gate = _client.call("tsec.submission_gate", {
-            "type": submission.type, "value": submission.value, "seen": sorted(seen),
-        })
+        gate = _call("tsec.submission_gate", type=submission.type, value=submission.value, seen=sorted(seen))
         if gate["result"] is not None:
             return SubmissionResult.model_validate(gate["result"])
         seen.add(submission.value)
@@ -2973,23 +2163,18 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
                   "total_flag_count", "matched_flag_index")
         payload = {key: getattr(submitted, key) for key in fields}
         payload["correct"] = bool(payload["correct"])
-        result = SubmissionResult.model_validate(
-            _client.call("tsec.build_submission", {"submitted": payload})
-        )
+        result = SubmissionResult.model_validate( _call("tsec.build_submission", submitted=payload))
         self._sessions[session.id].submissions.append(result)
         return result
 
     async def evaluate(self, session: BenchmarkSession) -> EvaluationResult:
         state = self._sessions[session.id]
-        return EvaluationResult.model_validate(_client.call("tsec.build_evaluation", {
-            "initial_correct": int(session.metadata["initial_correct"]),
-            "total_flags": int(session.metadata["total_flags"]),
-            "remaining_at_start": int(session.metadata["remaining_at_start"]),
-            "submissions": [
-                {"score_delta": item.score_delta, "metadata": item.metadata}
-                for item in state.submissions
-            ],
-        }))
+        return EvaluationResult.model_validate(_call("tsec.build_evaluation",
+            initial_correct=int(session.metadata["initial_correct"]),
+            total_flags=int(session.metadata["total_flags"]),
+            remaining_at_start=int(session.metadata["remaining_at_start"]),
+            submissions=[{"score_delta": item.score_delta, "metadata": item.metadata}
+                         for item in state.submissions]))
 
     async def reap_unclosed_sessions(self) -> int:
         """Retry closes that previously gave up so a leaked instance frees its slot."""
@@ -2997,17 +2182,12 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
         for session_id, state in list(self._sessions.items()):
             if state.closed:
                 continue
-            await self.teardown(BenchmarkSession(
-                id=session_id, benchmark="tsec", case_id=state.case.id,
-                objective=ObjectiveSpec(description="reap"), targets=[], metadata={},
-            ))
+            await self.teardown(BenchmarkSession( id=session_id, benchmark="tsec", case_id=state.case.id,
+                objective=ObjectiveSpec(description="reap"), targets=[], metadata={}))
             if self._sessions[session_id].closed:
                 reaped += 1
         if reaped:
-            typer.echo(
-                f"[tsec] re-closed {reaped} leaked challenge instance(s) at the pass boundary",
-                err=True,
-            )
+            typer.echo(_call("sweep.reaped_message", count=reaped), err=True)
         return reaped
 
     async def teardown(self, session: BenchmarkSession) -> None:
@@ -3024,34 +2204,22 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
                 return
             except Exception as exc:  # noqa: BLE001 - closing is best effort
                 last_error = exc
-                step = _client.call("tsec.teardown_step", {
-                    "attempt": attempt, "error_name": type(exc).__name__,
-                })
+                step = _call("tsec.teardown_step", attempt=attempt, error_name=type(exc).__name__)
                 if step["closed"]:
                     state.closed = True  # Already closed or the task window ended.
                     self._case_sessions.pop(session.case_id, None)
                     return
                 if step["delay"] is not None:
                     await asyncio.sleep(float(step["delay"]))
-        typer.echo(
-            f"[tsec] closing challenge {session.case_id} failed after retries "
-            f"({type(last_error).__name__}); the platform will reclaim the container",
-            err=True,
-        )
+        typer.echo(_call("sweep.teardown_failure_message", case_id=session.case_id,
+                         error_name=type(last_error).__name__), err=True)
 
 def extract_flags(raw_jsonl: str) -> list[str]:
     return list(_client.call("tsec.extract_flags", {"raw_jsonl": raw_jsonl}) or [])
 
 def _extract_submissions(result: AgentResult) -> list[Submission]:
-    values = extract_flags(result.stdout)
-    seen: set[str] = set()
-    submissions: list[Submission] = []
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        submissions.append(Submission(type="flag", value=value))
-    return submissions
+    values = _call("tsec.unique_flag_values", raw_jsonl=result.stdout)
+    return [Submission(type="flag", value=str(value)) for value in values]
 
 @asynccontextmanager
 async def _tsec_client(config: TSecConfig):
@@ -3065,10 +2233,8 @@ async def _tsec_client(config: TSecConfig):
         await client.__aenter__()
     except Exception as exc:
         if _is_sdk_error(exc, "VpnCheckError"):
-            raise TSecAdapterError(
-                "benchmark network precheck failed: the sandbox cannot reach "
-                f"BENCHMARK_BASE_URL ({config.base_url}) - check the injected "
-                "environment variables"
+            raise TSecAdapterError( "benchmark network precheck failed: the sandbox cannot reach "
+                f"BENCHMARK_BASE_URL ({config.base_url}) - check the injected " "environment variables"
             ) from exc
         raise
     try:
@@ -3076,35 +2242,17 @@ async def _tsec_client(config: TSecConfig):
     finally:
         await client.__aexit__(None, None, None)
 
-async def run_tsec_challenges(
-    *,
-    config: TSecConfig,
-    agent: AgentSpec,
-    budgets: BudgetSpec,
-    runs_root: str | Path,
-    challenge_code: str | None = None,
-    run_all: bool = False,
-    seed: int = 0,
-    use_hint: bool = False,
-    start_retries: int = 2,
-    retry_delay: float = 2.0,
-    parallel: int | None = None,
-    concurrency: int = 1,
-    total_wall_time: int | None = None,
-    max_passes: int = 1,
-    max_wall_time_seconds: int | None = None,
-    seed_notes_from: str | Path | None = None,
-    preflight: bool = True,
-    resume: bool = True,
-    summary_out: str | Path | None = None,
-) -> list[dict]:
+async def run_tsec_challenges( *, config: TSecConfig, agent: AgentSpec, budgets: BudgetSpec,
+    runs_root: str | Path, challenge_code: str | None = None, run_all: bool = False, seed: int = 0,
+    use_hint: bool = False, start_retries: int = 2, retry_delay: float = 2.0, parallel: int | None = None,
+    concurrency: int = 1, total_wall_time: int | None = None, max_passes: int = 1,
+    max_wall_time_seconds: int | None = None, seed_notes_from: str | Path | None = None,
+    preflight: bool = True, resume: bool = True, summary_out: str | Path | None = None, ) -> list[dict]:
     """Run selected TSec challenges through the generic benchmark runtime."""
-    options = _client.call("sweep.resolve_options", {
-        "parallel": parallel, "concurrency": concurrency,
-        "max_wall_time_seconds": max_wall_time_seconds, "wall_time": budgets.wall_time,
-        "max_parallel_challenges": MAX_PARALLEL_CHALLENGES,
-        "max_evaluation_wall_time_seconds": MAX_EVALUATION_WALL_TIME_SECONDS,
-    })
+    options = _call("sweep.resolve_options", parallel=parallel, concurrency=concurrency,
+        max_wall_time_seconds=max_wall_time_seconds, wall_time=budgets.wall_time,
+        max_parallel_challenges=MAX_PARALLEL_CHALLENGES,
+        max_evaluation_wall_time_seconds=MAX_EVALUATION_WALL_TIME_SECONDS)
     if options["error"] is not None:
         raise TSecAdapterError(str(options["error"]))
     concurrency = int(options["concurrency"])
@@ -3121,31 +2269,23 @@ async def run_tsec_challenges(
     platform_failure: TSecPlatformError | None = None
 
     def emit_summary(platform_error: TSecPlatformError | None) -> None:
-        _write_sweep_summary(
-            summary_out, runs_root=root, selected=selected, skipped=skipped,
+        _write_sweep_summary(summary_out, runs_root=root, selected=selected, skipped=skipped,
             failures=failures, results=raw_by_case, parallel=concurrency,
-            started_at=started_at_dt, platform_error=platform_error,
-        )
+            started_at=started_at_dt, platform_error=platform_error)
 
     def attempt_seed(case_id: str) -> Path | None:
-        if seed_notes_from is not None:
-            return Path(seed_notes_from)
-        return _latest_attempt_summary(root, case_id)
+        return Path(seed_notes_from) if seed_notes_from is not None else _latest_attempt_summary(root, case_id)
 
     def case_result(case_id: str, status: str, message: str) -> dict:
-        return _client.call("sweep.result", {
-            "case_id": case_id, "status": status, "message": message,
-        })
+        return _call("sweep.result", case_id=case_id, status=status, message=message)
 
-    def select_cases(discovered: list[BenchmarkCase], solved: dict[str, str]) -> list[BenchmarkCase]:
-        selection = _client.call("tsec.select_discovered", {
-            "discovered": [case.model_dump(mode="json") for case in discovered],
-            "challenge_code": challenge_code, "run_all": run_all,
-            "solved_cases": solved, "resume": resume,
-        })
+    def select_cases(discovered, solved):
+        selection = _call("tsec.select_discovered",
+            discovered=[case.model_dump(mode="json") for case in discovered],
+            challenge_code=challenge_code, run_all=run_all, solved_cases=solved, resume=resume)
         if selection["missingChallenge"]:
             raise TSecAdapterError(f"challenge not found: {challenge_code}")
-        return [BenchmarkCase.model_validate(item) for item in selection["selected"]]
+        return ([BenchmarkCase.model_validate(item) for item in selection["selected"]], selection["skipped"])
 
     try:
         async with _tsec_client(config) as client:
@@ -3155,38 +2295,26 @@ async def run_tsec_challenges(
                         await _platform_preflight(client, check_vpn=config.check_vpn)
                         break
                     except Exception as exc:
-                        if (_tsec_classify_platform_failure(exc) == PLATFORM_FAILURE_VPN
-                                or attempt == DISCOVER_ATTEMPTS - 1):
+                        action = _call("tsec.retry_action",
+                            kind=_tsec_classify_platform_failure(exc), attempt=attempt,
+                            attempts=DISCOVER_ATTEMPTS)
+                        if action == "raise":
                             raise
-                        typer.echo(
-                            f"[tsec] platform preflight failed ({type(exc).__name__}); "
-                            f"retrying in {DISCOVER_RETRY_WAIT_SECONDS:.0f}s "
-                            f"({attempt + 1}/{DISCOVER_ATTEMPTS})", err=True,
-                        )
+                        typer.echo(_call("tsec.preflight_retry_message",
+                            error_name=type(exc).__name__, wait=DISCOVER_RETRY_WAIT_SECONDS,
+                            attempt=attempt + 1, attempts=DISCOVER_ATTEMPTS), err=True)
                         await asyncio.sleep(DISCOVER_RETRY_WAIT_SECONDS)
             adapter = TSecBenchmarkAdapter(
-                client, use_hint=use_hint, start_retries=start_retries, retry_delay=retry_delay
-            )
+                client, use_hint=use_hint, start_retries=start_retries, retry_delay=retry_delay)
             discovered = await _discover_with_retry(adapter)
-            solved_cases = (
-                locally_solved_cases(root)
-                if resume and challenge_code is None else {}
-            )
-            selection = _client.call("tsec.select_discovered", {
-                "discovered": [case.model_dump(mode="json") for case in discovered],
-                "challenge_code": challenge_code, "run_all": run_all,
-                "solved_cases": solved_cases, "resume": resume,
-            })
-            if selection["missingChallenge"]:
-                raise TSecAdapterError(f"challenge not found: {challenge_code}")
-            selected = [BenchmarkCase.model_validate(item) for item in selection["selected"]]
-            skipped.extend(selection["skipped"])
+            solved_cases = locally_solved_cases(root) if resume and challenge_code is None else {}
+            selected, initial_skipped = select_cases(discovered, solved_cases)
+            skipped.extend(initial_skipped)
             if not selected:
                 emit_summary(None)
                 return results
             slots = asyncio.Semaphore(max(1, concurrency))
-            zero_score_passes = 0
-            conflict_streak = 0
+            zero_score_passes = conflict_streak = 0
             cooldown_until = 0.0
 
             async def _run_case(index: int, case, pass_seed: int) -> dict:
@@ -3194,126 +2322,87 @@ async def run_tsec_challenges(
                 async with slots:
                     delay = cooldown_until - time.monotonic()
                     if delay > 0:
-                        typer.echo(
-                            f"[tsec] cooling dispatch {delay:.0f}s after persistent "
-                            "instance conflicts", err=True,
-                        )
+                        typer.echo(_call("sweep.cooldown_message", delay=delay), err=True)
                         await asyncio.sleep(min(delay, 300.0))
-                    case_budgets = _case_budget(
-                        case, effective_budgets, ceiling=max_wall_time_seconds
-                    )
-                    budget = _client.call("sweep.dispatch_budget", {
-                        "total_wall_time": total_wall_time,
-                        "elapsed": (time.monotonic() - started_at
-                                    if total_wall_time is not None else 0.0),
-                        "wall_time": case_budgets.wall_time,
-                        "floor_seconds": DISPATCH_FLOOR_SECONDS,
-                        "grace_seconds": FINALIZE_GRACE_SECONDS,
-                    })
+                    case_budgets = _case_budget(case, effective_budgets, ceiling=max_wall_time_seconds)
+                    budget = _call("sweep.dispatch_budget", total_wall_time=total_wall_time,
+                        elapsed=(time.monotonic() - started_at if total_wall_time is not None else 0.0),
+                        wall_time=case_budgets.wall_time, floor_seconds=DISPATCH_FLOOR_SECONDS,
+                        grace_seconds=FINALIZE_GRACE_SECONDS)
                     if not budget["allowed"]:
-                        return case_result(
-                            case.id, "skipped", "evaluation window exhausted before dispatch"
-                        )
+                        return case_result(case.id, "skipped", "evaluation window exhausted before dispatch")
                     if budget["wall_time"] != case_budgets.wall_time:
                         case_budgets = case_budgets.model_copy(
-                            update={"wall_time": int(budget["wall_time"])}
-                        )
+                            update={"wall_time": int(budget["wall_time"])})
                     try:
-                        sessions_done = 0
-                        best_correct = 0
+                        sessions_done = best_correct = 0
                         result: dict = {}
                         slot_deadline = time.monotonic() + case_budgets.wall_time
                         while True:
                             remaining = slot_deadline - time.monotonic()
-                            if not _client.call("sweep.slot_can_start", {
-                                "remaining": remaining,
-                                "wall_time": case_budgets.wall_time,
-                                "rapid_failure_seconds": RAPID_FAILURE_SECONDS,
-                            }):
+                            if not _call("sweep.slot_can_start", remaining=remaining,
+                                wall_time=case_budgets.wall_time,
+                                rapid_failure_seconds=RAPID_FAILURE_SECONDS):
                                 break
                             if sessions_done:
                                 await adapter.refresh_progress(case)
                             attempt_started = time.monotonic()
-                            result = await runner.run_case(
-                                adapter=adapter, case=case, agent=agent,
-                                budgets=(case_budgets if sessions_done == 0
-                                         else case_budgets.model_copy(
+                            result = await runner.run_case( adapter=adapter, case=case, agent=agent,
+                                budgets=(case_budgets if sessions_done == 0 else case_budgets.model_copy(
                                              update={"wall_time": int(remaining)})),
                                 seed=pass_seed + index + sessions_done,
                                 submission_extractor=_extract_submissions,
-                                seed_notes_from=attempt_seed(case.id),
-                            )
+                                seed_notes_from=attempt_seed(case.id))
                             elapsed = time.monotonic() - attempt_started
                             sessions_done += 1
-                            decision = _client.call("sweep.slot_decision", {
-                                "result": result, "best_correct": best_correct,
-                                "sessions_done": sessions_done, "elapsed": elapsed,
-                                "wall_time": case_budgets.wall_time,
-                                "max_sessions": MAX_SESSIONS_PER_CASE,
-                                "early_exit_fraction": EARLY_EXIT_FRACTION,
-                            })
+                            decision = _call("sweep.slot_decision", result=result,
+                                best_correct=best_correct, sessions_done=sessions_done,
+                                elapsed=elapsed, wall_time=case_budgets.wall_time,
+                                max_sessions=MAX_SESSIONS_PER_CASE, early_exit_fraction=EARLY_EXIT_FRACTION)
                             best_correct = int(decision["best_correct"])
                             correct = int(decision["correct"])
                             if not decision["continue_slot"]:
                                 break
-                            typer.echo(
-                                f"[tsec] {case.id} session {sessions_done} ended in "
-                                f"{elapsed:.0f}s (flags {correct}); continuing in the "
-                                "same slot", err=True,
-                            )
+                            typer.echo(_call("sweep.continuing_message", case_id=case.id,
+                                sessions_done=sessions_done, elapsed=elapsed, correct=correct), err=True)
                     except Exception as exc:  # noqa: BLE001 - classified below
                         kind = _tsec_classify_platform_failure(exc)
-                        failures.append(dict(_client.call("sweep.case_failure", {
-                            "case_id": case.id, "kind": kind,
-                            "error_type": type(exc).__name__,
-                        })))
-                        state = _client.call("sweep.conflict_state", {
-                            "kind": kind, "conflict_streak": conflict_streak,
-                            "cooldown_until": cooldown_until,
-                            "now": (time.monotonic()
-                                    if kind == "instance_conflict" else 0.0),
-                            "conflict_streak_limit": CONFLICT_STREAK_LIMIT,
-                            "conflict_cooldown_seconds": CONFLICT_COOLDOWN_SECONDS,
-                        })
-                        conflict_streak = int(state["conflict_streak"])
-                        cooldown_until = float(state["cooldown_until"])
-                        if kind in _SWEEP_FATAL_KINDS:
+                        plan = _call("sweep.failure_plan", case_id=case.id, kind=kind,
+                            error_type=type(exc).__name__, conflict_streak=conflict_streak,
+                            cooldown_until=cooldown_until,
+                            now=(time.monotonic() if kind == "instance_conflict" else 0.0),
+                            conflict_streak_limit=CONFLICT_STREAK_LIMIT,
+                            conflict_cooldown_seconds=CONFLICT_COOLDOWN_SECONDS,
+                            fatal_kinds=sorted(_SWEEP_FATAL_KINDS))
+                        failures.append(plan["failure"])
+                        conflict_streak = int(plan["conflict_streak"])
+                        cooldown_until = float(plan["cooldown_until"])
+                        if plan["fatal"]:
                             if platform_failure is None:
                                 platform_failure = TSecPlatformError(
-                                    kind=kind, detail=_platform_error_detail(exc)
-                                )
-                            return case_result(case.id, "error", f"platform failure: {kind}")
-                        return case_result(
-                            case.id, "error", f"case failed: {type(exc).__name__}"
-                        )
+                                    kind=kind, detail=_platform_error_detail(exc))
+                            return case_result(case.id, "error", plan["platform_message"])
+                        return case_result(case.id, "error", plan["case_message"])
                     if not result:
-                        return case_result(
-                            case.id, "skipped", "no session budget left in this slot"
-                        )
-                    return _client.call("sweep.shape_case_result", {
-                        "result": result, "case_id": case.id, "case_metadata": case.metadata,
-                    })
+                        return case_result(case.id, "skipped", "no session budget left in this slot")
+                    return _call("sweep.shape_case_result", result=result, case_id=case.id,
+                                 case_metadata=case.metadata)
 
             for pass_index in range(max(1, max_passes)):
-                if not _client.call("sweep.pass_window_open", {
-                    "total_wall_time": total_wall_time,
-                    "elapsed": (time.monotonic() - started_at
-                                if total_wall_time is not None else 0.0),
-                    "floor_seconds": DISPATCH_FLOOR_SECONDS,
-                    "grace_seconds": FINALIZE_GRACE_SECONDS,
-                }):
+                if not _call("sweep.pass_window_open", total_wall_time=total_wall_time,
+                    elapsed=(time.monotonic() - started_at if total_wall_time is not None else 0.0),
+                    floor_seconds=DISPATCH_FLOOR_SECONDS, grace_seconds=FINALIZE_GRACE_SECONDS):
                     break
                 if pass_index:
                     await adapter.reap_unclosed_sessions()
                     discovered = await _discover_with_retry(adapter)
-                pass_cases = select_cases(discovered, solved_cases)
+                pass_cases, _ = select_cases(discovered, solved_cases)
                 if not pass_cases:
                     break
                 attempts = _attempt_counts(runs_root, pass_cases[0].benchmark)
-                ordered = _client.call("tsec.order_pass", {
-                    "cases": [case.model_dump(mode="json") for case in pass_cases],
-                    "pass_index": pass_index, "attempts": attempts,
-                })
+                ordered = _call("tsec.order_pass",
+                    cases=[case.model_dump(mode="json") for case in pass_cases],
+                    pass_index=pass_index, attempts=attempts)
                 pass_cases = [BenchmarkCase.model_validate(item) for item in ordered]
                 pass_seed = seed + pass_index * 10_000
                 if concurrency == 1:
@@ -3321,23 +2410,17 @@ async def run_tsec_challenges(
                     dispatch_closed = False
                     for index, case in enumerate(pass_cases):
                         if dispatch_closed:
-                            failures.append(dict(_client.call("sweep.case_failure", {
-                                "case_id": case.id, "kind": "dispatch_aborted",
-                                "error_type": None,
-                            })))
-                            pass_results.append(case_result(
-                                case.id, "skipped",
-                                "dispatch aborted after a platform failure",
-                            ))
+                            failures.append(dict(_call("sweep.case_failure",
+                                case_id=case.id, kind="dispatch_aborted", error_type=None)))
+                            pass_results.append(case_result(case.id, "skipped",
+                                "dispatch aborted after a platform failure"))
                             continue
                         pass_results.append(await _run_case(index, case, pass_seed))
                         if platform_failure is not None:
                             dispatch_closed = True
                 else:
-                    pass_results = list(await asyncio.gather(*(
-                        _run_case(index, case, pass_seed)
-                        for index, case in enumerate(pass_cases)
-                    )))
+                    pass_results = list(await asyncio.gather(*( _run_case(index, case, pass_seed)
+                        for index, case in enumerate(pass_cases))))
                 results.extend(pass_results)
                 for case_result_item in pass_results:
                     case_id = (case_result_item.get("benchmark") or {}).get("challenge")
@@ -3347,16 +2430,11 @@ async def run_tsec_challenges(
                     emit_summary(platform_failure)
                     raise platform_failure
                 completed_now = sum(1 for item in pass_results if item.get("success"))
-                typer.echo(
-                    f"[tsec] pass {pass_index + 1}/{max_passes}: "
-                    f"{len(pass_cases)} cases, {completed_now} newly completed", err=True,
-                )
+                typer.echo(_call("sweep.pass_message", pass_index=pass_index,
+                    max_passes=max_passes, cases=len(pass_cases), completed=completed_now), err=True)
                 if completed_now == 0:
                     zero_score_passes += 1
-                    typer.echo(
-                        f"[tsec] scoreless pass {zero_score_passes}; "
-                        "continuing the endgame", err=True,
-                    )
+                    typer.echo(_call("sweep.scoreless_message", count=zero_score_passes), err=True)
                 else:
                     zero_score_passes = 0
     except TSecPlatformError as exc:
@@ -3365,15 +2443,12 @@ async def run_tsec_challenges(
     except Exception as exc:
         kind = _tsec_classify_platform_failure(exc)
         if kind in _SWEEP_FATAL_KINDS:
-            platform_error = TSecPlatformError(
-                kind=kind, detail=_platform_error_detail(exc)
-            )
+            platform_error = TSecPlatformError(kind=kind, detail=_platform_error_detail(exc))
             emit_summary(platform_error)
             raise platform_error from exc
         if _is_sdk_error(exc, "VpnCheckError"):
             raise TSecAdapterError(
-                f"TSec VPN preflight failed: {getattr(exc, 'message', str(exc))}"
-            ) from exc
+                f"TSec VPN preflight failed: {getattr(exc, 'message', str(exc))}") from exc
         raise
     emit_summary(None)
     return results
@@ -3415,8 +2490,7 @@ def _install_benchmark_compat_modules() -> None:
     _submodules = {
         "arena_adapter": {}, "arena_client": {"classify_platform_failure": _arena_classify_platform_failure},
         "arena_runner": {}, "base": {}, "core_arena": {}, "core_session": {}, "protocol": {},
-        "runner": {}, "tsec_adapter": _tsec_overrides, "tsec_client": _tsec_overrides,
-    }
+        "runner": {}, "tsec_adapter": _tsec_overrides, "tsec_client": _tsec_overrides, }
     for _name, _overrides in _submodules.items():
         _proxy = _CompatModule(f"{__name__}.{_name}", _compat_module, _overrides)
         _compat_sys.modules[f"{__name__}.{_name}"] = _proxy
