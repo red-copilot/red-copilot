@@ -36,6 +36,26 @@ def test_typescript_bundles_match_the_source_manifest() -> None:
         assert _sha(path) == digest, f"stale built bundle: {reference}; run npm run build"
 
 
+def test_typescript_manifest_files_are_tracked_by_git() -> None:
+    if not (ROOT / ".git").exists():
+        pytest.skip("git checkout metadata is not present")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    expected = sorted({*manifest["sources"], *manifest["bundles"]})
+    listed = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    tracked = set(listed.stdout.split("\0"))
+    missing = [path for path in expected if path not in tracked]
+    assert not missing, "TypeScript sources/bundles are not tracked by git:\n" + "\n".join(
+        missing
+    )
+
+
 def _report(directory: Path) -> subprocess.CompletedProcess[str]:
     node = shutil.which("node")
     if node is None:
