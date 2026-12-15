@@ -1,21 +1,37 @@
+"""Compatibility adapter over the TypeScript agent contract engine."""
+
 from __future__ import annotations
+
+from .ts_runtime import RpcClient
 
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .agent_workspace import (
     prepare_agent_task_view,
     prepare_agent_workspace_for_container,
 )
 from .budget import UsageMetrics
-from .models import AgentSpec, TaskSpec, _is_reserved_credential_env
+from .models import AgentSpec, TaskSpec
 from .trace import TraceRecorder
+
+_ENGINE = Path(__file__).resolve().with_name("agent") / "engine.mjs"
 
 
 class AgentError(RuntimeError):
     pass
+
+
+_client = RpcClient(
+    _ENGINE, label="agent", errors={"AgentError": AgentError}
+)
+
+
+def _call(op: str, args: dict[str, Any] | None = None) -> Any:
+    return _client.call(op, args)
 
 
 # Agent-authored typed solver events (``action.intent``, ``world.observe``, ...).
@@ -39,28 +55,18 @@ def task_environment(
 ) -> dict[str, str]:
     """Canonical ``HARNESS_*`` task contract for the container Pi Agent."""
 
-    run_root = Path(run_dir)
-    environment = {
-        "HARNESS_TASK_ID": task.id,
-        "HARNESS_TASK_DIR": str(task_dir),
-        "HARNESS_RUN_DIR": str(run_root),
-        "HARNESS_OBJECTIVE": task.objective.description,
-        "HARNESS_ENV_PROJECT": environment_project or "",
-        "HARNESS_EVENT_FILE": str(run_root / AGENT_EVENT_FILE),
-        "HARNESS_WORLD_INBOX": str(run_root / "world.inbox.jsonl"),
-        "HARNESS_WORLD_CONTEXT": str(run_root / "world.context.txt"),
-        "HARNESS_SUBMISSION_INBOX": str(run_root / "submission.inbox.jsonl"),
-        "HARNESS_FEEDBACK_FILE": str(run_root / "agent.feedback.jsonl"),
-        "HARNESS_SUMMARY_FILE": str(run_root / "agent.summary.md"),
-        "HARNESS_PROGRESS_FILE": str(run_root / "progress.json"),
-        "HARNESS_NOTES_DIR": str(run_root / "notes"),
-        "HARNESS_KNOWLEDGE_DIRS": ":".join(knowledge_dirs),
-        "HARNESS_NETWORK_PROFILE": network_profile,
-        "HARNESS_SEED": str(seed),
-    }
-    if shared_findings_file:
-        environment["HARNESS_SHARED_FINDINGS"] = shared_findings_file
-    return environment
+    result = _call("task_environment", {
+        "task_id": task.id,
+        "objective": task.objective.description,
+        "task_dir": str(task_dir),
+        "run_dir": str(Path(run_dir)),
+        "environment_project": environment_project,
+        "seed": seed,
+        "network_profile": network_profile,
+        "knowledge_dirs": list(knowledge_dirs),
+        "shared_findings_file": shared_findings_file,
+    })
+    return {str(key): str(value) for key, value in result.items()}
 
 
 def plan_knowledge_mounts(
@@ -73,29 +79,20 @@ def plan_knowledge_mounts(
     Fail closed: a declared root that is not a readable directory aborts the run
     instead of silently starting an Agent with no knowledge.
     """
-    mounts: list[tuple[Path, str]] = []
-    used: set[str] = set()
-    for index, entry in enumerate(roots):
-        path = Path(entry)
-        if not path.is_dir():
-            raise AgentError(f"knowledge root is not a directory: {entry}")
-        name = path.name or f"root-{index}"
-        while name in used:
-            name = f"{name}-{index}"
-        used.add(name)
-        mounts.append((path, f"{container_root}/{name}"))
-    return mounts
+
+    mounts = _call("plan_knowledge_mounts", {
+        "roots": list(roots), "container_root": container_root,
+    })
+    return [(Path(entry), str(container_path)) for entry, container_path in mounts]
 
 
 def gateway_environment(gateway_url: str, gateway_token: str) -> dict[str, str]:
     """Environment that routes an Agent's model traffic through the Harness Gateway."""
 
-    return {
-        "HARNESS_GATEWAY_URL": gateway_url,
-        "HARNESS_GATEWAY_TOKEN": gateway_token,
-        "OPENAI_BASE_URL": f"{gateway_url}/v1",
-        "OPENAI_API_KEY": gateway_token,
-    }
+    result = _call("gateway_environment", {
+        "gateway_url": gateway_url, "gateway_token": gateway_token,
+    })
+    return {str(key): str(value) for key, value in result.items()}
 
 
 @dataclass(frozen=True)
@@ -138,100 +135,54 @@ def build_container_command(
 ) -> list[str]:
     """Build the hardened Docker command for the container Pi Agent."""
 
-    from .network_policy import proxy_environment_overrides, reject_agent_proxy_env
-
     reserved = frozenset(spec.env) if reserved_env_names is None else reserved_env_names
-    if any(_is_reserved_credential_env(key) for key in reserved):
-        raise AgentError(
-            "container Agent cannot receive reserved credential environment variables"
-        )
-    reject_agent_proxy_env(spec.network_profile, set(reserved))
+    _call("validate_container_request", {
+        "reserved": list(reserved), "network_profile": spec.network_profile,
+    })
     agent_task_dir = agent_task_dir or prepare_agent_task_view(
-        task_dir=task_dir,
-        run_root=run_dir.parent,
+        task_dir=task_dir, run_root=run_dir.parent,
         verifier_entrypoint=task.verification.entrypoint,
     )
     container_uid, container_gid = prepare_agent_workspace_for_container(run_dir)
-    command = [
-        "docker",
-        "create",
-        "--rm",
-        "--pull=never",
-        "--name",
-        container_name,
-        "--user",
-        f"{container_uid}:{container_gid}",
-        *hardened_docker_flags(
-            pids_limit=limits.pids,
-            memory=limits.memory,
-            cpus=limits.cpus,
-            tmpfs=limits.tmpfs,
+    available = {key: os.environ[key] for key in env_passthrough if key in os.environ}
+    result = _call("build_container_command", {
+        "task_id": task.id,
+        "objective": task.objective.description,
+        "agent_task_dir": str(agent_task_dir),
+        "run_dir": str(run_dir),
+        "container_name": container_name,
+        "network": network,
+        "user": f"{container_uid}:{container_gid}",
+        "runtime": spec.runtime,
+        "network_profile": spec.network_profile,
+        "environment_project": environment_project,
+        "seed": seed,
+        "gateway_url": gateway_url,
+        "gateway_token": gateway_token,
+        "host_gateway": host_gateway,
+        "spec_env": [[key, value] for key, value in spec.env.items()],
+        "knowledge": list(spec.knowledge),
+        "extra_mounts": [
+            [str(Path(host)), str(target)] for host, target in extra_mounts
+        ],
+        "shared_findings_dir": (
+            None if shared_findings_dir is None else str(Path(shared_findings_dir))
         ),
-        "--network",
-        network,
-    ]
-    if spec.runtime:
-        command.extend(["--runtime", spec.runtime])
-    for capability in (*ROOT_AGENT_CAPABILITIES, *extra_cap_add):
-        command.extend(["--cap-add", capability])
-    if host_gateway:
-        command.extend(["--add-host", "host.docker.internal:host-gateway"])
-    command.extend(
-        [
-            "-v",
-            f"{agent_task_dir.resolve()}:/task:ro",
-            "-v",
-            f"{run_dir.resolve()}:/run/harness:rw",
-        ]
-    )
-    for host_path, container_path in extra_mounts:
-        mount_source = Path(host_path)
-        if mount_source.is_symlink() or not mount_source.is_dir():
-            raise AgentError("extra container mount must be a real directory")
-        if not container_path.startswith("/"):
-            raise AgentError("extra container mount target must be absolute")
-        command.extend(["-v", f"{mount_source.resolve()}:{container_path}:rw"])
-    shared_findings_file: str | None = None
-    if shared_findings_dir is not None:
-        shared_root = Path(shared_findings_dir)
-        if shared_root.is_symlink() or not shared_root.is_dir():
-            raise AgentError("shared findings directory must be a real directory")
-        prepare_agent_workspace_for_container(shared_root)
-        command.extend(["-v", f"{shared_root.resolve()}:{SHARED_FINDINGS_CONTAINER_DIR}:rw"])
-        shared_findings_file = SHARED_FINDINGS_CONTAINER_FILE
-    knowledge_mounts = plan_knowledge_mounts(spec.knowledge)
-    for host_path, container_path in knowledge_mounts:
-        command.extend(["-v", f"{host_path.resolve()}:{container_path}:ro"])
-    command.extend(["-w", workdir])
-
-    environment = task_environment(
-        task,
-        task_dir="/task",
-        run_dir="/run/harness",
-        environment_project=environment_project,
-        seed=seed,
-        network_profile=spec.network_profile,
-        knowledge_dirs=[container_path for _, container_path in knowledge_mounts],
-        shared_findings_file=shared_findings_file,
-    )
-    if extra_env:
-        environment.update(extra_env)
-    gateway_enabled = bool(gateway_url and gateway_token)
-    if gateway_enabled:
-        environment.update(gateway_environment(str(gateway_url), str(gateway_token)))
-    environment.update(spec.env)
-    if not gateway_enabled:
-        for key in env_passthrough:
-            if key not in os.environ:
-                raise AgentError(f"requested Pi environment variable is missing: {key}")
-            environment[key] = os.environ[key]
-    for key, value in environment.items():
-        command.extend(["-e", f"{key}={value}"])
-    command.extend(proxy_environment_overrides(spec.network_profile))
-    if interactive:
-        command.append("-i")
-    command.extend(image_command)
-    return command
+        "workdir": workdir,
+        "limits": {
+            "pids": limits.pids, "memory": limits.memory,
+            "cpus": limits.cpus, "tmpfs": list(limits.tmpfs),
+        },
+        "extra_cap_add": list(extra_cap_add),
+        "extra_env": None if not extra_env else [list(item) for item in extra_env.items()],
+        "env_passthrough": list(env_passthrough),
+        "os_env": available,
+        "interactive": interactive,
+        "image_command": list(image_command),
+    })
+    if result["shared_findings_dir"] is not None and shared_findings_dir is not None:
+        prepare_agent_workspace_for_container(Path(shared_findings_dir))
+    return [str(part) for part in result["command"]]
 
 
 @dataclass
@@ -285,22 +236,10 @@ def hardened_docker_flags(
 ) -> list[str]:
     """Shared hardening prefix for every container the Harness launches."""
 
-    flags = [
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--pids-limit",
-        str(pids_limit),
-        "--memory",
-        memory,
-        "--cpus",
-        cpus,
-    ]
-    for mount in tmpfs:
-        flags.extend(["--tmpfs", mount])
-    return flags
+    flags = _call("hardened_docker_flags", {
+        "pids_limit": pids_limit, "memory": memory, "cpus": cpus, "tmpfs": list(tmpfs),
+    })
+    return [str(flag) for flag in flags]
 
 
 def build_agent_adapter(spec: AgentSpec, *, trace: TraceRecorder):

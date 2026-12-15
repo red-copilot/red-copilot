@@ -5,16 +5,6 @@ import {join, relative, sep} from "node:path";
 
 const root = process.cwd();
 const sourceRoot = join(root, "src", "harness");
-const bundles = [
-  "src/harness/integrity/engine.mjs",
-  "src/harness/offline/engine.mjs",
-  "examples/offline-ctf/agent.mjs",
-  "src/harness/hosted/agent.mjs",
-  "src/harness/core/engine.mjs",
-  "src/harness/world/engine.mjs",
-  "src/harness/runtime/engine.mjs",
-  "src/harness/benchmark/engine.mjs",
-];
 
 function walk(dir) {
   const out = [];
@@ -25,6 +15,13 @@ function walk(dir) {
   }
   return out;
 }
+
+const bundles = [
+  ...walk(sourceRoot)
+    .filter((path) => path.endsWith("/engine.mjs") || path.endsWith("/hosted/agent.mjs"))
+    .map((path) => relative(root, path).split(sep).join("/")),
+  "examples/offline-ctf/agent.mjs",
+].sort();
 
 function sha(path) {
   return createHash("sha256").update(readFileSync(path)).digest("hex");

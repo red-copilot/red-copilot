@@ -112,3 +112,13 @@ RCE/host-escape evidence is from the agentic red-team audit it cites (arXiv:2606
 
 **Non-goals:** arbitrary unsandboxed host execution as a default, dynamic tool downloads in offline competition runs, schema-ing the Harness-normalized `tool.*`/`model.*` streams, multi-agent session contracts.
 
+### Execution-boundary TypeScript core · 2026-12-15
+
+Agent container command/environment/mount decisions (`agent/`), verifier sandbox/Docker/result
+logic (`verifier/`), workspace layout/manifest/seed validation (`agent_workspace/`), Pi event
+normalization and prompt/argv assembly (`pi_adapter/`), plus output extraction, hints, network
+policy, gateway policy, solver policy and typed-event validation now run in TypeScript engines;
+the Python modules are thin JSON-lines adapters over the shared `ts_runtime.py` bridge. The
+`shutil.which` test seams remain in Python, while engine process lookup avoids that monkeypatched
+seam so unrelated engines remain order-independent. Evidence: `tests/agent/`, `tests/pi_adapter/`,
+`tests/policies/`, `tests/audit/`; full TS 309 tests / 97.00% lines, full Python 772 passed.

@@ -6,6 +6,8 @@ pure rules move to src/harness/benchmark/*.mts.
 """
 from __future__ import annotations
 
+from .ts_runtime import node_executable
+
 import atexit
 import subprocess
 import threading
@@ -73,7 +75,7 @@ class _Rpc:
     def _start(self) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process
-        node = shutil.which("node")
+        node = node_executable()
         if node is None:
             raise _EngineError("Node.js is required for the benchmark core")
         if not _BENCHMARK_ENGINE.is_file():

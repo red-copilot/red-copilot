@@ -29,7 +29,7 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run build
 ```
 
-提交或合并前运行 `npm run check`，并确认八个构建入口（离线、完整性、CTF、托管驱动、核心、世界、运行时、基准）与源码一致：
+提交或合并前运行 `npm run check`，并确认十九个预编译入口（清单见 `src/harness/typescript-sources.json`）与源码一致：
 
 ```sh
 git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs \

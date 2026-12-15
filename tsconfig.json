@@ -19,19 +19,8 @@
     "verbatimModuleSyntax": true
   },
   "include": [
-    "src/harness/integrity/**/*.mts",
-    "tests/integrity/**/*.mts",
-    "src/harness/offline/**/*.mts",
-    "tests/offline/**/*.mts",
-    "src/harness/hosted/**/*.mts",
-    "tests/hosted/**/*.mts",
-    "src/harness/core/**/*.mts",
-    "tests/core/**/*.mts",
-    "src/harness/world/**/*.mts",
-    "tests/world/**/*.mts",
-    "src/harness/runtime/**/*.mts",
-    "tests/runtime/**/*.mts",
-    "src/harness/benchmark/**/*.mts",
-    "tests/benchmark/**/*.mts"
+    "src/harness/**/*.mts",
+    "tests/**/*.mts",
+    "examples/offline-ctf/**/*.mts"
   ]
 }

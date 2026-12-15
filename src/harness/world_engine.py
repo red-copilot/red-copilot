@@ -8,9 +8,10 @@ callers; all ranking and rendering decisions are made by the TypeScript engine.
 
 from __future__ import annotations
 
+from .ts_runtime import node_executable
+
 import atexit
 import json
-import shutil
 import subprocess
 import threading
 from typing import Any, Iterable, Mapping
@@ -93,7 +94,7 @@ class _Rpc:
     def _start(self) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process
-        node = shutil.which("node")
+        node = node_executable()
         if node is None:
             raise _EngineError("Node.js is required for the World core")
         if not __import__("pathlib").Path(_ENGINE).is_file():

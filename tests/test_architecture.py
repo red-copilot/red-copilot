@@ -61,6 +61,7 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.solver_loop",
         "harness.solver_policy",
         "harness.trace",
+        "harness.ts_runtime",
         "harness.verification",
         "harness.world",
         "harness.world.context",

@@ -6,16 +6,41 @@ or an explicitly configured provider-refusal ceiling - never because the
 Harness inferred that the Agent was repeating itself, making no progress, or
 using a tool too slowly. Refusal counting observes the provider, not the task.
 
-The law itself has exactly one implementation: :func:`harness.core.law.stop_decision`.
-This module is the solver-facing adapter that keeps the historical
-``SolverDecision`` shape and reason strings.
+The stop law and its solver-facing reason mapping live in
+``harness/solver_policy/*.mts`` and are bundled to
+``harness/solver_policy/engine.mjs``. This module keeps the historical Python
+enum/record shape and fail-closed ``ValueError`` surface.
 """
 from __future__ import annotations
 
+from .ts_runtime import RpcClient
+
+import math
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from typing import Any
 
-from .core import Bounds, SolverAction as CoreAction, stop_decision
+_ENGINE = Path(__file__).resolve().with_name("solver_policy") / "engine.mjs"
+
+
+_client = RpcClient(_ENGINE, label="solver policy")
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, float):
+        if math.isnan(value):
+            return {"$float": "nan"}
+        if math.isinf(value):
+            return {"$float": "inf" if value > 0 else "-inf"}
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    return value
+
+
 
 
 class SolverAction(StrEnum):
@@ -29,8 +54,7 @@ class SolverDecision:
     reason: str
 
 
-# The core law names "continue" as ``within_bounds``; the solver loop has always
-# emitted ``no_control_action_required`` in its trace and tests.
+# Kept for callers that imported the historical alias table.
 _REASON_ALIASES = {"within_bounds": "no_control_action_required"}
 
 
@@ -42,17 +66,18 @@ def decide_solver_action(
 ) -> SolverDecision:
     """Return the externally bounded stop decision.
 
-    Invalid input fails closed in the core law (``ValueError``), exactly as this
-    function used to.
+    Invalid input fails closed in the TypeScript law (``ValueError``), exactly
+    as this function used to.
     """
-    decision = stop_decision(
-        Bounds(
-            remaining_budget_fraction=remaining_budget_fraction,
-            consecutive_refusals=consecutive_refusals,
-            max_consecutive_refusals=max_consecutive_refusals,
-        )
+    result = _client.call(
+        "decide",
+        _jsonable(
+            {
+                "remaining_budget_fraction": remaining_budget_fraction,
+                "consecutive_refusals": consecutive_refusals,
+                "max_consecutive_refusals": max_consecutive_refusals,
+            }
+        ),
     )
-    action = (
-        SolverAction.STOP if decision.action is CoreAction.STOP else SolverAction.CONTINUE
-    )
-    return SolverDecision(action, _REASON_ALIASES.get(decision.reason, decision.reason))
+    action = SolverAction.STOP if result["action"] == "stop" else SolverAction.CONTINUE
+    return SolverDecision(action, str(result["reason"]))

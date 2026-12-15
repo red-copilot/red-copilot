@@ -250,3 +250,15 @@ pytest reports 772 passed / 80.51% coverage. The source/bundle manifest now
 tracks eight prebuilt TypeScript entries. Top-level Python and the benchmark
 adapter body remain the next migration slices; `.github` workflow update still
 awaits a token with workflow write scope.
+
+### QA-04 follow-up · 2026-12-15 (Top-level execution/policy TypeScript core)
+
+Audit, agent/verifier command policies, agent workspace rules, Pi event/config normalization,
+extraction, hints, network policy, gateway policy, solver policy and typed-agent-event validation
+moved into eleven TypeScript engines under `src/harness/` with thin RPC adapters over
+`src/harness/ts_runtime.py`. All Python modules stay import-compatible. `npm run check` runs 309
+TypeScript tests (294 passed, 15 namespace skips); `npm run test:coverage` reports 97.00% line
+coverage (gate 95%). Full Python suite: 772 passed, coverage 79.93% (floor 78%); ruff/mypy and the
+architecture/docs/metrics gates pass. Package source is 111 TS files / 19,643 lines versus 43 Python
+files / 17,675 lines (52.64% TypeScript). Remaining Python: async orchestration (`orchestrator.py`,
+`solver_loop.py`, `pi_container.py`, `gateway.py`, `cli.py`) and compatibility adapters.

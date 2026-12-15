@@ -1,4 +1,13 @@
+"""Operator hints inbox: line validation and repair decisions live in TS.
+
+Parsing, validation, bounding, ids and newline-repair decisions live in
+``harness/hints/*.mts`` bundled to ``harness/hints/engine.mjs``. This module
+keeps the Python file I/O, ``JsonlCursor`` truncation behavior and frozen
+``HintRecord`` shape.
+"""
 from __future__ import annotations
+
+from .ts_runtime import RpcClient
 
 import json
 from dataclasses import dataclass
@@ -12,6 +21,13 @@ MAX_HINT_TEXT_CHARS = 16_000
 MAX_HINT_LINE_BYTES = 256 * 1024
 # One poll reads a bounded chunk; the cursor drains the rest on later polls.
 MAX_POLL_CHUNK_BYTES = 1024 * 1024
+
+_ENGINE = Path(__file__).resolve().with_name("hints") / "engine.mjs"
+
+
+_client = RpcClient(_ENGINE, label="hints")
+
+
 
 
 @dataclass(frozen=True)
@@ -38,13 +54,23 @@ def append_hint(run_dir: Path, text: str) -> HintRecord:
                 if not line.endswith("\n"):
                     needs_leading_newline = True
                 line_count += 1
+    plan = _client.call(
+        "append_plan",
+        {
+            "line_count": line_count,
+            "missing_trailing_newline": needs_leading_newline,
+            "text": text,
+            "created_at": datetime.now(UTC).isoformat(),
+        },
+    )
+    payload = plan["record"]
     record = HintRecord(
-        id=f"hint_{line_count + 1:04d}",
-        text=text.strip()[:MAX_HINT_TEXT_CHARS],
-        created_at=datetime.now(UTC).isoformat(),
+        id=str(payload["id"]),
+        text=str(payload["text"]),
+        created_at=str(payload["created_at"]),
     )
     with open_regular_file(path, "a") as handle:
-        if needs_leading_newline:
+        if plan.get("leading_newline"):
             # A hand-edited file may lack the final newline; without this the
             # next record would be concatenated onto a corrupt partial line.
             handle.write("\n")
@@ -63,27 +89,19 @@ class HintCursor(JsonlCursor):
         self.line_number = 0
 
     def poll(self) -> list[HintRecord]:
-        hints: list[HintRecord] = []
-        for line in self._lines(MAX_POLL_CHUNK_BYTES, MAX_HINT_LINE_BYTES):
-            self.line_number += 1
-            raw = line.strip()
-            if not raw or len(raw) > MAX_HINT_LINE_BYTES:
-                continue
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(payload, dict):
-                continue
-            text_value = payload.get("text")
-            if not isinstance(text_value, str) or not text_value.strip():
-                continue
-            identifier = str(payload.get("id") or f"hint_{self.line_number:04d}")
-            hints.append(
-                HintRecord(
-                    id=identifier[:64],
-                    text=text_value[:MAX_HINT_TEXT_CHARS],
-                    created_at=str(payload.get("created_at") or ""),
-                )
+        parsed = _client.call(
+            "parse_lines",
+            {
+                "lines": list(self._lines(MAX_POLL_CHUNK_BYTES, MAX_HINT_LINE_BYTES)),
+                "start_line": self.line_number,
+            },
+        )
+        self.line_number = int(parsed["line_number"])
+        return [
+            HintRecord(
+                id=str(item["id"]),
+                text=str(item["text"]),
+                created_at=str(item["created_at"]),
             )
-        return hints
+            for item in parsed["records"]
+        ]

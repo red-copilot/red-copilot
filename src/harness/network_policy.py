@@ -1,9 +1,17 @@
-"""Enforced container network profile requirements."""
+"""Enforced container network profile requirements.
+
+All profile, proxy-variable and Docker-inspect validation decisions live in
+``harness/network_policy/*.mts`` and are bundled to
+``harness/network_policy/engine.mjs``. This module keeps the Python dataclass
+and the ``subprocess.run`` monkeypatch seam used by container tests.
+"""
 from __future__ import annotations
 
-import re
+from .ts_runtime import EngineError, RpcClient
+
 import subprocess
 from dataclasses import dataclass
+from pathlib import Path
 
 from .agent import AgentError
 from .models import AgentSpec
@@ -22,18 +30,37 @@ PROXY_ENV_NAMES = (
     "all_proxy",
 )
 
+_ENGINE = Path(__file__).resolve().with_name("network_policy") / "engine.mjs"
+
+
+_client = RpcClient(_ENGINE, label="network policy", errors={"AgentError": AgentError})
+
+
+
 
 def reject_agent_proxy_env(profile: str, names: set[str]) -> None:
-    proxy_names = {name.lower() for name in PROXY_ENV_NAMES}
-    if profile in STRICT_PROFILES and any(name.lower() in proxy_names for name in names):
-        raise AgentError("strict network profiles cannot pass Agent-configured proxy variables")
+    _client.call(
+        "reject_proxy_env",
+        {
+            "profile": profile,
+            "names": sorted(names),
+            "strict_profiles": sorted(STRICT_PROFILES),
+            "proxy_env_names": list(PROXY_ENV_NAMES),
+        },
+    )
 
 
 def proxy_environment_overrides(profile: str) -> list[str]:
     """Clear Docker CLI proxy injection when a strict network profile is active."""
-    if profile not in STRICT_PROFILES:
-        return []
-    return [argument for name in PROXY_ENV_NAMES for argument in ("-e", f"{name}=")]
+    result = _client.call(
+        "proxy_overrides",
+        {
+            "profile": profile,
+            "strict_profiles": sorted(STRICT_PROFILES),
+            "proxy_env_names": list(PROXY_ENV_NAMES),
+        },
+    )
+    return [str(item) for item in result]
 
 
 @dataclass(frozen=True)
@@ -44,10 +71,9 @@ class EnforcedNetworks:
     environment: str | None = None
 
 
-def _require_internal_network(name: str, *, purpose: str) -> str:
-    """Validate a network and return its immutable Docker ID, not its mutable name."""
+def _run_docker_inspect(name: str, purpose: str) -> subprocess.CompletedProcess[str]:
     try:
-        inspected = subprocess.run(
+        return subprocess.run(
             ["docker", "network", "inspect", "--format", "{{.Id}} {{.Internal}}", name],
             capture_output=True,
             text=True,
@@ -56,17 +82,22 @@ def _require_internal_network(name: str, *, purpose: str) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise AgentError(f"cannot verify internal Docker network for {purpose}") from exc
-    fields = inspected.stdout.split()
-    if (
-        inspected.returncode != 0
-        or len(fields) != 2
-        or re.fullmatch(r"[0-9a-fA-F]{64}", fields[0]) is None
-        or fields[1].lower() != "true"
-    ):
-        raise AgentError(
-            f"{purpose} requires Docker network {name!r} to have Internal=true"
+
+
+def _require_internal_network(name: str, *, purpose: str) -> str:
+    """Validate a network and return its immutable Docker ID, not its mutable name."""
+    inspected = _run_docker_inspect(name, purpose)
+    return str(
+        _client.call(
+            "validate_inspect",
+            {
+                "name": name,
+                "purpose": purpose,
+                "returncode": inspected.returncode,
+                "stdout": inspected.stdout,
+            },
         )
-    return fields[0]
+    )
 
 
 def enforced_network(
@@ -82,21 +113,44 @@ def enforced_network(
     ``benchmark-only`` remains a legacy, advisory alias for compatibility and
     must not be treated as isolation.
     """
-    profile = spec.network_profile
-    if profile not in STRICT_PROFILES:
+    plan = _client.call(
+        "plan",
+        {
+            "profile": spec.network_profile,
+            "environment_network": environment_network,
+            "gateway_enabled": gateway_enabled,
+            "strict_profiles": sorted(STRICT_PROFILES),
+        },
+    )
+    kind = plan.get("kind")
+    if kind == "advisory":
         return None
-
-    if profile in {"offline", "fully-offline"}:
-        if gateway_enabled:
-            raise AgentError("fully-offline networking is incompatible with Gateway access")
-        return EnforcedNetworks(primary="none")
-
-    if profile == "target-only":
-        if not environment_network:
-            raise AgentError("network profile 'target-only' requires an environment network")
-        environment_id = _require_internal_network(environment_network, purpose=profile)
-        if gateway_enabled:
-            raise AgentError("target-only networking is incompatible with Gateway access")
-        return EnforcedNetworks(primary=environment_id, environment=environment_id)
-
-    raise AgentError(f"unsupported strict network profile: {profile}")
+    if kind == "networks":
+        return EnforcedNetworks(
+            primary=str(plan["primary"]),
+            environment=(
+                None
+                if plan.get("environment") is None
+                else str(plan["environment"])
+            ),
+        )
+    if kind == "inspect":
+        environment_id = _require_internal_network(
+            str(plan["network"]), purpose=str(plan["purpose"])
+        )
+        result = _client.call(
+            "finish_target_only",
+            {
+                "environment_id": environment_id,
+                "gateway_enabled": gateway_enabled,
+            },
+        )
+        return EnforcedNetworks(
+            primary=str(result["primary"]),
+            environment=(
+                None
+                if result.get("environment") is None
+                else str(result["environment"])
+            ),
+        )
+    raise EngineError(f"unknown network enforcement plan: {kind!r}")

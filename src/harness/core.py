@@ -9,10 +9,11 @@ ledger, effect, evidence or stop-law logic of its own.
 
 from __future__ import annotations
 
+from .ts_runtime import node_executable
+
 import atexit
 import json
 import math
-import shutil
 import subprocess
 import threading
 import time
@@ -108,7 +109,7 @@ class _Rpc:
     def _start(self) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process
-        node = shutil.which("node")
+        node = node_executable()
         if node is None:
             raise CoreError("Node.js is required for harness.core")
         if not _ENGINE.is_file():

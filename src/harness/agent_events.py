@@ -6,13 +6,26 @@ this registry, so the wire contract, the tests and the docs cannot drift
 apart. Payloads are untrusted input: unknown keys are ignored (the previous
 behavior read only known keys), but known keys must have the right type -
 malformed events fail closed into ``aci.feedback`` instead of being coerced.
+
+The pydantic classes remain the authoritative Python contract; payload
+normalization, defaults and schema checks are computed by the TypeScript event
+engine in ``harness/agent_events/*.mts`` bundled to ``engine.mjs``.
 """
 from __future__ import annotations
 
-import uuid
+from .ts_runtime import RpcClient, SerializationError
+
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+_ENGINE = Path(__file__).resolve().with_name("agent_events") / "engine.mjs"
+
+
+_client = RpcClient(_ENGINE, label="agent events")
+
+
 
 
 class _TypedEventPayload(BaseModel):
@@ -20,7 +33,7 @@ class _TypedEventPayload(BaseModel):
 
 
 def _new_action_id() -> str:
-    return f"action_{uuid.uuid4().hex}"
+    return str(_client.call("new_action_id"))
 
 
 class ActionIntentPayload(_TypedEventPayload):
@@ -97,7 +110,24 @@ def validate_typed_event(event_type: str, data: dict[str, Any]) -> _TypedEventPa
     Raises ``pydantic.ValidationError`` (a ``ValueError``) on malformed input,
     which the solver loop already maps to a rejected ``aci.feedback``.
     """
-    schema = TYPED_EVENT_SCHEMAS.get(event_type)
-    if schema is None:
-        raise KeyError(f"no schema registered for typed event: {event_type}")
+    try:
+        result = _client.call(
+            "validate_typed_event",
+            {"event_type": event_type, "data": data},
+        )
+    except SerializationError:
+        # Let pydantic produce its exact ValidationError for payloads the JSON
+        # engine transport cannot carry (NaN, custom objects, ...).
+        schema = TYPED_EVENT_SCHEMAS.get(event_type)
+        if schema is None:
+            raise KeyError(f"no schema registered for typed event: {event_type}")
+        return schema.model_validate(data)
+    if result.get("ok"):
+        schema = TYPED_EVENT_SCHEMAS[event_type]
+        return schema.model_validate(result["data"])
+    if result.get("kind") == "unknown_event":
+        raise KeyError(str(result.get("message")))
+    schema = TYPED_EVENT_SCHEMAS[event_type]
+    # Let pydantic raise its exact ValidationError (and preserve its lax
+    # coercion for inputs the strict TypeScript normalizer rejected).
     return schema.model_validate(data)

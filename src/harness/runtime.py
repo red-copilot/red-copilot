@@ -9,12 +9,13 @@ by the TypeScript engine over a local JSON-lines pipe.
 
 from __future__ import annotations
 
+from .ts_runtime import node_executable
+
 import atexit
 import json
 import logging
 import math
 import os
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -104,7 +105,7 @@ class _Rpc:
     def _start(self) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process
-        node = shutil.which("node")
+        node = node_executable()
         if node is None:
             raise _EngineError("Node.js is required for the runtime core")
         if not _ENGINE.is_file():

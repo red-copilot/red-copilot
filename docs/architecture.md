@@ -63,7 +63,12 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
   (Pi-to-core mapping, Arena/TSec parsing, targets/budgets/sweep summaries and metric folds) live in
   `benchmark/*.mts`, bundled as `benchmark/engine.mjs`; `benchmark.py` is the transitional adapter
   that keeps async orchestration, HTTP/SDK clients and the legacy submodule import aliases.
-- `agent.py`, `session.py`, `pi_*.py`: agent/session integration and infrastructure.
+- `agent/`, `verifier/`, `agent_workspace/`, `pi_adapter/`, `audit/`, `extract/`, `hints/`,
+  `network_policy/`, `policy/`, `solver_policy/`, `agent_events/`: TypeScript engines for the
+  top-level execution and policy logic, each bundled to `engine.mjs`; the historical Python
+  modules are thin RPC adapters over `ts_runtime.py`. `session.py`, `progress.py`, `trace.py`,
+  `gateway.py`, `pi_container.py`, `orchestrator.py`, `solver_loop.py` and `cli.py` still hold the
+  remaining async orchestration until their next migration slices.
 - `tool_adapter.py`: domain-neutral async tool plugin contract; concrete tools are explicitly selected by application composition and remain subject to Gateway authorization.
 - `solver_loop.py`, `solver_policy.py`: the interactive solver loop and the pure external stop
   law (budget/wall clock), which delegates to `core.law`. `action_verifier.py`: authorized action
