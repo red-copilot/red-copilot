@@ -62,6 +62,7 @@ import {
   serializeCommand,
   splitLines,
   steerCommand,
+  SESSION_RESTART_TURNS,
   Worker,
 } from "../../src/harness/hosted/worker.mts";
 import type {Entry} from "../../src/harness/hosted/util.mts";
@@ -326,6 +327,10 @@ test("piArgs enables vshell tools when the bridge is ready", () => {
 test("piArgs passes the thinking level", () => {
   const args = piArgs({MODEL_NAME: "m1", PI_THINKING: "low"});
   assert.equal(args[args.indexOf("--thinking") + 1], "low");
+  const preferred = piArgs({MODEL_NAME: "m1", ARENA_THINKING: "high", PI_THINKING: "low"});
+  assert.equal(preferred[preferred.indexOf("--thinking") + 1], "high");
+  const invalid = piArgs({MODEL_NAME: "m1", ARENA_THINKING: "bogus"});
+  assert.ok(!invalid.includes("--thinking"));
 });
 
 test("continuation stays on the assigned challenge", () => {
@@ -555,21 +560,25 @@ test("brief tells e2e to load vshell first", (t) => {
 
 test("context restart needs no waiting challenge", () => {
   const worker = new Worker(0, {unique_code: "c1"}, new FakeAgent());
-  worker.turns = 39;
+  worker.turns = SESSION_RESTART_TURNS - 1;
   assert.equal(
     handoffAction(worker, 10.0, {queuePresent: false, rotateAt: 780.0}),
     null,
   );
-  worker.turns = 40;
+  worker.turns = SESSION_RESTART_TURNS;
   assert.equal(
     handoffAction(worker, 10.0, {queuePresent: false, rotateAt: 780.0}),
     "restart",
+  );
+  assert.equal(
+    handoffAction(worker, 10.0, {queuePresent: false, rotateAt: 780.0, restartTurns: 0}),
+    null,
   );
 });
 
 test("progress resets the context restart counter", () => {
   const worker = new Worker(0, {unique_code: "c1"}, new FakeAgent());
-  worker.turns = 40;
+  worker.turns = SESSION_RESTART_TURNS;
   worker.lastProgressTurn = 0;
   assert.equal(
     handoffAction(worker, 10.0, {queuePresent: false, rotateAt: 780.0}),

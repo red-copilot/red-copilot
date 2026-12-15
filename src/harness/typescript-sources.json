@@ -13,7 +13,7 @@
     "src/harness/core/view.mts": "1d8670dc31f1ddcb5f4cbb3c6542a799cc18846fed1b6ff54496933d26b642f4",
     "src/harness/hosted/cli.mts": "c9d408d83aa2c817f56e289c2fe72892f255ac3a235930159de5df4fadbe5f76",
     "src/harness/hosted/commander.mts": "c0c17f8925e398ee228a272986de094e2dbc2e56930ce51600e0fe409cb7538f",
-    "src/harness/hosted/config.mts": "9d6b6b61ef4a2f654b00936aae43482292328dc5b191e321e4677524e2ccc82d",
+    "src/harness/hosted/config.mts": "de6db37cdd7aad540dc2c197fccb4d6cef648d9431786b6971dd4b3a66d642b3",
     "src/harness/hosted/driver.mts": "10f79431175e73b15463d672d9fdbdeca5514982a4c8767070e9dd0985b2eca2",
     "src/harness/hosted/http.mts": "bb8415c648ace53b3240e5e508f6f42ef8981a305e0d73d07d7acd4827d6da36",
     "src/harness/hosted/notes.mts": "23c02eada8809daf22eb9d74832ad8823036346a8d5e4bbe309a496a95881085",
@@ -21,7 +21,7 @@
     "src/harness/hosted/solver.mts": "54bb6a5a24bcb42e05bf253a0fc4fc93a92b3b61b2dd4f491821f9a99fa7a887",
     "src/harness/hosted/triage.mts": "28ced975349e2d99196783aaeab4619eb049a3a210deec4ea5ba1e605ce74c17",
     "src/harness/hosted/util.mts": "226d1af1ca5c25ba0127f3323505782f979f4c81106bb476b5eef0fae4721179",
-    "src/harness/hosted/worker.mts": "a3427c3716ec736c1c0a536273ceddac60822a2c6973a77620cec9f261aed68f",
+    "src/harness/hosted/worker.mts": "b8b0dc741136644791647f6f7be54f533ac0372c32ca6c3ec786bbb5b86b2e4d",
     "src/harness/integrity/accounting.mts": "785ab2b8f02e22dbf9adfd973b3f8ec9a44ce9b7d5980618dc2ed88e5a592492",
     "src/harness/integrity/audit.mts": "8678972787e5ae61ef8f785cdac1ac93c93c9f3a96ffb6cbe87db72737b56df7",
     "src/harness/integrity/cli.mts": "2e7482837ec319ee809105c6ccf7d39b3f3508a2f3d3f14496d7c11199b9a371",
@@ -44,7 +44,7 @@
     "src/harness/integrity/engine.mjs": "b89f83f3f3499f20c1521856692a39b957039797d0889369e2c1499c60cfc4ce",
     "src/harness/offline/engine.mjs": "34eb35a38d4752603c3b9e82b8eaafc38a082861625c86128a596d384f621500",
     "examples/offline-ctf/agent.mjs": "68ceffa74442e863cba1ebc47b6de64f71e1862ea7d213274fd7de63f2b1122a",
-    "src/harness/hosted/agent.mjs": "2545c467f7a1438053d5cb7eef9abe3acabafdd90380db3b4b34e48d50d925a9",
+    "src/harness/hosted/agent.mjs": "0b03db7029e2c330f22c290e11874bb8cb6d66ab3d5ffbbb69fac8d6b156c1d5",
     "src/harness/core/engine.mjs": "3a9e1c33639ea1927e0883bf31018c524bafdfe46216a7beab51f9a424952423"
   }
 }

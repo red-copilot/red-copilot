@@ -89,7 +89,9 @@ def _document_texts() -> dict[Path, str]:
 
 def _package_source() -> str:
     return "\n".join(
-        path.read_text(encoding="utf-8") for path in sorted(PACKAGE_ROOT.rglob("*.py"))
+        path.read_text(encoding="utf-8")
+        for pattern in ("*.py", "*.mts")
+        for path in sorted(PACKAGE_ROOT.rglob(pattern))
     )
 
 

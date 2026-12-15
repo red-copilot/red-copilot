@@ -166,6 +166,28 @@ partial-progress tie-break, difficulty/flag windows, fresh-candidate skip,
 rotated challenge not preempting untried ones). Effect on the next run is
 pending; the 10-minute env override is no longer needed.
 
+Thinking and context budget follow-up (2026-12-15, comparing TSecBench run
+65573 with the 95.86-scoring `CyberRadix` run 53494). The top record used
+20.7亿 tokens across 22,076 model calls (≈937k tokens/call, 68 starts/68
+closes, 96/100 flags) while our 56.51 run used 2.9亿 tokens across 5,091 calls
+(≈57k/call, 101 starts/98 closes, 53/100 flags). The 128k-vs-1M average context
+gap matched two hidden defaults in the hosted image: the custom `models.json`
+model omitted `reasoning` (Pi defaults `reasoning: false`, clamping the
+thinking level off) and omitted `contextWindow` (Pi defaults 128,000), so Pi
+compacted at ~112k tokens and our driver independently restarted the Pi session
+every 40 no-flag turns. The entrypoint now declares `reasoning: true`,
+`contextWindow: 1_000_000` and `maxTokens: 65_536` (DeepSeek V4 flash has a 1M
+context window and 384k max output), writes Pi settings with the thinking
+level (`ARENA_THINKING`, default medium, `PI_THINKING` alias) and a matching
+compaction reserve, and the driver raises `ARENA_SESSION_RESTART_TURNS` to 200
+(0 disables restarts; max two restarts). The same reasoning/context window
+metadata is written for the Harness Gateway Pi provider in `pi_adapter.py`.
+Evidence: `tests/hosted/unit.test.mts` (thinking alias/validation, restart
+default and zero-disable), `tests/test_pi_adapter.py` (gateway model metadata)
+and `tests/test_arena_hosted_driver.py` (entrypoint model config). Effect on
+the next hosted run is pending; the next run should be compared on tokens per
+call, model calls per environment, environment starts, and flags.
+
 ### BEN-12 [~] P2 — Curated third-party skill references
 Deliver: deep CTF methodology for the weak dimensions without adding tools, MCP
 servers or runtime downloads: selected MIT-licensed markdown, pinned by commit,

@@ -174,8 +174,10 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # rather than estimated; the ceiling is ratcheted down with the tree.
 # Offline contract and streaming replay follow-up: +41 lines in audit.py and
 # world/sqlite.py+reducer.py; re-measured from the tree at 20,608 lines.
+# Thinking/context follow-up: +6 lines in pi_adapter.py; re-measured at
+# 20,614 lines.
 MAX_MODULES = 62
-MAX_SRC_LINES = 20_608
+MAX_SRC_LINES = 20_614
 
 
 def _module_names() -> set[str]:

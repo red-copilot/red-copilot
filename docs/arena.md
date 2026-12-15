@@ -232,9 +232,22 @@ three-environment limit. Per challenge the driver calls
   priority tier cannot starve the rest of the set (in the 2026-12-14 TSecBench
   run, seven challenges — six 6-flag chains plus one hard task — were never
   started in four hours while eight 0-flag tasks consumed 59% of worker time);
-- restarts a worker session after `ARENA_SESSION_RESTART_TURNS` (default 40;
-  50 for pwn/e2e and hard difficulty) turns without a new flag, up to three
-  times per challenge.
+- restarts a worker session after `ARENA_SESSION_RESTART_TURNS` (default 200;
+  `max(base, 50)` for pwn/e2e and hard difficulty, and `0` disables session
+  restarts) turns without a new flag, up to two times per challenge. The old
+  40-turn default reset context far too early for a 1M-token model; Pi
+  compaction now handles context pressure instead.
+- writes the custom Pi model with `reasoning: true`, `contextWindow: 1000000`
+  and `maxTokens: 65536` by default (`MODEL_CONTEXT_WINDOW` /
+  `MODEL_MAX_TOKENS` override; `ARENA_THINKING` sets the Pi thinking level,
+  default `medium`, with `PI_THINKING` kept as an alias). DeepSeek models also
+  get `compat.thinkingFormat = "deepseek"` so a proxy base URL still sends
+  `thinking: {"type": "enabled"}` and preserves reasoning messages. Pi's built-in custom
+  model defaults are `reasoning: false` and a 128k context window, which
+  clamped thinking off and compacted early — the main gap against the top
+  TSecBench run (see `docs/roadmap/benchmark.md`, BEN-11). The compaction
+  reserve tracks `MODEL_MAX_TOKENS` so a near-limit request still has output
+  room.
 
 Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
 progress, the `start` response); per-challenge notes under

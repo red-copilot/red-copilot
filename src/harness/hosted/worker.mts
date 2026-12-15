@@ -15,7 +15,16 @@ import {
 import type {Entry} from "./util.mts";
 
 export const BASE_TOOLS = "read,bash,edit,write";
-export const SESSION_RESTART_TURNS = 40;
+const THINKING_LEVELS: ReadonlySet<string> = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+export const SESSION_RESTART_TURNS = 200;
 
 export type RpcCommand =
   | {id: string; type: "prompt"; message: string}
@@ -76,8 +85,8 @@ export function piArgs(env: NodeJS.ProcessEnv = process.env): string[] {
   } else {
     args.push("--no-mcp", "--tools", BASE_TOOLS);
   }
-  const thinking = env.PI_THINKING;
-  if (thinking) args.push("--thinking", thinking);
+  const thinking = (env.ARENA_THINKING || env.PI_THINKING || "").trim();
+  if (THINKING_LEVELS.has(thinking)) args.push("--thinking", thinking);
   return args;
 }
 
@@ -376,6 +385,7 @@ export function handoffAction<A extends WorkerAgent>(
   const restartTurns = options.restartTurns ?? SESSION_RESTART_TURNS;
   const maxRestarts = options.maxSessionRestarts ?? MAX_SESSION_RESTARTS;
   if (
+    restartTurns > 0 &&
     worker.turns - worker.lastProgressTurn >= restartTurns &&
     worker.sessionRestarts < maxRestarts
   ) {

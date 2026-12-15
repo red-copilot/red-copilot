@@ -478,8 +478,8 @@ var LIST_RETRY_SECONDS = 5;
 var MAX_RPC_LINE_BYTES = 4 * 1024 * 1024;
 var DEFAULT_ROTATE_SECONDS = 1800;
 var DEFAULT_CONCLUDE_SECONDS = 120;
-var SESSION_RESTART_TURNS = 40;
-var MAX_SESSION_RESTARTS = 3;
+var SESSION_RESTART_TURNS = 200;
+var MAX_SESSION_RESTARTS = 2;
 var SOLVER_PREFIX = "/openapi/v1";
 var MAX_SOLVER_RESPONSE_BYTES = 4 * 1024 * 1024;
 var START_RETRY_SECONDS = 5;
@@ -1412,7 +1412,16 @@ function concludePrompt(code, options) {
 import { spawn } from "node:child_process";
 import { randomUUID as randomUUID2 } from "node:crypto";
 var BASE_TOOLS = "read,bash,edit,write";
-var SESSION_RESTART_TURNS2 = 40;
+var THINKING_LEVELS = /* @__PURE__ */ new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max"
+]);
+var SESSION_RESTART_TURNS2 = 200;
 function newId(prefix) {
   return `${prefix}-${randomUUID2().replaceAll("-", "")}`;
 }
@@ -1453,8 +1462,8 @@ function piArgs(env = process.env) {
   } else {
     args.push("--no-mcp", "--tools", BASE_TOOLS);
   }
-  const thinking = env.PI_THINKING;
-  if (thinking) args.push("--thinking", thinking);
+  const thinking = (env.ARENA_THINKING || env.PI_THINKING || "").trim();
+  if (THINKING_LEVELS.has(thinking)) args.push("--thinking", thinking);
   return args;
 }
 function splitLines(buffer) {
@@ -1699,7 +1708,7 @@ function handoffAction(worker, now, options) {
   }
   const restartTurns = options.restartTurns ?? SESSION_RESTART_TURNS2;
   const maxRestarts = options.maxSessionRestarts ?? MAX_SESSION_RESTARTS;
-  if (worker.turns - worker.lastProgressTurn >= restartTurns && worker.sessionRestarts < maxRestarts) {
+  if (restartTurns > 0 && worker.turns - worker.lastProgressTurn >= restartTurns && worker.sessionRestarts < maxRestarts) {
     return "restart";
   }
   return null;

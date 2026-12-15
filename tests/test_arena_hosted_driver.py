@@ -252,6 +252,18 @@ def test_prompt_limits_shared_notes_to_the_assigned_code() -> None:
     assert "only your assigned" in prompt
 
 
+def test_entrypoint_configures_reasoning_and_the_context_window() -> None:
+    entrypoint = (HOSTED / "entrypoint.sh").read_text(encoding="utf-8")
+    assert '"reasoning": True' in entrypoint
+    assert '"contextWindow": context_window' in entrypoint
+    assert '"maxTokens": max_tokens' in entrypoint
+    assert 'MODEL_CONTEXT_WINDOW", 1_000_000' in entrypoint
+    assert '"defaultThinkingLevel"' in entrypoint
+    assert '"reserveTokens": max_tokens' in entrypoint
+    assert '"thinkingFormat": "deepseek"' in entrypoint
+    assert '"requiresReasoningContentOnAssistantMessages": True' in entrypoint
+
+
 def test_entrypoint_does_not_abandon_the_attempt_without_a_help_document() -> None:
     entrypoint = (HOSTED / "entrypoint.sh").read_text(encoding="utf-8")
     assert "no help document injected; using the built-in protocol" in entrypoint

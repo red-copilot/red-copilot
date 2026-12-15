@@ -198,13 +198,13 @@ expanded `tests/integrity/core.test.mts` accounting branches, added
 `tests/hosted/worker.test.mts`, `tests/hosted/util.test.mts` and core edge
 tests. Measured with `npm run test:coverage` (Node built-in V8 coverage over the
 built `.mjs` modules, excluding `engine.mjs` and generated bundles): overall
-line coverage 95.24% (gate 95%), `integrity/audit.mts` 94.97% (target >=90%),
+line coverage 95.19% (gate 95%), `integrity/audit.mts` 94.97% (target >=90%),
 `integrity/replay.mts` 100%, `integrity/accounting.mts` 100%,
-`integrity/evidence.mts` 97.27%, integrity total 97.88%. Python suite: 771
+`integrity/evidence.mts` 97.27%, integrity total 97.88%. Python suite: 772
 passed, coverage 81.28% (floor 78%); `ruff check .` and the mypy gate clean.
 `npm run check` ran 170 TypeScript tests (155 passed; 15 namespace-isolation
 tests skip when unprivileged user/network namespaces are unavailable on the
 host); `npm run test:coverage` ran 157 tests with 2 isolation skips and passed
-the 95% line gate at 95.24%. The `.github` workflow update remains unpushed
+the 95% line gate at 95.19%. The `.github` workflow update remains unpushed
 because the available PAT lacks workflow write scope; the local
 `ci/typescript-check` branch carries the workflow change.

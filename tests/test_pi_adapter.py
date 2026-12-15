@@ -30,6 +30,7 @@ def _pi_spec(*, harness_extension: bool = False) -> AgentSpec:
                 "provider": "fake",
                 "model": "fake-model",
                 "thinking": "medium",
+                "context_window_tokens": 200000,
                 "harness_extension": harness_extension,
                 "env_passthrough": ["FAKE_PROVIDER_KEY"],
             },
@@ -158,6 +159,9 @@ def test_pi_gateway_writes_container_visible_provider(monkeypatch, tmp_path: Pat
     assert provider["baseUrl"] == "http://harness-gateway:8765/v1"
     assert provider["api"] == "openai-completions"
     assert provider["apiKey"] == "$HARNESS_GATEWAY_TOKEN"
+    model = provider["models"][0]
+    assert model["reasoning"] is True
+    assert model["contextWindow"] == 200000
 
 
 def test_pi_command_omits_no_extensions_only_for_the_harness_extension(

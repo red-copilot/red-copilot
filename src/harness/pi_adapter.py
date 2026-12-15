@@ -299,13 +299,19 @@ class PiAdapter:
             ) as handle:
                 handle.write(source)
         if gateway_url and gateway_token:
+            model_config: dict[str, object] = {
+                "id": self.pi.model,
+                "reasoning": self.pi.thinking is not None,
+            }
+            if self.pi.context_window_tokens is not None:
+                model_config["contextWindow"] = self.pi.context_window_tokens
             models = {
                 "providers": {
                     "harness": {
                         "baseUrl": f"{gateway_url}/v1",
                         "api": "openai-completions",
                         "apiKey": "$HARNESS_GATEWAY_TOKEN",
-                        "models": [{"id": self.pi.model}],
+                        "models": [model_config],
                     }
                 }
             }

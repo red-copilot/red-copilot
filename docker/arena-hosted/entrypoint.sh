@@ -56,22 +56,67 @@ import json
 import os
 from pathlib import Path
 
+def positive_int(name, default):
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
 base = os.environ["MODEL_BASE_URL"].rstrip("/")
 if not base.endswith("/v1"):
     base = base + "/v1"
+context_window = positive_int("MODEL_CONTEXT_WINDOW", 1_000_000)
+max_tokens = positive_int("MODEL_MAX_TOKENS", 65_536)
+model_name = os.environ["MODEL_NAME"]
+model_config = {
+    "id": model_name,
+    "reasoning": True,
+    "contextWindow": context_window,
+    "maxTokens": max_tokens,
+}
+# A platform proxy URL may not contain deepseek.com, so declare the wire
+# format explicitly for DeepSeek models; Pi then sends thinking:{type:enabled}
+# and preserves reasoning content on assistant messages.
+if "deepseek" in model_name.lower() or "deepseek" in base.lower():
+    model_config["compat"] = {
+        "thinkingFormat": "deepseek",
+        "requiresReasoningContentOnAssistantMessages": True,
+    }
 config = {
     "providers": {
         "arena": {
             "baseUrl": base,
             "api": "openai-completions",
             "apiKey": "${MODEL_API_KEY}",
-            "models": [{"id": os.environ["MODEL_NAME"]}],
+            # Custom models default to reasoning=false and a 128k context
+            # window in Pi, which clamps thinking off and compacts early.
+            "models": [model_config],
         }
     }
 }
-target = Path(os.environ["PI_CODING_AGENT_DIR"]) / "models.json"
+agent_dir = Path(os.environ["PI_CODING_AGENT_DIR"])
+target = agent_dir / "models.json"
 target.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-print(f"[arena] model provider configured: {os.environ['MODEL_NAME']}", flush=True)
+# Keep Pi's compaction reserve at least as large as the response budget so a
+# request near the context limit still has room for the model's output.
+thinking = os.environ.get("ARENA_THINKING", "medium").strip()
+if thinking not in {"off", "minimal", "low", "medium", "high", "xhigh", "max"}:
+    thinking = "medium"
+settings = agent_dir / "settings.json"
+settings.write_text(
+    json.dumps(
+        {
+            "defaultThinkingLevel": thinking,
+            "compaction": {"enabled": True, "reserveTokens": max_tokens},
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+print(f"[arena] model provider configured: {os.environ['MODEL_NAME']} (context {context_window})", flush=True)
 PY
 
 # The help document arrives both as a file and as an environment variable.
