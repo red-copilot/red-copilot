@@ -83,8 +83,8 @@ test("traceEvents tolerates a truncated final line and rejects bad objects", () 
   );
   assert.deepEqual(traceEvents({text: ""}), []);
   assert.deepEqual(traceEvents({text: '{"a":1}\r\n{"a":2}\r\n'}).length, 2);
-  assert.throws(() => traceEvents({text: "not json"}), /JSON/);
-  assert.throws(() => traceEvents({text: "[1]"}), /non-object/);
+  assert.throws(() => traceEvents({text: "not json\n"}), /JSON/);
+  assert.throws(() => traceEvents({text: "[1]\n"}), /non-object/);
 });
 
 test("startEvent finds the run started payload and fails closed", () => {

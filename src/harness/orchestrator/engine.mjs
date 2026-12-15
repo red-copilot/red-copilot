@@ -118,6 +118,351 @@ function startEvent(input) {
   }
   fail("ValueError", "run trace has no valid run.started event");
 }
+function formatRunId(input) {
+  const raw = String(input["now"] ?? "");
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) fail("ValueError", "invalid run timestamp");
+  const pad = (value, width = 2) => String(value).padStart(width, "0");
+  const stamp = `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}T${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z`;
+  const hex = String(input["hex"] ?? "");
+  return `run_${stamp}_${hex.slice(0, 8)}`;
+}
+function setupGuard(input) {
+  const executorCount = Number(input["executor_count"] ?? 0);
+  const resumeRunDir = Boolean(input["resume_run_dir"]);
+  const resumeWorldEvents = Boolean(input["resume_world_events"]);
+  const runId = input["run_id"];
+  if (executorCount > 1) {
+    fail(
+      "ValueError",
+      "competing executor sessions are declared but not scheduled yet; declare one executor or wait for PLN-04"
+    );
+  }
+  if (resumeRunDir && resumeWorldEvents) {
+    fail("ValueError", "resume_run_dir and resume_world_events are mutually exclusive");
+  }
+  if (resumeRunDir) {
+    if (runId !== null && runId !== void 0) {
+      fail("ValueError", "run_id cannot be set when resuming an existing run");
+    }
+    return { is_resume: true, run_id: null };
+  }
+  if (typeof runId === "string" && runId.length > 0) {
+    if (!/^run_[A-Za-z0-9_-]{1,128}$/.test(runId) || /[\r\n]/.test(runId)) {
+      fail("ValueError", "invalid run ID");
+    }
+    return { is_resume: false, run_id: runId };
+  }
+  return { is_resume: false, run_id: null };
+}
+function resumeIdentity(input) {
+  if (input["started_task_sha256"] !== input["task_sha256"]) {
+    fail("ValueError", "resume task hash does not match original run");
+  }
+  if (input["started_agent_sha256"] !== input["agent_sha256"]) {
+    fail("ValueError", "resume agent hash does not match original run");
+  }
+  if (input["started_task_id"] !== input["task_id"]) {
+    fail("ValueError", "resume task ID does not match original run");
+  }
+  return null;
+}
+function usageCount(budgetUsed, key) {
+  return Math.trunc(Number(budgetUsed[key] ?? 0));
+}
+function resumePlan(input) {
+  if (Boolean(input["reconciled_actions"])) {
+    fail("RuntimeError", "reconciled action history prevents automatic session resume");
+  }
+  const sessionId = input["agent_session_id"];
+  if (typeof sessionId !== "string" || sessionId.length === 0) {
+    fail("RuntimeError", "checkpoint has no resumable Pi session ID");
+  }
+  const used = isRecord(input["budget_used"]) ? input["budget_used"] : {};
+  return {
+    usage: {
+      input_tokens: usageCount(used, "input_tokens"),
+      output_tokens: usageCount(used, "output_tokens"),
+      total_tokens: usageCount(used, "total_tokens"),
+      model_calls: usageCount(used, "model_calls"),
+      tool_calls: usageCount(used, "tool_calls"),
+      cost_usd: Number(used["cost_usd"] ?? 0)
+    }
+  };
+}
+function phaseFailureClass(phase) {
+  if (phase === "environment_startup") return "environment_failure";
+  if (phase === "gateway_startup") return "gateway_failure";
+  if (phase === "agent_execution") return "solver_failure";
+  return "harness_failure";
+}
+function failureSetup(input) {
+  const stage = String(input["stage"] ?? "");
+  const errorType = String(input["error_type"] ?? "");
+  return {
+    failure_class: phaseFailureClass(stage),
+    verification: {
+      success: false,
+      score: 0,
+      message: `${errorType} (details omitted)`,
+      milestones: {}
+    },
+    trace: { error_type: errorType },
+    metrics: { duration_ms: 0 }
+  };
+}
+function failureRecord(input) {
+  const phase = String(input["phase"] ?? "");
+  const runStatus = String(input["run_status"] ?? "");
+  const errorType = String(input["error_type"] ?? "");
+  const cancelled = Boolean(input["is_run_interrupted"]) || runStatus === "cancelled";
+  let message;
+  if (Boolean(input["is_cancelled_error"])) message = "run cancelled";
+  else if (cancelled) message = String(input["message"] ?? "");
+  else message = `${errorType} (details omitted)`;
+  return {
+    status: runStatus,
+    failure_class: cancelled ? "cancelled" : phaseFailureClass(phase),
+    verification: {
+      success: false,
+      score: 0,
+      message,
+      milestones: {}
+    },
+    trace: { error_type: errorType }
+  };
+}
+function failureDerive(input) {
+  const current = input["failure_class"];
+  if (current !== null && current !== void 0) return String(current);
+  const status = String(input["status"] ?? "");
+  if (status === "timeout" || status === "budget_exceeded") return "solver_budget_exhaustion";
+  const verdict = input["verdict"];
+  if (isRecord(verdict) && verdict["status"] === "unavailable") return "verifier_unavailable";
+  if (status === "cancelled") return "cancelled";
+  if (status === "error") return "harness_failure";
+  if (Boolean(input["verification_success"])) return "success";
+  return "solver_failure";
+}
+function initialVerification() {
+  return { success: false, score: 0, message: "run did not complete", milestones: {} };
+}
+function startTraceEvents(input) {
+  const events = [];
+  if (Boolean(input["is_resume"])) {
+    events.push({
+      type: "run.resumed",
+      data: { agent_session_id: input["agent_session_id"] ?? null }
+    });
+  } else {
+    events.push({
+      type: "run.started",
+      data: {
+        agent_id: input["agent_id"] ?? null,
+        seed: input["seed"] ?? 0,
+        gateway_enabled: Boolean(input["gateway_enabled"]),
+        task_sha256: input["task_sha256"] ?? null,
+        agent_sha256: input["agent_sha256"] ?? null,
+        resumed_world: Boolean(input["resumed_world"])
+      }
+    });
+  }
+  events.push({
+    type: "run.phase",
+    data: { previous: input["previous_phase"] ?? null, phase: input["phase"] ?? null }
+  });
+  return events;
+}
+function gatewayStart(input) {
+  const enabled = Boolean(input["enabled"]);
+  if (enabled && String(input["network"] ?? "") === "none") {
+    fail("ValueError", "Pi network:none is incompatible with per-run Gateway");
+  }
+  return { enabled };
+}
+function contextPlan(input) {
+  const gateway = isRecord(input["gateway"]) ? input["gateway"] : null;
+  const resume = isRecord(input["resume"]) ? input["resume"] : null;
+  const usagePath = gateway === null ? null : gateway["usage_path"];
+  const sessionId = resume === null ? null : resume["agent_session_id"];
+  return {
+    seed: Number(input["seed"] ?? 0),
+    gateway_url: gateway === null ? null : String(gateway["url"] ?? ""),
+    gateway_token: gateway === null ? null : String(gateway["token"] ?? ""),
+    gateway_usage_path: typeof usagePath === "string" && usagePath.length > 0 ? usagePath : null,
+    resume_gateway_event_offset: resume === null ? 0 : Number(resume["gateway_event_offset"] ?? 0),
+    resume_session_id: typeof sessionId === "string" ? sessionId : null
+  };
+}
+function sessionStopPlan(input) {
+  const reason = input["reason"] ?? null;
+  return {
+    trace_type: "solver.decision",
+    trace: { actor: "harness", data: { action: "stop", reason } },
+    observation: { type: "solver.stop", data: { reason } },
+    close_reason: `solver-stop:${reason === null ? "None" : String(reason)}`
+  };
+}
+function sessionContextRestartPlan(input) {
+  const reason = input["reason"] ?? null;
+  const briefChars = Number(input["brief_chars"] ?? 0);
+  const brief = String(input["brief"] ?? "");
+  const degraded = Boolean(input["degraded"]);
+  return {
+    trace: {
+      type: "solver.context_restart",
+      actor: "harness",
+      data: {
+        reason,
+        from_session: null,
+        to_session: null,
+        brief_chars: briefChars,
+        degraded
+      }
+    },
+    observation: {
+      type: "solver.context_restart",
+      data: {
+        reason,
+        brief_file: "carry-forward.md",
+        brief_chars: briefChars,
+        degraded,
+        message: brief
+      }
+    }
+  };
+}
+function sessionCloseErrorPlan(input) {
+  return {
+    type: "agent.close_error",
+    data: {
+      error_type: input["error_type"] ?? null,
+      message: input["message"] ?? null
+    }
+  };
+}
+function traceErrorData(input) {
+  const data = { error_type: input["error_type"] ?? null };
+  if (Object.prototype.hasOwnProperty.call(input, "message")) {
+    data["message"] = input["message"] ?? null;
+  }
+  return data;
+}
+function agentOutcome(input) {
+  if (Boolean(input["timed_out"])) {
+    return {
+      kind: "timeout",
+      verification: {
+        success: false,
+        score: 0,
+        message: "agent exceeded wall-time budget",
+        milestones: {}
+      }
+    };
+  }
+  const budgetExceeded = input["budget_exceeded"];
+  const truthy = typeof budgetExceeded === "string" && budgetExceeded.length > 0 || typeof budgetExceeded === "number" && budgetExceeded !== 0 || budgetExceeded === true;
+  if (truthy) {
+    return {
+      kind: "budget_exceeded",
+      verification: {
+        success: false,
+        score: 0,
+        message: `agent exceeded ${String(budgetExceeded)}`,
+        milestones: {}
+      }
+    };
+  }
+  return { kind: "verify" };
+}
+function verificationOutcome(input) {
+  if (!Boolean(input["available"])) {
+    const errorType = String(input["error_type"] ?? "");
+    return {
+      available: false,
+      verification: {
+        success: false,
+        score: 0,
+        message: "task verifier unavailable",
+        milestones: {}
+      },
+      verdict: { status: "unavailable", failure_type: errorType }
+    };
+  }
+  const verification = isRecord(input["verification"]) ? input["verification"] : {};
+  const milestones = verification["milestones"];
+  return {
+    available: true,
+    verification,
+    verdict: {
+      success: Boolean(verification["success"]),
+      score: Number(verification["score"] ?? 0),
+      milestones: isRecord(milestones) ? milestones : {}
+    }
+  };
+}
+function durationMs(input) {
+  return Math.max(0, Math.trunc(Number(input["elapsed_seconds"] ?? 0) * 1e3));
+}
+function finalMetrics(input) {
+  const usage = isRecord(input["usage"]) ? input["usage"] : {};
+  return {
+    duration_ms: durationMs(input),
+    ...usage,
+    refusal_count: Number(input["refusal_count"] ?? 0),
+    consecutive_refusals: Number(input["consecutive_refusals"] ?? 0),
+    last_refusal_reason: input["last_refusal_reason"] ?? null
+  };
+}
+function runInterruptedData(input) {
+  return { message: input["message"] ?? null, checkpoint_preserved: true };
+}
+function finalizationPlan(input) {
+  return {
+    resumed: Boolean(input["resumed"]),
+    outcome: {
+      status: input["status"] ?? null,
+      success: Boolean(input["success"]),
+      failure_class: input["failure_class"] ?? null
+    }
+  };
+}
+function worldResumePlan(input) {
+  if (!Boolean(input["exists"])) {
+    fail("FileNotFoundError", `resume world state not found: ${String(input["source"] ?? "")}`);
+  }
+  return String(input["suffix"] ?? "") === ".db" ? "sqlite" : "copy";
+}
+function resumeAgents(input) {
+  if (!Boolean(input["has_pi"])) {
+    fail("ValueError", "resume requires Pi configuration");
+  }
+  if (!Boolean(input["workspace_is_dir"])) {
+    fail("ValueError", "agent workspace must be a real directory");
+  }
+  return null;
+}
+function resumeDirectory(input) {
+  if (!Boolean(input["runs_root_exists"])) {
+    fail("ValueError", "runs root does not exist");
+  }
+  if (Boolean(input["is_symlink"])) {
+    fail("ValueError", "resume run directory cannot be a symlink");
+  }
+  if (String(input["resolved_parent"] ?? "") !== String(input["runs_root"] ?? "") || !Boolean(input["resolved_is_dir"])) {
+    fail("ValueError", "resume run must be a direct child of runs root");
+  }
+  if (Boolean(input["result_exists"])) {
+    fail("ValueError", "terminal run cannot be resumed");
+  }
+  if (!Boolean(input["trace_regular"])) {
+    fail("ValueError", "run trace must be a regular file");
+  }
+  if (Boolean(input["finished"])) {
+    fail("ValueError", "terminal run cannot be resumed");
+  }
+  return null;
+}
 
 // src/harness/orchestrator/rpc.mts
 var RpcError = class extends Error {
@@ -145,6 +490,54 @@ var RpcEngine = class {
         return traceEvents(data);
       case "trace.start_event":
         return startEvent(data);
+      case "run.new_id":
+        return formatRunId(data);
+      case "run.setup":
+        return setupGuard(data);
+      case "resume.identity":
+        return resumeIdentity(data);
+      case "resume.plan":
+        return resumePlan(data);
+      case "resume.agents":
+        return resumeAgents(data);
+      case "resume.directory":
+        return resumeDirectory(data);
+      case "failure.setup":
+        return failureSetup(data);
+      case "failure.record":
+        return failureRecord(data);
+      case "failure.derive":
+        return failureDerive(data);
+      case "verification.initial":
+        return initialVerification();
+      case "verification.outcome":
+        return verificationOutcome(data);
+      case "run.trace_setup":
+        return startTraceEvents(data);
+      case "gateway.start":
+        return gatewayStart(data);
+      case "run.context_plan":
+        return contextPlan(data);
+      case "session.stop_plan":
+        return sessionStopPlan(data);
+      case "session.context_restart_plan":
+        return sessionContextRestartPlan(data);
+      case "session.close_error":
+        return sessionCloseErrorPlan(data);
+      case "trace.error_data":
+        return traceErrorData(data);
+      case "run.agent_outcome":
+        return agentOutcome(data);
+      case "metrics.duration":
+        return durationMs(data);
+      case "run.metrics":
+        return finalMetrics(data);
+      case "run.interrupted":
+        return runInterruptedData(data);
+      case "run.finalization":
+        return finalizationPlan(data);
+      case "world_resume.plan":
+        return worldResumePlan(data);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

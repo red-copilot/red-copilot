@@ -28,6 +28,54 @@ export class RpcEngine {
         return logic.traceEvents(data);
       case "trace.start_event":
         return logic.startEvent(data);
+      case "run.new_id":
+        return logic.formatRunId(data);
+      case "run.setup":
+        return logic.setupGuard(data);
+      case "resume.identity":
+        return logic.resumeIdentity(data);
+      case "resume.plan":
+        return logic.resumePlan(data);
+      case "resume.agents":
+        return logic.resumeAgents(data);
+      case "resume.directory":
+        return logic.resumeDirectory(data);
+      case "failure.setup":
+        return logic.failureSetup(data);
+      case "failure.record":
+        return logic.failureRecord(data);
+      case "failure.derive":
+        return logic.failureDerive(data);
+      case "verification.initial":
+        return logic.initialVerification();
+      case "verification.outcome":
+        return logic.verificationOutcome(data);
+      case "run.trace_setup":
+        return logic.startTraceEvents(data);
+      case "gateway.start":
+        return logic.gatewayStart(data);
+      case "run.context_plan":
+        return logic.contextPlan(data);
+      case "session.stop_plan":
+        return logic.sessionStopPlan(data);
+      case "session.context_restart_plan":
+        return logic.sessionContextRestartPlan(data);
+      case "session.close_error":
+        return logic.sessionCloseErrorPlan(data);
+      case "trace.error_data":
+        return logic.traceErrorData(data);
+      case "run.agent_outcome":
+        return logic.agentOutcome(data);
+      case "metrics.duration":
+        return logic.durationMs(data);
+      case "run.metrics":
+        return logic.finalMetrics(data);
+      case "run.interrupted":
+        return logic.runInterruptedData(data);
+      case "run.finalization":
+        return logic.finalizationPlan(data);
+      case "world_resume.plan":
+        return logic.worldResumePlan(data);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }
