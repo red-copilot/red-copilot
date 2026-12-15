@@ -3,7 +3,9 @@ import {arenaRequestSpec} from "./arena_requests.mts";
 import * as arena from "./arena_logic.mts";
 import * as tsec from "./tsec_logic.mts";
 import * as runner from "./runner_logic.mts";
+import * as runnerFlow from "./runner_flow.mts";
 import * as sweep from "./sweep_logic.mts";
+import * as sweepFlow from "./sweep_flow.mts";
 import type {Fields} from "./arena_logic.mts";
 
 class RpcError extends Error {
@@ -594,6 +596,304 @@ export class RpcEngine {
             first_submission_at: numberOrNull(item["first_submission_at"]),
           })),
           competing: Boolean(data["competing"]),
+        });
+      case "runner.goal_spec":
+        return runnerFlow.goalSpec({
+          benchmark: String(data["benchmark"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          description: String(data["description"] ?? ""),
+        });
+      case "runner.target_specs":
+        return runnerFlow.targetSpecs({
+          targets: records(data["targets"]).map((item) => ({
+            id: String(item["id"] ?? ""),
+            address: String(item["address"] ?? ""),
+            metadata: record(item["metadata"]),
+          })),
+        });
+      case "runner.task_spec":
+        return runnerFlow.taskSpec({
+          case_id: String(data["case_id"] ?? ""),
+          benchmark: String(data["benchmark"] ?? ""),
+          difficulty: stringOrNull(data["difficulty"]),
+          objective_description: String(data["objective_description"] ?? ""),
+        });
+      case "runner.start_events":
+        return runnerFlow.startEvents({
+          benchmark: String(data["benchmark"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          agent_id: String(data["agent_id"] ?? ""),
+          seed: Number(data["seed"] ?? 0),
+          world_revision: Number(data["world_revision"] ?? 0),
+          competing: Boolean(data["competing"]),
+          shared_findings: stringOrNull(data["shared_findings"]),
+          runtimes: records(data["runtimes"]).map((item) => ({
+            executor_id: String(item["executor_id"] ?? ""),
+            session_id: String(item["session_id"] ?? ""),
+            model: stringOrNull(item["model"]),
+            root: String(item["root"] ?? ""),
+          })),
+        });
+      case "runner.executor_start_events":
+        return runnerFlow.executorStartEvents({
+          executor_id: String(data["executor_id"] ?? ""),
+          session_id: String(data["session_id"] ?? ""),
+          model: stringOrNull(data["model"]),
+          budgets: record(data["budgets"]),
+          live_steer: Boolean(data["live_steer"]),
+          typed_event_channel: String(data["typed_event_channel"] ?? ""),
+          submission_channels: Array.isArray(data["submission_channels"])
+            ? data["submission_channels"].map(String)
+            : [],
+        });
+      case "runner.executor_finished_event":
+        return runnerFlow.executorFinishedEvent({
+          executor_id: String(data["executor_id"] ?? ""),
+          status: String(data["status"] ?? ""),
+          submissions: Number(data["submissions"] ?? 0),
+        });
+      case "runner.summary_incomplete_event":
+        return runnerFlow.summaryIncompleteEvent({
+          executor_id: String(data["executor_id"] ?? ""),
+          has_file: Boolean(data["has_file"]),
+          sections: Array.isArray(data["sections"]) ? data["sections"].map(String) : [],
+        });
+      case "runner.restart_plan":
+        return runnerFlow.restartPlan({
+          reason: String(data["reason"] ?? ""),
+          restarts: Number(data["restarts"] ?? 0),
+          brief: String(data["brief"] ?? ""),
+          notes_count: Number(data["notes_count"] ?? 0),
+          empty_sections: Array.isArray(data["empty_sections"])
+            ? data["empty_sections"].map(String)
+            : [],
+          from_session: stringOrNull(data["from_session"]),
+        });
+      case "runner.restart_event":
+        return runnerFlow.restartEvent({
+          reason: String(data["reason"] ?? ""),
+          from_session: stringOrNull(data["from_session"]),
+          to_session: stringOrNull(data["to_session"]),
+          degraded: Boolean(data["degraded"]),
+          brief_chars: Number(data["brief_chars"] ?? 0),
+          notes_count: Number(data["notes_count"] ?? 0),
+          empty_sections: Array.isArray(data["empty_sections"])
+            ? data["empty_sections"].map(String)
+            : [],
+          restart: numberOrNull(data["restart"]),
+          error_type: stringOrNull(data["error_type"]),
+          stage: stringOrNull(data["stage"]),
+        });
+      case "runner.race_error_event":
+        return runnerFlow.raceErrorEvent({
+          executor_id: String(data["executor_id"] ?? ""),
+          error_type: String(data["error_type"] ?? ""),
+          kind: data["kind"] === "stop_error" ? "stop_error" : "error",
+        });
+      case "runner.finalize_outcome":
+        return runnerFlow.finalizeOutcome({
+          evaluation: isRecord(data["evaluation"]) ? data["evaluation"] : null,
+          evaluation_error: stringOrNull(data["evaluation_error"]),
+          objective_completed: Boolean(data["objective_completed"]),
+          timed_out: Boolean(data["timed_out"]),
+          agent_budget_exceeded: data["agent_budget_exceeded"] ?? null,
+          remaining_budget_fraction: Number(data["remaining_budget_fraction"] ?? 0),
+        });
+      case "runner.assemble_result":
+        return runnerFlow.assembleRunResult({
+          run_id: String(data["run_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          case_domain: String(data["case_domain"] ?? ""),
+          case_difficulty: stringOrNull(data["case_difficulty"]),
+          benchmark_type: String(data["benchmark_type"] ?? ""),
+          session_metadata: record(data["session_metadata"]),
+          agent_id: String(data["agent_id"] ?? ""),
+          outcome: record(data["outcome"]),
+          summary: record(data["summary"]),
+          agent_report: record(data["agent_report"]),
+          message: data["message"] ?? null,
+          milestones: record(data["milestones"]),
+          evaluation: record(data["evaluation"]),
+          submissions: records(data["submissions"]),
+          cleanup: record(data["cleanup"]),
+          world: record(data["world"]),
+          network: record(data["network"]),
+          progress: record(data["progress"]),
+          duration_ms: Number(data["duration_ms"] ?? 0),
+          agent_metrics: record(data["agent_metrics"]),
+          started: Number(data["started"] ?? 0),
+          runtimes: records(data["runtimes"]).map((item) => ({
+            executor_id: String(item["executor_id"] ?? ""),
+            session_id: String(item["session_id"] ?? ""),
+            index: Number(item["index"] ?? 0),
+            agent_id: String(item["agent_id"] ?? ""),
+            model: stringOrNull(item["model"]),
+            provider: stringOrNull(item["provider"]),
+            prompt: stringOrNull(item["prompt"]),
+            status: String(item["status"] ?? ""),
+            completed: Boolean(item["completed"]),
+            submissions: Number(item["submissions"] ?? 0),
+            budget_used: record(item["budget_used"]),
+            metrics: record(item["metrics"]),
+            result_present: Boolean(item["result_present"]),
+            summary_present: Boolean(item["summary_present"]),
+            summary_missing_sections: Array.isArray(item["summary_missing_sections"])
+              ? item["summary_missing_sections"].map(String)
+              : [],
+            restart_briefs: records(item["restart_briefs"]),
+            loop_snapshot: record(item["loop_snapshot"]),
+            first_submission_at: numberOrNull(item["first_submission_at"]),
+          })),
+          competing: Boolean(data["competing"]),
+        });
+      case "runner.submission_proposed_event":
+        return runnerFlow.submissionProposedEvent({
+          submission_type: String(data["submission_type"] ?? ""),
+          value_sha256: String(data["value_sha256"] ?? ""),
+          executor_id: stringOrNull(data["executor_id"]),
+        });
+      case "runner.rejection_record":
+        return runnerFlow.rejectionRecord({
+          rejection_id: String(data["rejection_id"] ?? ""),
+          failure_attributes: record(data["failure_attributes"]),
+        });
+
+      case "core.submission_observation":
+        return runnerFlow.coreSubmissionObservation({
+          attempted: Number(data["attempted"] ?? 0),
+          accepted: Boolean(data["accepted"]),
+          completed: Boolean(data["completed"]),
+          value: String(data["value"] ?? ""),
+        });
+      case "core.evaluation_witness":
+        return runnerFlow.coreEvaluationWitness({
+          case_id: String(data["case_id"] ?? ""),
+          objective: String(data["objective"] ?? ""),
+          score: Number(data["score"] ?? 0),
+        });
+      case "core.case_result":
+        return runnerFlow.coreCaseResult({
+          run_id: String(data["run_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          error_type: stringOrNull(data["error_type"]),
+          objective_closed: Boolean(data["objective_closed"]),
+          reason: String(data["reason"] ?? ""),
+          duration_ms: Number(data["duration_ms"] ?? 0),
+          submissions_attempted: Number(data["submissions_attempted"] ?? 0),
+          submissions_accepted: Number(data["submissions_accepted"] ?? 0),
+          terminal_reason: stringOrNull(data["terminal_reason"]),
+          verdict: stringOrNull(data["verdict"]),
+          metrics: record(data["metrics"]),
+          score: Number(data["score"] ?? 0),
+        });
+      case "core.context_observation":
+        return runnerFlow.coreContextObservation({
+          text: String(data["text"] ?? ""),
+          revision: Number(data["revision"] ?? 0),
+        });
+      case "runner.teardown_failure":
+        return runnerFlow.teardownFailure({
+          error_type: String(data["error_type"] ?? ""),
+        });
+      case "core.statement":
+        return runnerFlow.coreStatement({
+          case_id: String(data["case_id"] ?? ""),
+          benchmark: String(data["benchmark"] ?? ""),
+          metadata: record(data["metadata"]),
+        });
+      case "arena.competition_state":
+        return runnerFlow.competitionState({competition: record(data["competition"])});
+      case "arena.select_run_cases":
+        return runnerFlow.selectRunCases({
+          cases: records(data["cases"]),
+          challenge_ids: Array.isArray(data["challenge_ids"])
+            ? data["challenge_ids"].map(String)
+            : [],
+          max_cases: numberOrNull(data["max_cases"]),
+        });
+
+      case "tsec.register_instance_outcome":
+        return sweepFlow.registerInstanceOutcome({
+          open: Array.isArray(data["open"]) ? data["open"].map(String) : [],
+          code: String(data["code"] ?? ""),
+          limit: Number(data["limit"] ?? 0),
+        });
+      case "tsec.start_retry_action":
+        return sweepFlow.startRetryAction({
+          error_name: String(data["error_name"] ?? ""),
+          message: String(data["message"] ?? ""),
+          resource_attempts: Number(data["resource_attempts"] ?? 0),
+          resource_retries: Number(data["resource_retries"] ?? 0),
+          conflict_attempts: Number(data["conflict_attempts"] ?? 0),
+          conflict_attempts_limit: Number(data["conflict_attempts_limit"] ?? 0),
+        });
+      case "tsec.unique_flag_values":
+        return sweepFlow.uniqueFlagValues(String(data["raw_jsonl"] ?? ""));
+      case "tsec.retry_action":
+        return sweepFlow.discoverAction({
+          kind: stringOrNull(data["kind"]),
+          attempt: Number(data["attempt"] ?? 0),
+          attempts: Number(data["attempts"] ?? 0),
+        });
+      case "sweep.failure_plan":
+        return sweepFlow.failurePlan({
+          case_id: String(data["case_id"] ?? ""),
+          kind: stringOrNull(data["kind"]),
+          error_type: String(data["error_type"] ?? ""),
+          conflict_streak: Number(data["conflict_streak"] ?? 0),
+          cooldown_until: Number(data["cooldown_until"] ?? 0),
+          now: Number(data["now"] ?? 0),
+          conflict_streak_limit: Number(data["conflict_streak_limit"] ?? 0),
+          conflict_cooldown_seconds: Number(data["conflict_cooldown_seconds"] ?? 0),
+          fatal_kinds: Array.isArray(data["fatal_kinds"])
+            ? data["fatal_kinds"].map(String)
+            : [],
+        });
+      case "sweep.cooldown_message":
+        return sweepFlow.cooldownMessage(Number(data["delay"] ?? 0));
+      case "sweep.continuing_message":
+        return sweepFlow.continuingMessage({
+          case_id: String(data["case_id"] ?? ""),
+          sessions_done: Number(data["sessions_done"] ?? 0),
+          elapsed: Number(data["elapsed"] ?? 0),
+          correct: Number(data["correct"] ?? 0),
+        });
+      case "sweep.conflict_wait_message":
+        return sweepFlow.conflictWaitMessage({
+          case_id: String(data["case_id"] ?? ""),
+          wait: Number(data["wait"] ?? 0),
+          attempt: Number(data["attempt"] ?? 0),
+          limit: Number(data["limit"] ?? 0),
+        });
+      case "sweep.pass_message":
+        return sweepFlow.passMessage({
+          pass_index: Number(data["pass_index"] ?? 0),
+          max_passes: Number(data["max_passes"] ?? 0),
+          cases: Number(data["cases"] ?? 0),
+          completed: Number(data["completed"] ?? 0),
+        });
+      case "sweep.scoreless_message":
+        return sweepFlow.scorelessMessage(Number(data["count"] ?? 0));
+      case "sweep.reaped_message":
+        return sweepFlow.reapedMessage(Number(data["count"] ?? 0));
+      case "sweep.teardown_failure_message":
+        return sweepFlow.teardownFailureMessage({
+          case_id: String(data["case_id"] ?? ""),
+          error_name: String(data["error_name"] ?? ""),
+        });
+      case "tsec.discover_retry_message":
+        return sweepFlow.discoverRetryMessage({
+          error_name: String(data["error_name"] ?? ""),
+          wait: Number(data["wait"] ?? 0),
+          attempt: Number(data["attempt"] ?? 0),
+          attempts: Number(data["attempts"] ?? 0),
+        });
+      case "tsec.preflight_retry_message":
+        return sweepFlow.preflightRetryMessage({
+          error_name: String(data["error_name"] ?? ""),
+          wait: Number(data["wait"] ?? 0),
+          attempt: Number(data["attempt"] ?? 0),
+          attempts: Number(data["attempts"] ?? 0),
         });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
