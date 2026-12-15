@@ -636,3 +636,268 @@ export function validateArenaBaseUrl(baseUrl: string): string | null {
   }
   return trimmed.replace(/\/+$/g, "");
 }
+
+export function selectReusableAttempt(
+  attempts: Fields[],
+  competitionId: string,
+): {attempt: Fields; attempt_id: string} | null {
+  for (const attempt of attempts) {
+    if (isTerminalAttempt(attempt)) continue;
+    const candidate = attemptId(attempt);
+    if (candidate === null) continue;
+    const competition = attemptCompetition(attempt);
+    if (competition !== null && competition !== competitionId) continue;
+    return {attempt, attempt_id: candidate};
+  }
+  return null;
+}
+
+export function attemptRejection(attemptIdValue: string, attempt: Fields): string | null {
+  if (!isTerminalAttempt(attempt)) return null;
+  return `attempt ${attemptIdValue} is ${attemptState(attempt)}; an attempt cannot be reopened`;
+}
+
+export function selectParticipant(participants: Fields[], competitionId: string): string | null {
+  for (const participant of participants) {
+    const competition = first(participant, ["competitionId", "competition_id"]);
+    const value = first(participant, ["id", "participantId"]);
+    if (typeof value !== "string" || !value) continue;
+    if (competition === null || competition === competitionId) return value;
+  }
+  return null;
+}
+
+export function participantIdOf(participant: Fields): string | null {
+  const value = first(participant, ["id", "participantId"]);
+  return typeof value === "string" && value ? value : null;
+}
+
+export function materialsView(input: {
+  solver_entry: Fields;
+  body: unknown;
+  case_id: string;
+}): {statement: string; handouts: Fields[]} {
+  let statement = sliceChars(statementText(input.body), MAX_STATEMENT_CHARS);
+  if (!statement) {
+    statement = sliceChars(
+      pyStr(first(input.solver_entry, ["description"], "")),
+      MAX_STATEMENT_CHARS,
+    );
+  }
+  const handouts = fileEntries(input.body).slice(0, MAX_HANDOUT_FILES).map((entry) => ({
+    path: (entry["path"] || entry["name"]) ?? null,
+    size: entry["size"] ?? null,
+  }));
+  return {statement, handouts};
+}
+
+export function solverCode(solverEntry: Fields, caseId: string): string {
+  return pyStr(first(solverEntry, ["unique_code", "uniqueCode"], caseId));
+}
+
+export interface PreparedArenaSession {
+  session_id: string;
+  objective: string;
+  metadata: Fields;
+}
+
+export function prepareSession(input: {
+  competition_name: string;
+  competition_id: string;
+  case_id: string;
+  case_domain: string;
+  case_metadata: Fields;
+  solver_entry: Fields;
+  statement: string;
+  handouts: Fields[];
+  access: Fields;
+  solver_base_url: string;
+  attempt_id: string;
+  solver_token: string | null;
+  attempt_short: string;
+  case_short: string;
+}): PreparedArenaSession {
+  const objective = buildObjective({
+    competition_name: input.competition_name,
+    case_id: input.case_id,
+    case_domain: input.case_domain,
+    case_metadata: input.case_metadata,
+    statement: input.statement,
+    handouts: input.handouts,
+    access: input.access,
+    solver_base_url: input.solver_base_url,
+    attempt_id: input.attempt_id,
+    solver_token: input.solver_token,
+  });
+  return {
+    session_id: `arena-${input.attempt_short}-${input.case_short}`,
+    objective,
+    metadata: {
+      arena_attempt_id: input.attempt_id,
+      arena_competition_id: input.competition_id,
+      arena_challenge_id: input.case_id,
+      arena_unique_code: first(
+        input.solver_entry,
+        ["unique_code", "uniqueCode"],
+        input.case_id,
+      ),
+      handout_paths: input.handouts.map((entry) => entry["path"] ?? null),
+      offline: Boolean(input.case_metadata["offline"]),
+    },
+  };
+}
+
+export function validMaterialsIdentifier(value: string): boolean {
+  return value !== "" && value !== "." && value !== ".." && !value.includes("/");
+}
+
+export function safeHandoutPaths(listing: unknown, maxFiles = MAX_HANDOUT_FILES): string[] {
+  const paths: string[] = [];
+  for (const entry of fileEntries(listing).slice(0, maxFiles)) {
+    const relative = entry["path"] || entry["name"];
+    if (typeof relative !== "string" || !relative) continue;
+    if (relative.startsWith("/") || relative.startsWith("..")) continue;
+    if (relative.includes("\u0000")) continue;
+    if (relative.split("/").includes("..")) continue;
+    paths.push(relative);
+  }
+  return paths;
+}
+
+export function acceptHandoutSize(input: {
+  size: number;
+  total: number;
+  max_file: number;
+  max_total: number;
+}): {allowed: boolean; total: number} {
+  const total = input.total + input.size;
+  return {allowed: input.size <= input.max_file && total <= input.max_total, total};
+}
+
+export function failureResultForKind(kind: string): Fields | null {
+  if (kind === FAILURE_DUPLICATE) {
+    return {accepted: false, metadata: {duplicate: true, reason: "duplicate"}};
+  }
+  if (kind === FAILURE_ATTEMPT_CLOSED) {
+    return {accepted: false, metadata: {reason: "attempt_closed"}};
+  }
+  return null;
+}
+
+export function unsupportedSubmission(): Fields {
+  return {accepted: false, metadata: {reason: "unsupported_submission_type"}};
+}
+
+export function startFailure(
+  kind: string,
+  status: number | null,
+): {treat_as_started: boolean; message: string | null} {
+  if (kind === FAILURE_ENVIRONMENT_LIMIT) {
+    return {
+      treat_as_started: false,
+      message:
+        "no free environment slot (3 concurrent): close a solved " +
+        "challenge environment before starting another",
+    };
+  }
+  if (status === 409) return {treat_as_started: true, message: null};
+  return {treat_as_started: false, message: null};
+}
+
+export function submissionChallengeId(input: {
+  submission_metadata: Fields;
+  session_metadata: Fields;
+  case_id: unknown;
+}): string | null {
+  const value = input.submission_metadata["challengeId"] ||
+    input.submission_metadata["challenge_id"];
+  if (typeof value === "string" && value) return value;
+  const fallback = input.session_metadata["arena_challenge_id"] || input.case_id;
+  return typeof fallback === "string" && fallback ? fallback : null;
+}
+
+export function arenaReportDict(
+  report: Fields,
+  finishedAt: string,
+): Fields {
+  return {
+    schema_version: "harness/arena-sweep/v1",
+    competition_id: report["competition_id"] ?? "",
+    competition_name: report["competition_name"] ?? "",
+    attempt_id: report["attempt_id"] ?? null,
+    model_guard: report["model_guard"] ?? {},
+    finished: Boolean(report["finished"]),
+    platform_failure: report["platform_failure"] ?? null,
+    results: report["results"] ?? [],
+    failures: report["failures"] ?? [],
+    finished_at: finishedAt,
+  };
+}
+
+export function arenaRequestFailureEntry(
+  challengeId: string,
+  kind: string,
+  status: number | null,
+): Fields {
+  return {challenge_id: challengeId, kind, status};
+}
+
+export function arenaCaseFailureEntry(
+  challengeId: string,
+  kind: string | null,
+  errorType: string,
+): Fields {
+  return {challenge_id: challengeId, kind, error_type: errorType};
+}
+
+export function arenaFinishFailureEntry(error: string): Fields {
+  return {challenge_id: null, kind: "finish_attempt", error: sliceChars(error, 200)};
+}
+
+function apiItems(body: unknown): Fields[] {
+  if (Array.isArray(body)) return body.filter((item): item is Fields => isRecord(item));
+  if (isRecord(body)) {
+    for (const key of ["items", "results", "data"]) {
+      const value = body[key];
+      if (Array.isArray(value)) {
+        return value.filter((item): item is Fields => isRecord(item));
+      }
+    }
+  }
+  return [];
+}
+
+export function shapeResponse(value: unknown, shape: string): unknown {
+  if (shape === "dict") return isRecord(value) ? value : {};
+  if (shape === "list") return apiItems(value);
+  if (shape === "none") return null;
+  return value;
+}
+
+export function requestPlan(input: {
+  path: string;
+  solver: boolean;
+  solver_base_url: string | null;
+  solver_token: string | null;
+  config_base_url: string;
+  config_token: string;
+  token: string | null;
+  extra_headers: Fields;
+}): {url: string; headers: Record<string, string>} {
+  const url = input.solver
+    ? `${input.solver_base_url ?? ""}${input.path}`
+    : `${input.config_base_url}/v1${input.path}`;
+  const authToken = input.solver
+    ? (input.solver_token ?? "")
+    : (input.token || input.config_token);
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${authToken}`,
+    Accept: "application/json",
+    ...ARENA_SOURCE_HEADER,
+  };
+  if (input.solver) headers["BENCHMARK_TOKEN"] = authToken;
+  for (const [key, value] of Object.entries(input.extra_headers)) {
+    if (typeof value === "string") headers[key] = value;
+  }
+  return {url, headers};
+}

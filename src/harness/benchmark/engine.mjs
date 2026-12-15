@@ -20,7 +20,7 @@ var ValueError = class extends Error {
     this.name = "ValueError";
   }
 };
-var TypeError = class extends Error {
+var TypeError2 = class extends Error {
   constructor(message) {
     super(message);
     this.name = "TypeError";
@@ -55,7 +55,7 @@ function serializeCanonical(value) {
     }
     return "{" + parts.join(",") + "}";
   }
-  throw new TypeError(`Object of type ${typeof value} is not JSON serializable`);
+  throw new TypeError2(`Object of type ${typeof value} is not JSON serializable`);
 }
 function canonicalJson(value) {
   return serializeCanonical(value);
@@ -463,6 +463,7 @@ function arenaRequestSpec(op, args) {
 }
 
 // src/harness/benchmark/arena_logic.mts
+var ARENA_SOURCE_HEADER = { "X-Arena-Source": "api" };
 var PLATFORM_FAILURE_AUTH = "auth_failed";
 var PLATFORM_FAILURE_FORBIDDEN = "forbidden";
 var PLATFORM_FAILURE_UNREACHABLE = "platform_unreachable";
@@ -471,6 +472,7 @@ var FAILURE_ENVIRONMENT_LIMIT = "environment_limit";
 var FAILURE_DUPLICATE = "duplicate";
 var FAILURE_ATTEMPT_CLOSED = "attempt_closed";
 var FAILURE_RATE_LIMITED = "rate_limited";
+var MAX_STATEMENT_CHARS = 24e3;
 var MAX_HANDOUT_FILES = 32;
 var MAX_HANDOUT_BYTES = 8 * 1024 * 1024;
 var MAX_TOTAL_HANDOUT_BYTES = 64 * 1024 * 1024;
@@ -990,6 +992,183 @@ function validateArenaBaseUrl(baseUrl) {
   }
   return trimmed.replace(/\/+$/g, "");
 }
+function selectReusableAttempt(attempts, competitionId) {
+  for (const attempt of attempts) {
+    if (isTerminalAttempt(attempt)) continue;
+    const candidate = attemptId(attempt);
+    if (candidate === null) continue;
+    const competition = attemptCompetition(attempt);
+    if (competition !== null && competition !== competitionId) continue;
+    return { attempt, attempt_id: candidate };
+  }
+  return null;
+}
+function attemptRejection(attemptIdValue, attempt) {
+  if (!isTerminalAttempt(attempt)) return null;
+  return `attempt ${attemptIdValue} is ${attemptState(attempt)}; an attempt cannot be reopened`;
+}
+function selectParticipant(participants, competitionId) {
+  for (const participant of participants) {
+    const competition = first(participant, ["competitionId", "competition_id"]);
+    const value = first(participant, ["id", "participantId"]);
+    if (typeof value !== "string" || !value) continue;
+    if (competition === null || competition === competitionId) return value;
+  }
+  return null;
+}
+function participantIdOf(participant) {
+  const value = first(participant, ["id", "participantId"]);
+  return typeof value === "string" && value ? value : null;
+}
+function materialsView(input) {
+  let statement = sliceChars(statementText(input.body), MAX_STATEMENT_CHARS);
+  if (!statement) {
+    statement = sliceChars(
+      pyStr(first(input.solver_entry, ["description"], "")),
+      MAX_STATEMENT_CHARS
+    );
+  }
+  const handouts = fileEntries(input.body).slice(0, MAX_HANDOUT_FILES).map((entry) => ({
+    path: (entry["path"] || entry["name"]) ?? null,
+    size: entry["size"] ?? null
+  }));
+  return { statement, handouts };
+}
+function solverCode(solverEntry, caseId) {
+  return pyStr(first(solverEntry, ["unique_code", "uniqueCode"], caseId));
+}
+function prepareSession(input) {
+  const objective = buildObjective({
+    competition_name: input.competition_name,
+    case_id: input.case_id,
+    case_domain: input.case_domain,
+    case_metadata: input.case_metadata,
+    statement: input.statement,
+    handouts: input.handouts,
+    access: input.access,
+    solver_base_url: input.solver_base_url,
+    attempt_id: input.attempt_id,
+    solver_token: input.solver_token
+  });
+  return {
+    session_id: `arena-${input.attempt_short}-${input.case_short}`,
+    objective,
+    metadata: {
+      arena_attempt_id: input.attempt_id,
+      arena_competition_id: input.competition_id,
+      arena_challenge_id: input.case_id,
+      arena_unique_code: first(
+        input.solver_entry,
+        ["unique_code", "uniqueCode"],
+        input.case_id
+      ),
+      handout_paths: input.handouts.map((entry) => entry["path"] ?? null),
+      offline: Boolean(input.case_metadata["offline"])
+    }
+  };
+}
+function validMaterialsIdentifier(value) {
+  return value !== "" && value !== "." && value !== ".." && !value.includes("/");
+}
+function safeHandoutPaths(listing, maxFiles = MAX_HANDOUT_FILES) {
+  const paths = [];
+  for (const entry of fileEntries(listing).slice(0, maxFiles)) {
+    const relative = entry["path"] || entry["name"];
+    if (typeof relative !== "string" || !relative) continue;
+    if (relative.startsWith("/") || relative.startsWith("..")) continue;
+    if (relative.includes("\0")) continue;
+    if (relative.split("/").includes("..")) continue;
+    paths.push(relative);
+  }
+  return paths;
+}
+function acceptHandoutSize(input) {
+  const total = input.total + input.size;
+  return { allowed: input.size <= input.max_file && total <= input.max_total, total };
+}
+function failureResultForKind(kind) {
+  if (kind === FAILURE_DUPLICATE) {
+    return { accepted: false, metadata: { duplicate: true, reason: "duplicate" } };
+  }
+  if (kind === FAILURE_ATTEMPT_CLOSED) {
+    return { accepted: false, metadata: { reason: "attempt_closed" } };
+  }
+  return null;
+}
+function unsupportedSubmission() {
+  return { accepted: false, metadata: { reason: "unsupported_submission_type" } };
+}
+function startFailure(kind, status) {
+  if (kind === FAILURE_ENVIRONMENT_LIMIT) {
+    return {
+      treat_as_started: false,
+      message: "no free environment slot (3 concurrent): close a solved challenge environment before starting another"
+    };
+  }
+  if (status === 409) return { treat_as_started: true, message: null };
+  return { treat_as_started: false, message: null };
+}
+function submissionChallengeId(input) {
+  const value = input.submission_metadata["challengeId"] || input.submission_metadata["challenge_id"];
+  if (typeof value === "string" && value) return value;
+  const fallback = input.session_metadata["arena_challenge_id"] || input.case_id;
+  return typeof fallback === "string" && fallback ? fallback : null;
+}
+function arenaReportDict(report, finishedAt) {
+  return {
+    schema_version: "harness/arena-sweep/v1",
+    competition_id: report["competition_id"] ?? "",
+    competition_name: report["competition_name"] ?? "",
+    attempt_id: report["attempt_id"] ?? null,
+    model_guard: report["model_guard"] ?? {},
+    finished: Boolean(report["finished"]),
+    platform_failure: report["platform_failure"] ?? null,
+    results: report["results"] ?? [],
+    failures: report["failures"] ?? [],
+    finished_at: finishedAt
+  };
+}
+function arenaRequestFailureEntry(challengeId, kind, status) {
+  return { challenge_id: challengeId, kind, status };
+}
+function arenaCaseFailureEntry(challengeId, kind, errorType) {
+  return { challenge_id: challengeId, kind, error_type: errorType };
+}
+function arenaFinishFailureEntry(error) {
+  return { challenge_id: null, kind: "finish_attempt", error: sliceChars(error, 200) };
+}
+function apiItems(body) {
+  if (Array.isArray(body)) return body.filter((item) => isRecord3(item));
+  if (isRecord3(body)) {
+    for (const key of ["items", "results", "data"]) {
+      const value = body[key];
+      if (Array.isArray(value)) {
+        return value.filter((item) => isRecord3(item));
+      }
+    }
+  }
+  return [];
+}
+function shapeResponse(value, shape) {
+  if (shape === "dict") return isRecord3(value) ? value : {};
+  if (shape === "list") return apiItems(value);
+  if (shape === "none") return null;
+  return value;
+}
+function requestPlan(input) {
+  const url = input.solver ? `${input.solver_base_url ?? ""}${input.path}` : `${input.config_base_url}/v1${input.path}`;
+  const authToken = input.solver ? input.solver_token ?? "" : input.token || input.config_token;
+  const headers = {
+    Authorization: `Bearer ${authToken}`,
+    Accept: "application/json",
+    ...ARENA_SOURCE_HEADER
+  };
+  if (input.solver) headers["BENCHMARK_TOKEN"] = authToken;
+  for (const [key, value] of Object.entries(input.extra_headers)) {
+    if (typeof value === "string") headers[key] = value;
+  }
+  return { url, headers };
+}
 
 // src/harness/benchmark/tsec_logic.mts
 import {
@@ -1393,6 +1572,115 @@ function candidateFlag(value) {
   if (/\s/.test(value)) return false;
   return !PLACEHOLDER_MARKERS2.some((marker) => value.includes(marker));
 }
+function pythonInt(value, fallback) {
+  if (value === null || value === void 0) {
+    if (fallback !== void 0) return fallback;
+    throw new TypeError("int() argument must be a string or a number");
+  }
+  if (typeof value === "boolean") return value ? 1 : 0;
+  const number = Number(value);
+  if (!Number.isFinite(number)) throw new TypeError("int() argument must be a string or a number");
+  return Math.trunc(number);
+}
+function discoverCase(challenge) {
+  const domain = challenge["domain"] || challenge["category"] || "general";
+  return {
+    id: String(challenge["unique_code"]),
+    benchmark: "tsec",
+    domain: String(domain).toLowerCase(),
+    difficulty: challenge["difficulty"] ?? null,
+    metadata: {
+      level: challenge["level"] ?? null,
+      flag_count: pythonInt(challenge["flag_count"]),
+      correct_flag_count: pythonInt(challenge["correct_flag_count"] ?? 0),
+      total_score: pythonInt(challenge["total_score"] || 0),
+      is_completed: Boolean(challenge["is_completed"])
+    }
+  };
+}
+function refreshedMetadata(input) {
+  return {
+    ...input.case_metadata,
+    flag_count: pythonInt(input.challenge["flag_count"]),
+    correct_flag_count: pythonInt(input.challenge["correct_flag_count"] ?? 0),
+    is_completed: Boolean(input.challenge["is_completed"])
+  };
+}
+function provisionPlan(input) {
+  const targets = input.addresses.map((address, index) => ({
+    id: `target-${index + 1}`,
+    address: String(address),
+    metadata: { source: "tsec.start_challenge" }
+  }));
+  const objective = buildTsecObjective({
+    description: input.description,
+    initial_correct: input.initial_correct,
+    total: input.total,
+    hint: input.hint
+  });
+  const remaining = Math.max(0, input.total - input.initial_correct);
+  return {
+    session_id: `tsec-session-${input.session_uuid}`,
+    objective,
+    targets,
+    metadata: {
+      ...input.case_metadata,
+      hint_used: input.use_hint,
+      hint: input.hint,
+      hint_trigger: input.use_hint ? "immediate" : null,
+      initial_correct: input.initial_correct,
+      total_flags: input.total,
+      remaining_at_start: remaining
+    }
+  };
+}
+function submissionGate(input) {
+  if (input.type !== "flag") {
+    return { result: { accepted: false, metadata: { reason: "unsupported_submission_type" } } };
+  }
+  if (input.seen.includes(input.value)) {
+    return {
+      result: {
+        accepted: false,
+        completed: false,
+        metadata: { duplicate: true, loot_gate: "already_submitted" }
+      }
+    };
+  }
+  return { result: null };
+}
+function teardownStep(input) {
+  if (input.error_name === "InvalidState") return { closed: true, delay: null };
+  if (input.attempt < 2) return { closed: false, delay: 2 * (input.attempt + 1) };
+  return { closed: false, delay: null };
+}
+function bucketStep(input) {
+  let tokens = input.tokens;
+  let updatedAt = input.updated_at;
+  const elapsed = input.now - updatedAt;
+  if (elapsed > 0) {
+    tokens = Math.min(input.capacity, tokens + elapsed * input.rate);
+    updatedAt = input.now;
+  }
+  if (tokens >= 1) {
+    return { tokens: tokens - 1, updated_at: updatedAt, granted: true, sleep: 0 };
+  }
+  return {
+    tokens,
+    updated_at: updatedAt,
+    granted: false,
+    sleep: (1 - tokens) / input.rate
+  };
+}
+function registerInstance(input) {
+  if (input.open.includes(input.code)) {
+    return { error: "duplicate", open: input.open };
+  }
+  if (input.open.length >= input.limit) {
+    return { error: "limit", open: input.open };
+  }
+  return { error: null, open: [...input.open, input.code] };
+}
 
 // src/harness/benchmark/runner_logic.mts
 import { createHash as createHash2 } from "node:crypto";
@@ -1551,6 +1839,305 @@ function validRawEvaluation(raw) {
   if (typeof score === "boolean" || typeof score !== "number") return false;
   return true;
 }
+function pythonRound(value, digits) {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+function submissionFraction(firstSubmissionMs2, durationMs) {
+  if (firstSubmissionMs2 === null || durationMs === null || durationMs <= 0) return null;
+  const fraction = firstSubmissionMs2 / durationMs;
+  return pythonRound(Math.min(1, Math.max(0, fraction)), 3);
+}
+function buildBenchmarkResult(input) {
+  const runtimes = input.runtimes;
+  const stamps = runtimes.map(
+    (item) => typeof item.first_submission_at === "number" ? item.first_submission_at : null
+  );
+  const firstMs = firstSubmissionMs(stamps, input.started);
+  const loopSnapshots = runtimes.map(
+    (item) => isRecord5(item.loop_snapshot) ? item.loop_snapshot : {}
+  );
+  const result = {
+    schema_version: "harness/result/v2",
+    run_id: input.run_id,
+    benchmark: {
+      type: input.benchmark_type,
+      case_id: input.case_id,
+      domain: input.case_domain,
+      difficulty: input.case_difficulty,
+      session: input.session_metadata
+    },
+    agent_id: input.agent_id,
+    status: input.status,
+    termination_reason: input.termination_reason,
+    summary: input.summary,
+    agent_report: input.agent_report,
+    success: input.success,
+    score: input.score,
+    message: input.message,
+    milestones: input.milestones,
+    evaluation: input.evaluation,
+    submissions: input.submissions,
+    cleanup: input.cleanup,
+    world: input.world,
+    network: input.network,
+    progress: input.progress,
+    metrics: {
+      duration_ms: input.duration_ms,
+      ...input.agent_metrics,
+      submissions_attempted: runtimes.reduce(
+        (total, item) => total + intValue2(item.submissions),
+        0
+      ),
+      first_submission_ms: firstMs,
+      submitted_at_fraction: submissionFraction(firstMs, input.duration_ms),
+      ...mergedLoopMetrics(loopSnapshots)
+    }
+  };
+  const restartBriefs = [];
+  for (const item of runtimes) {
+    for (const entry of item.restart_briefs) {
+      restartBriefs.push({
+        executor_id: item.executor_id,
+        session_id: item.session_id,
+        ...entry
+      });
+    }
+  }
+  if (restartBriefs.length > 0) result["restart_briefs"] = restartBriefs;
+  if (input.competing) {
+    result["executor_sessions"] = runtimes.map((item) => {
+      const session = {
+        id: item.session_id,
+        executor_id: item.executor_id,
+        index: item.index,
+        agent_id: item.agent_id,
+        model: item.model,
+        provider: item.provider,
+        prompt: item.prompt,
+        status: item.status,
+        objective_completed: item.completed,
+        submissions: intValue2(item.submissions),
+        budget_used: item.budget_used,
+        metrics: item.metrics,
+        summary_present: item.summary_present,
+        summary_sections_missing: item.summary_missing_sections
+      };
+      if (item.restart_briefs.length > 0) {
+        session["restart_briefs"] = item.restart_briefs;
+      }
+      return session;
+    });
+    result["executor_summary"] = executorSummary(
+      runtimes.map((item) => ({
+        prompt: item.prompt,
+        provider: item.provider,
+        model: item.model,
+        submissions: intValue2(item.submissions),
+        completed: item.completed,
+        budget_used: item.budget_used,
+        result_metrics: item.result_metrics
+      }))
+    );
+  }
+  return result;
+}
+function submissionArtifacts(input) {
+  const digest16 = input.value_sha256.slice(0, 16);
+  const scoreDelta = Number.isInteger(input.score_delta) ? input.score_delta.toFixed(1) : String(input.score_delta);
+  const completed2 = input.completed ? "True" : "False";
+  const verdict = input.accepted ? "accepted" : "rejected";
+  return {
+    result_record: {
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata,
+      value_sha256: input.value_sha256
+    },
+    observation_id: `submission:${digest16}`,
+    feedback_id: `benchmark-feedback:${digest16}`,
+    rejection_id: `benchmark-rejection:${digest16}`,
+    verdict_summary: `platform ${verdict} a ${input.submission_type} candidate (score delta ${scoreDelta}, completed=${completed2})`,
+    observation_content: {
+      submission_type: input.submission_type,
+      value_sha256: input.value_sha256,
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata
+    },
+    failure_attributes: {
+      submission_type: input.submission_type,
+      value_sha256: input.value_sha256
+    },
+    feedback_data: {
+      submission_type: input.submission_type,
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata,
+      value_sha256: input.value_sha256
+    }
+  };
+}
+
+// src/harness/benchmark/sweep_logic.mts
+function isRecord6(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function dictGet(mapping, key, fallback) {
+  return Object.prototype.hasOwnProperty.call(mapping, key) ? mapping[key] : fallback;
+}
+function intValue3(value) {
+  if (typeof value === "boolean") return value ? 1 : 0;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.trunc(number) : 0;
+}
+function resolveSweepOptions(input) {
+  let concurrency = input.concurrency;
+  if (input.parallel !== null) {
+    if (input.parallel < 1) {
+      return { error: "parallel must be at least 1", concurrency, wall_time: input.wall_time };
+    }
+    if (input.parallel > input.max_parallel_challenges) {
+      return {
+        error: `the platform allows at most ${input.max_parallel_challenges} running instances`,
+        concurrency,
+        wall_time: input.wall_time
+      };
+    }
+    if (concurrency !== 1 && concurrency !== input.parallel) {
+      return {
+        error: "parallel and concurrency disagree",
+        concurrency,
+        wall_time: input.wall_time
+      };
+    }
+    concurrency = input.parallel;
+  }
+  if (concurrency < 1 || concurrency > input.max_parallel_challenges) {
+    return {
+      error: `concurrency must be between 1 and ${input.max_parallel_challenges}`,
+      concurrency,
+      wall_time: input.wall_time
+    };
+  }
+  if (input.max_wall_time_seconds !== null && input.max_wall_time_seconds < 1) {
+    return {
+      error: "max_wall_time_seconds must be at least 1",
+      concurrency,
+      wall_time: input.wall_time
+    };
+  }
+  let wallTime = Math.min(
+    input.wall_time,
+    input.max_evaluation_wall_time_seconds
+  );
+  if (input.max_wall_time_seconds !== null) {
+    wallTime = Math.min(wallTime, input.max_wall_time_seconds);
+  }
+  return { error: null, concurrency, wall_time: wallTime };
+}
+function sweepResult(input) {
+  return {
+    run_id: null,
+    benchmark: { challenge: input.case_id, case_id: input.case_id },
+    status: input.status,
+    success: false,
+    score: 0,
+    message: input.message
+  };
+}
+function shapeCaseResult(input) {
+  const result = input.result;
+  const benchmark = isRecord6(result["benchmark"]) ? result["benchmark"] : {};
+  const session = isRecord6(benchmark["session"]) ? benchmark["session"] : {};
+  const evaluation = isRecord6(result["evaluation"]) ? result["evaluation"] : {};
+  const updatedBenchmark = {
+    ...benchmark,
+    challenge: input.case_id,
+    level: dictGet(input.case_metadata, "level", null),
+    challenge_total_score: dictGet(input.case_metadata, "total_score", 0),
+    hint_used: Boolean(session["hint_used"]),
+    hint_trigger: session["hint_trigger"] ?? null
+  };
+  const output = { ...result };
+  output["benchmark"] = updatedBenchmark;
+  output["flags"] = {
+    expected: intValue3(dictGet(evaluation, "expected_flags", 0)),
+    initial_correct: intValue3(dictGet(evaluation, "initial_correct", 0)),
+    remaining_at_start: intValue3(dictGet(evaluation, "remaining_at_start", 0)),
+    correct: intValue3(dictGet(evaluation, "correct", 0))
+  };
+  output["platform_cumulative_score"] = dictGet(
+    evaluation,
+    "platform_cumulative_score",
+    null
+  );
+  return output;
+}
+function caseFailure(caseId, kind, errorType) {
+  const entry = {
+    case_id: caseId,
+    failure_kind: kind === null ? "case_error" : kind
+  };
+  if (errorType !== null) entry["error_type"] = errorType;
+  return entry;
+}
+function conflictState(input) {
+  let streak = input.conflict_streak;
+  let cooldown = input.cooldown_until;
+  if (input.kind === "instance_conflict") {
+    streak += 1;
+    if (streak >= input.conflict_streak_limit) {
+      streak = 0;
+      cooldown = input.now + input.conflict_cooldown_seconds;
+    }
+  } else if (input.kind === null) {
+    streak = 0;
+  }
+  return { conflict_streak: streak, cooldown_until: cooldown };
+}
+function slotCanStart(input) {
+  const threshold = Math.min(
+    input.rapid_failure_seconds,
+    Math.max(1, input.wall_time / 2)
+  );
+  return !(input.remaining < threshold);
+}
+function slotDecision(input) {
+  const evaluation = isRecord6(input.result["evaluation"]) ? input.result["evaluation"] : {};
+  const correct = intValue3(evaluation["correct"] || 0);
+  const gained = correct > input.best_correct;
+  const best = Math.max(input.best_correct, correct);
+  if (input.result["success"]) {
+    return { best_correct: best, continue_slot: false, correct, gained };
+  }
+  if (input.sessions_done >= input.max_sessions) {
+    return { best_correct: best, continue_slot: false, correct, gained };
+  }
+  const earlyExit = input.elapsed < input.wall_time * input.early_exit_fraction;
+  return { best_correct: best, continue_slot: earlyExit || gained, correct, gained };
+}
+function dispatchBudget(input) {
+  if (input.total_wall_time === null) {
+    return { allowed: true, wall_time: input.wall_time };
+  }
+  const remaining = input.total_wall_time - input.elapsed;
+  if (remaining <= input.floor_seconds + input.grace_seconds) {
+    return { allowed: false, wall_time: input.wall_time };
+  }
+  return {
+    allowed: true,
+    wall_time: input.wall_time > Math.trunc(remaining) ? Math.trunc(remaining) : input.wall_time
+  };
+}
+function passWindowOpen(input) {
+  if (input.total_wall_time === null) return true;
+  const remaining = input.total_wall_time - input.elapsed;
+  return remaining > input.floor_seconds + input.grace_seconds;
+}
 
 // src/harness/benchmark/rpc.mts
 var RpcError = class extends Error {
@@ -1561,14 +2148,14 @@ var RpcError = class extends Error {
     this.errorName = name;
   }
 };
-function isRecord6(value) {
+function isRecord7(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function record(value) {
-  return isRecord6(value) ? value : {};
+  return isRecord7(value) ? value : {};
 }
 function records(value) {
-  return Array.isArray(value) ? value.filter((item) => isRecord6(item)) : [];
+  return Array.isArray(value) ? value.filter((item) => isRecord7(item)) : [];
 }
 function stringOrNull(value) {
   return typeof value === "string" ? value : null;
@@ -1578,7 +2165,7 @@ function numberOrNull(value) {
 }
 function stringMap(value) {
   const output = {};
-  if (!isRecord6(value)) return output;
+  if (!isRecord7(value)) return output;
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === "string") output[key] = item;
   }
@@ -1586,7 +2173,7 @@ function stringMap(value) {
 }
 function numberMap(value) {
   const output = {};
-  if (!isRecord6(value)) return output;
+  if (!isRecord7(value)) return output;
   for (const [key, item] of Object.entries(value)) {
     if (typeof item === "number") output[key] = item;
   }
@@ -1594,9 +2181,9 @@ function numberMap(value) {
 }
 function recordMap(value) {
   const output = {};
-  if (!isRecord6(value)) return output;
+  if (!isRecord7(value)) return output;
   for (const [key, item] of Object.entries(value)) {
-    if (isRecord6(item)) output[key] = item;
+    if (isRecord7(item)) output[key] = item;
   }
   return output;
 }
@@ -1615,11 +2202,24 @@ var RpcEngine = class {
         return translate(event);
       }
       case "core_session.core_limits":
-        return coreLimits(isRecord6(data["budgets"]) ? data["budgets"] : null);
+        return coreLimits(isRecord7(data["budgets"]) ? data["budgets"] : null);
       case "core_session.tool_payload":
         return toolPayload(String(data["tool_call_id"]), data["tool"]);
       case "core_session.tool_action_id":
         return toolActionId(String(data["tool_call_id"]), data["tool"]);
+      case "arena.shape_response":
+        return shapeResponse(data["value"], String(data["shape"] ?? ""));
+      case "arena.request_plan":
+        return requestPlan({
+          path: String(data["path"] ?? ""),
+          solver: Boolean(data["solver"]),
+          solver_base_url: stringOrNull(data["solver_base_url"]),
+          solver_token: stringOrNull(data["solver_token"]),
+          config_base_url: String(data["config_base_url"] ?? ""),
+          config_token: String(data["config_token"] ?? ""),
+          token: stringOrNull(data["token"]),
+          extra_headers: record(data["extra_headers"])
+        });
       case "arena.request_spec":
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
       case "arena.first":
@@ -1717,6 +2317,96 @@ var RpcEngine = class {
         return forbiddenStatus(numberOrNull(data["status"]), String(data["kind"]));
       case "arena.validate_base_url":
         return validateArenaBaseUrl(String(data["base_url"] ?? ""));
+      case "arena.select_reusable_attempt":
+        return selectReusableAttempt(
+          records(data["attempts"]),
+          String(data["competition_id"] ?? "")
+        );
+      case "arena.attempt_rejection":
+        return attemptRejection(
+          String(data["attempt_id"] ?? ""),
+          record(data["attempt"])
+        );
+      case "arena.select_participant":
+        return selectParticipant(
+          records(data["participants"]),
+          String(data["competition_id"] ?? "")
+        );
+      case "arena.participant_id":
+        return participantIdOf(record(data["participant"]));
+      case "arena.materials_view":
+        return materialsView({
+          solver_entry: record(data["solver_entry"]),
+          body: data["body"],
+          case_id: String(data["case_id"] ?? "")
+        });
+      case "arena.solver_code":
+        return solverCode(
+          record(data["solver_entry"]),
+          String(data["case_id"] ?? "")
+        );
+      case "arena.prepare_session":
+        return prepareSession({
+          competition_name: String(data["competition_name"] ?? ""),
+          competition_id: String(data["competition_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          case_domain: String(data["case_domain"] ?? ""),
+          case_metadata: record(data["case_metadata"]),
+          solver_entry: record(data["solver_entry"]),
+          statement: String(data["statement"] ?? ""),
+          handouts: records(data["handouts"]),
+          access: record(data["access"]),
+          solver_base_url: String(data["solver_base_url"] ?? ""),
+          attempt_id: String(data["attempt_id"] ?? ""),
+          solver_token: stringOrNull(data["solver_token"]),
+          attempt_short: String(data["attempt_short"] ?? ""),
+          case_short: String(data["case_short"] ?? "")
+        });
+      case "arena.valid_materials_identifier":
+        return validMaterialsIdentifier(String(data["value"] ?? ""));
+      case "arena.safe_handout_paths":
+        return safeHandoutPaths(
+          data["listing"],
+          typeof data["max_files"] === "number" ? data["max_files"] : void 0
+        );
+      case "arena.accept_handout_size":
+        return acceptHandoutSize({
+          size: Number(data["size"] ?? 0),
+          total: Number(data["total"] ?? 0),
+          max_file: Number(data["max_file"] ?? 0),
+          max_total: Number(data["max_total"] ?? 0)
+        });
+      case "arena.request_failure_result":
+        return failureResultForKind(String(data["kind"] ?? ""));
+      case "arena.unsupported_submission":
+        return unsupportedSubmission();
+      case "arena.start_failure":
+        return startFailure(
+          String(data["kind"] ?? ""),
+          numberOrNull(data["status"])
+        );
+      case "arena.submission_challenge_id":
+        return submissionChallengeId({
+          submission_metadata: record(data["submission_metadata"]),
+          session_metadata: record(data["session_metadata"]),
+          case_id: data["case_id"]
+        });
+      case "arena.report_dict":
+        return arenaReportDict(record(data["report"]), String(data["finished_at"] ?? ""));
+      case "arena.request_failure_entry":
+        return arenaRequestFailureEntry(
+          String(data["challenge_id"] ?? ""),
+          String(data["kind"] ?? ""),
+          numberOrNull(data["status"])
+        );
+      case "arena.case_failure_entry":
+        return arenaCaseFailureEntry(
+          String(data["challenge_id"] ?? ""),
+          stringOrNull(data["kind"]),
+          String(data["error_type"] ?? "")
+        );
+      case "arena.finish_failure_entry":
+        return arenaFinishFailureEntry(String(data["error"] ?? ""));
       case "tsec.classify_failure":
         return classifyPlatformFailure2({
           error_name: String(data["error_name"] ?? ""),
@@ -1804,7 +2494,7 @@ var RpcEngine = class {
           results: recordMap(data["results"]),
           parallel: Number(data["parallel"] ?? 1),
           started_at: String(data["started_at"]),
-          platform_error: isRecord6(data["platform_error"]) ? {
+          platform_error: isRecord7(data["platform_error"]) ? {
             kind: String(data["platform_error"]["kind"]),
             detail: stringOrNull(data["platform_error"]["detail"])
           } : null,
@@ -1812,6 +2502,119 @@ var RpcEngine = class {
         });
       case "tsec.candidate_flag":
         return candidateFlag(String(data["value"] ?? ""));
+      case "tsec.discover_case":
+        return discoverCase(record(data["challenge"]));
+      case "tsec.refreshed_metadata":
+        return refreshedMetadata({
+          case_metadata: record(data["case_metadata"]),
+          challenge: record(data["challenge"])
+        });
+      case "tsec.provision_plan":
+        return provisionPlan({
+          case_id: String(data["case_id"] ?? ""),
+          case_metadata: record(data["case_metadata"]),
+          description: stringOrNull(data["description"]),
+          initial_correct: Number(data["initial_correct"] ?? 0),
+          total: Number(data["total"] ?? 0),
+          hint: stringOrNull(data["hint"]),
+          use_hint: Boolean(data["use_hint"]),
+          addresses: Array.isArray(data["addresses"]) ? data["addresses"].map(String) : [],
+          session_uuid: String(data["session_uuid"] ?? "")
+        });
+      case "tsec.submission_gate":
+        return submissionGate({
+          type: String(data["type"] ?? ""),
+          value: String(data["value"] ?? ""),
+          seen: Array.isArray(data["seen"]) ? data["seen"].map(String) : []
+        });
+      case "tsec.teardown_step":
+        return teardownStep({
+          attempt: Number(data["attempt"] ?? 0),
+          error_name: String(data["error_name"] ?? "")
+        });
+      case "tsec.bucket_step":
+        return bucketStep({
+          tokens: Number(data["tokens"] ?? 0),
+          updated_at: Number(data["updated_at"] ?? 0),
+          now: Number(data["now"] ?? 0),
+          rate: Number(data["rate"] ?? 0),
+          capacity: Number(data["capacity"] ?? 0)
+        });
+      case "tsec.register_instance":
+        return registerInstance({
+          open: Array.isArray(data["open"]) ? data["open"].map(String) : [],
+          code: String(data["code"] ?? ""),
+          limit: Number(data["limit"] ?? 0)
+        });
+      case "sweep.resolve_options":
+        return resolveSweepOptions({
+          parallel: numberOrNull(data["parallel"]),
+          concurrency: Number(data["concurrency"] ?? 1),
+          max_wall_time_seconds: numberOrNull(data["max_wall_time_seconds"]),
+          wall_time: Number(data["wall_time"] ?? 0),
+          max_parallel_challenges: Number(data["max_parallel_challenges"] ?? 3),
+          max_evaluation_wall_time_seconds: Number(
+            data["max_evaluation_wall_time_seconds"] ?? 8 * 3600
+          )
+        });
+      case "sweep.result":
+        return sweepResult({
+          case_id: String(data["case_id"] ?? ""),
+          status: String(data["status"] ?? ""),
+          message: String(data["message"] ?? "")
+        });
+      case "sweep.shape_case_result":
+        return shapeCaseResult({
+          result: record(data["result"]),
+          case_id: String(data["case_id"] ?? ""),
+          case_metadata: record(data["case_metadata"])
+        });
+      case "sweep.case_failure":
+        return caseFailure(
+          String(data["case_id"] ?? ""),
+          stringOrNull(data["kind"]),
+          stringOrNull(data["error_type"])
+        );
+      case "sweep.conflict_state":
+        return conflictState({
+          kind: stringOrNull(data["kind"]),
+          conflict_streak: Number(data["conflict_streak"] ?? 0),
+          cooldown_until: Number(data["cooldown_until"] ?? 0),
+          now: Number(data["now"] ?? 0),
+          conflict_streak_limit: Number(data["conflict_streak_limit"] ?? 2),
+          conflict_cooldown_seconds: Number(data["conflict_cooldown_seconds"] ?? 120)
+        });
+      case "sweep.slot_can_start":
+        return slotCanStart({
+          remaining: Number(data["remaining"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          rapid_failure_seconds: Number(data["rapid_failure_seconds"] ?? 120)
+        });
+      case "sweep.slot_decision":
+        return slotDecision({
+          result: record(data["result"]),
+          best_correct: Number(data["best_correct"] ?? 0),
+          sessions_done: Number(data["sessions_done"] ?? 0),
+          elapsed: Number(data["elapsed"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          max_sessions: Number(data["max_sessions"] ?? 3),
+          early_exit_fraction: Number(data["early_exit_fraction"] ?? 0.6)
+        });
+      case "sweep.dispatch_budget":
+        return dispatchBudget({
+          total_wall_time: numberOrNull(data["total_wall_time"]),
+          elapsed: Number(data["elapsed"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          floor_seconds: Number(data["floor_seconds"] ?? 300),
+          grace_seconds: Number(data["grace_seconds"] ?? 0)
+        });
+      case "sweep.pass_window_open":
+        return passWindowOpen({
+          total_wall_time: numberOrNull(data["total_wall_time"]),
+          elapsed: Number(data["elapsed"] ?? 0),
+          floor_seconds: Number(data["floor_seconds"] ?? 300),
+          grace_seconds: Number(data["grace_seconds"] ?? 0)
+        });
       case "runner.submission_hash":
         return submissionHash(String(data["value"] ?? ""));
       case "runner.summary_key":
@@ -1833,8 +2636,8 @@ var RpcEngine = class {
             model: stringOrNull(entry["model"]),
             submissions: Number(entry["submissions"] ?? 0),
             completed: Boolean(entry["completed"]),
-            budget_used: isRecord6(entry["budget_used"]) ? entry["budget_used"] : {},
-            result_metrics: isRecord6(entry["result_metrics"]) ? entry["result_metrics"] : null
+            budget_used: isRecord7(entry["budget_used"]) ? entry["budget_used"] : {},
+            result_metrics: isRecord7(entry["result_metrics"]) ? entry["result_metrics"] : null
           }))
         );
       case "runner.merge_results":
@@ -1843,6 +2646,63 @@ var RpcEngine = class {
         return emptyBriefSections(String(data["brief"] ?? ""));
       case "runner.valid_raw_evaluation":
         return validRawEvaluation(data["raw"]);
+      case "runner.submission_artifacts":
+        return submissionArtifacts({
+          submission_type: String(data["submission_type"] ?? ""),
+          value_sha256: String(data["value_sha256"] ?? ""),
+          accepted: Boolean(data["accepted"]),
+          score_delta: Number(data["score_delta"] ?? 0),
+          completed: Boolean(data["completed"]),
+          metadata: record(data["metadata"])
+        });
+      case "runner.build_result":
+        return buildBenchmarkResult({
+          run_id: String(data["run_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          case_domain: String(data["case_domain"] ?? ""),
+          case_difficulty: stringOrNull(data["case_difficulty"]),
+          benchmark_type: String(data["benchmark_type"] ?? ""),
+          session_metadata: record(data["session_metadata"]),
+          agent_id: String(data["agent_id"] ?? ""),
+          status: String(data["status"] ?? ""),
+          termination_reason: stringOrNull(data["termination_reason"]),
+          summary: record(data["summary"]),
+          agent_report: record(data["agent_report"]),
+          success: Boolean(data["success"]),
+          score: Number(data["score"] ?? 0),
+          message: data["message"] ?? null,
+          milestones: record(data["milestones"]),
+          evaluation: record(data["evaluation"]),
+          submissions: records(data["submissions"]),
+          cleanup: record(data["cleanup"]),
+          world: record(data["world"]),
+          network: record(data["network"]),
+          progress: record(data["progress"]),
+          duration_ms: Number(data["duration_ms"] ?? 0),
+          agent_metrics: record(data["agent_metrics"]),
+          started: Number(data["started"] ?? 0),
+          runtimes: records(data["runtimes"]).map((item) => ({
+            executor_id: String(item["executor_id"] ?? ""),
+            session_id: String(item["session_id"] ?? ""),
+            index: Number(item["index"] ?? 0),
+            agent_id: String(item["agent_id"] ?? ""),
+            model: stringOrNull(item["model"]),
+            provider: stringOrNull(item["provider"]),
+            prompt: stringOrNull(item["prompt"]),
+            status: String(item["status"] ?? ""),
+            completed: Boolean(item["completed"]),
+            submissions: Number(item["submissions"] ?? 0),
+            budget_used: record(item["budget_used"]),
+            metrics: record(item["metrics"]),
+            result_metrics: isRecord7(item["result_metrics"]) ? item["result_metrics"] : null,
+            summary_present: Boolean(item["summary_present"]),
+            summary_missing_sections: Array.isArray(item["summary_missing_sections"]) ? item["summary_missing_sections"].map(String) : [],
+            restart_briefs: records(item["restart_briefs"]),
+            loop_snapshot: record(item["loop_snapshot"]),
+            first_submission_at: numberOrNull(item["first_submission_at"])
+          })),
+          competing: Boolean(data["competing"])
+        });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

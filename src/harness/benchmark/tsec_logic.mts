@@ -532,3 +532,150 @@ export function candidateFlag(value: string): boolean {
 export function pathExists(path: string): boolean {
   return existsSync(path);
 }
+
+function pythonInt(value: unknown, fallback?: number): number {
+  if (value === null || value === undefined) {
+    if (fallback !== undefined) return fallback;
+    throw new TypeError("int() argument must be a string or a number");
+  }
+  if (typeof value === "boolean") return value ? 1 : 0;
+  const number = Number(value);
+  if (!Number.isFinite(number)) throw new TypeError("int() argument must be a string or a number");
+  return Math.trunc(number);
+}
+
+export function discoverCase(challenge: Fields): Fields {
+  const domain = challenge["domain"] || challenge["category"] || "general";
+  return {
+    id: String(challenge["unique_code"]),
+    benchmark: "tsec",
+    domain: String(domain).toLowerCase(),
+    difficulty: challenge["difficulty"] ?? null,
+    metadata: {
+      level: challenge["level"] ?? null,
+      flag_count: pythonInt(challenge["flag_count"]),
+      correct_flag_count: pythonInt(challenge["correct_flag_count"] ?? 0),
+      total_score: pythonInt(challenge["total_score"] || 0),
+      is_completed: Boolean(challenge["is_completed"]),
+    },
+  };
+}
+
+export function refreshedMetadata(input: {
+  case_metadata: Fields;
+  challenge: Fields;
+}): Fields {
+  return {
+    ...input.case_metadata,
+    flag_count: pythonInt(input.challenge["flag_count"]),
+    correct_flag_count: pythonInt(input.challenge["correct_flag_count"] ?? 0),
+    is_completed: Boolean(input.challenge["is_completed"]),
+  };
+}
+
+export function provisionPlan(input: {
+  case_id: string;
+  case_metadata: Fields;
+  description: string | null;
+  initial_correct: number;
+  total: number;
+  hint: string | null;
+  use_hint: boolean;
+  addresses: string[];
+  session_uuid: string;
+}): Fields {
+  const targets = input.addresses.map((address, index) => ({
+    id: `target-${index + 1}`,
+    address: String(address),
+    metadata: {source: "tsec.start_challenge"},
+  }));
+  const objective = buildTsecObjective({
+    description: input.description,
+    initial_correct: input.initial_correct,
+    total: input.total,
+    hint: input.hint,
+  });
+  const remaining = Math.max(0, input.total - input.initial_correct);
+  return {
+    session_id: `tsec-session-${input.session_uuid}`,
+    objective,
+    targets,
+    metadata: {
+      ...input.case_metadata,
+      hint_used: input.use_hint,
+      hint: input.hint,
+      hint_trigger: input.use_hint ? "immediate" : null,
+      initial_correct: input.initial_correct,
+      total_flags: input.total,
+      remaining_at_start: remaining,
+    },
+  };
+}
+
+export function submissionGate(input: {
+  type: string;
+  value: string;
+  seen: string[];
+}): {result: Fields | null} {
+  if (input.type !== "flag") {
+    return {result: {accepted: false, metadata: {reason: "unsupported_submission_type"}}};
+  }
+  if (input.seen.includes(input.value)) {
+    return {
+      result: {
+        accepted: false,
+        completed: false,
+        metadata: {duplicate: true, loot_gate: "already_submitted"},
+      },
+    };
+  }
+  return {result: null};
+}
+
+export function teardownStep(input: {
+  attempt: number;
+  error_name: string;
+}): {closed: boolean; delay: number | null} {
+  if (input.error_name === "InvalidState") return {closed: true, delay: null};
+  if (input.attempt < 2) return {closed: false, delay: 2.0 * (input.attempt + 1)};
+  return {closed: false, delay: null};
+}
+
+export function bucketStep(input: {
+  tokens: number;
+  updated_at: number;
+  now: number;
+  rate: number;
+  capacity: number;
+}): {tokens: number; updated_at: number; granted: boolean; sleep: number} {
+  let tokens = input.tokens;
+  let updatedAt = input.updated_at;
+  const elapsed = input.now - updatedAt;
+  if (elapsed > 0) {
+    tokens = Math.min(input.capacity, tokens + elapsed * input.rate);
+    updatedAt = input.now;
+  }
+  if (tokens >= 1.0) {
+    return {tokens: tokens - 1.0, updated_at: updatedAt, granted: true, sleep: 0};
+  }
+  return {
+    tokens,
+    updated_at: updatedAt,
+    granted: false,
+    sleep: (1.0 - tokens) / input.rate,
+  };
+}
+
+export function registerInstance(input: {
+  open: string[];
+  code: string;
+  limit: number;
+}): {error: "duplicate" | "limit" | null; open: string[]} {
+  if (input.open.includes(input.code)) {
+    return {error: "duplicate", open: input.open};
+  }
+  if (input.open.length >= input.limit) {
+    return {error: "limit", open: input.open};
+  }
+  return {error: null, open: [...input.open, input.code]};
+}

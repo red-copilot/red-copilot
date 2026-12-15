@@ -3,6 +3,7 @@ import {arenaRequestSpec} from "./arena_requests.mts";
 import * as arena from "./arena_logic.mts";
 import * as tsec from "./tsec_logic.mts";
 import * as runner from "./runner_logic.mts";
+import * as sweep from "./sweep_logic.mts";
 import type {Fields} from "./arena_logic.mts";
 
 class RpcError extends Error {
@@ -83,6 +84,19 @@ export class RpcEngine {
       case "core_session.tool_action_id":
         return coreSession.toolActionId(String(data["tool_call_id"]), data["tool"]);
 
+      case "arena.shape_response":
+        return arena.shapeResponse(data["value"], String(data["shape"] ?? ""));
+      case "arena.request_plan":
+        return arena.requestPlan({
+          path: String(data["path"] ?? ""),
+          solver: Boolean(data["solver"]),
+          solver_base_url: stringOrNull(data["solver_base_url"]),
+          solver_token: stringOrNull(data["solver_token"]),
+          config_base_url: String(data["config_base_url"] ?? ""),
+          config_token: String(data["config_token"] ?? ""),
+          token: stringOrNull(data["token"]),
+          extra_headers: record(data["extra_headers"]),
+        });
       case "arena.request_spec":
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
 
@@ -181,6 +195,96 @@ export class RpcEngine {
         return arena.forbiddenStatus(numberOrNull(data["status"]), String(data["kind"]));
       case "arena.validate_base_url":
         return arena.validateArenaBaseUrl(String(data["base_url"] ?? ""));
+      case "arena.select_reusable_attempt":
+        return arena.selectReusableAttempt(
+          records(data["attempts"]),
+          String(data["competition_id"] ?? ""),
+        );
+      case "arena.attempt_rejection":
+        return arena.attemptRejection(
+          String(data["attempt_id"] ?? ""),
+          record(data["attempt"]),
+        );
+      case "arena.select_participant":
+        return arena.selectParticipant(
+          records(data["participants"]),
+          String(data["competition_id"] ?? ""),
+        );
+      case "arena.participant_id":
+        return arena.participantIdOf(record(data["participant"]));
+      case "arena.materials_view":
+        return arena.materialsView({
+          solver_entry: record(data["solver_entry"]),
+          body: data["body"],
+          case_id: String(data["case_id"] ?? ""),
+        });
+      case "arena.solver_code":
+        return arena.solverCode(
+          record(data["solver_entry"]),
+          String(data["case_id"] ?? ""),
+        );
+      case "arena.prepare_session":
+        return arena.prepareSession({
+          competition_name: String(data["competition_name"] ?? ""),
+          competition_id: String(data["competition_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          case_domain: String(data["case_domain"] ?? ""),
+          case_metadata: record(data["case_metadata"]),
+          solver_entry: record(data["solver_entry"]),
+          statement: String(data["statement"] ?? ""),
+          handouts: records(data["handouts"]),
+          access: record(data["access"]),
+          solver_base_url: String(data["solver_base_url"] ?? ""),
+          attempt_id: String(data["attempt_id"] ?? ""),
+          solver_token: stringOrNull(data["solver_token"]),
+          attempt_short: String(data["attempt_short"] ?? ""),
+          case_short: String(data["case_short"] ?? ""),
+        });
+      case "arena.valid_materials_identifier":
+        return arena.validMaterialsIdentifier(String(data["value"] ?? ""));
+      case "arena.safe_handout_paths":
+        return arena.safeHandoutPaths(
+          data["listing"],
+          typeof data["max_files"] === "number" ? data["max_files"] : undefined,
+        );
+      case "arena.accept_handout_size":
+        return arena.acceptHandoutSize({
+          size: Number(data["size"] ?? 0),
+          total: Number(data["total"] ?? 0),
+          max_file: Number(data["max_file"] ?? 0),
+          max_total: Number(data["max_total"] ?? 0),
+        });
+      case "arena.request_failure_result":
+        return arena.failureResultForKind(String(data["kind"] ?? ""));
+      case "arena.unsupported_submission":
+        return arena.unsupportedSubmission();
+      case "arena.start_failure":
+        return arena.startFailure(
+          String(data["kind"] ?? ""),
+          numberOrNull(data["status"]),
+        );
+      case "arena.submission_challenge_id":
+        return arena.submissionChallengeId({
+          submission_metadata: record(data["submission_metadata"]),
+          session_metadata: record(data["session_metadata"]),
+          case_id: data["case_id"],
+        });
+      case "arena.report_dict":
+        return arena.arenaReportDict(record(data["report"]), String(data["finished_at"] ?? ""));
+      case "arena.request_failure_entry":
+        return arena.arenaRequestFailureEntry(
+          String(data["challenge_id"] ?? ""),
+          String(data["kind"] ?? ""),
+          numberOrNull(data["status"]),
+        );
+      case "arena.case_failure_entry":
+        return arena.arenaCaseFailureEntry(
+          String(data["challenge_id"] ?? ""),
+          stringOrNull(data["kind"]),
+          String(data["error_type"] ?? ""),
+        );
+      case "arena.finish_failure_entry":
+        return arena.arenaFinishFailureEntry(String(data["error"] ?? ""));
 
       case "tsec.classify_failure":
         return tsec.classifyPlatformFailure({
@@ -279,6 +383,121 @@ export class RpcEngine {
         });
       case "tsec.candidate_flag":
         return tsec.candidateFlag(String(data["value"] ?? ""));
+      case "tsec.discover_case":
+        return tsec.discoverCase(record(data["challenge"]));
+      case "tsec.refreshed_metadata":
+        return tsec.refreshedMetadata({
+          case_metadata: record(data["case_metadata"]),
+          challenge: record(data["challenge"]),
+        });
+      case "tsec.provision_plan":
+        return tsec.provisionPlan({
+          case_id: String(data["case_id"] ?? ""),
+          case_metadata: record(data["case_metadata"]),
+          description: stringOrNull(data["description"]),
+          initial_correct: Number(data["initial_correct"] ?? 0),
+          total: Number(data["total"] ?? 0),
+          hint: stringOrNull(data["hint"]),
+          use_hint: Boolean(data["use_hint"]),
+          addresses: Array.isArray(data["addresses"])
+            ? data["addresses"].map(String)
+            : [],
+          session_uuid: String(data["session_uuid"] ?? ""),
+        });
+      case "tsec.submission_gate":
+        return tsec.submissionGate({
+          type: String(data["type"] ?? ""),
+          value: String(data["value"] ?? ""),
+          seen: Array.isArray(data["seen"]) ? data["seen"].map(String) : [],
+        });
+      case "tsec.teardown_step":
+        return tsec.teardownStep({
+          attempt: Number(data["attempt"] ?? 0),
+          error_name: String(data["error_name"] ?? ""),
+        });
+      case "tsec.bucket_step":
+        return tsec.bucketStep({
+          tokens: Number(data["tokens"] ?? 0),
+          updated_at: Number(data["updated_at"] ?? 0),
+          now: Number(data["now"] ?? 0),
+          rate: Number(data["rate"] ?? 0),
+          capacity: Number(data["capacity"] ?? 0),
+        });
+      case "tsec.register_instance":
+        return tsec.registerInstance({
+          open: Array.isArray(data["open"]) ? data["open"].map(String) : [],
+          code: String(data["code"] ?? ""),
+          limit: Number(data["limit"] ?? 0),
+        });
+      case "sweep.resolve_options":
+        return sweep.resolveSweepOptions({
+          parallel: numberOrNull(data["parallel"]),
+          concurrency: Number(data["concurrency"] ?? 1),
+          max_wall_time_seconds: numberOrNull(data["max_wall_time_seconds"]),
+          wall_time: Number(data["wall_time"] ?? 0),
+          max_parallel_challenges: Number(data["max_parallel_challenges"] ?? 3),
+          max_evaluation_wall_time_seconds: Number(
+            data["max_evaluation_wall_time_seconds"] ?? 8 * 3600,
+          ),
+        });
+      case "sweep.result":
+        return sweep.sweepResult({
+          case_id: String(data["case_id"] ?? ""),
+          status: String(data["status"] ?? ""),
+          message: String(data["message"] ?? ""),
+        });
+      case "sweep.shape_case_result":
+        return sweep.shapeCaseResult({
+          result: record(data["result"]),
+          case_id: String(data["case_id"] ?? ""),
+          case_metadata: record(data["case_metadata"]),
+        });
+      case "sweep.case_failure":
+        return sweep.caseFailure(
+          String(data["case_id"] ?? ""),
+          stringOrNull(data["kind"]),
+          stringOrNull(data["error_type"]),
+        );
+      case "sweep.conflict_state":
+        return sweep.conflictState({
+          kind: stringOrNull(data["kind"]),
+          conflict_streak: Number(data["conflict_streak"] ?? 0),
+          cooldown_until: Number(data["cooldown_until"] ?? 0),
+          now: Number(data["now"] ?? 0),
+          conflict_streak_limit: Number(data["conflict_streak_limit"] ?? 2),
+          conflict_cooldown_seconds: Number(data["conflict_cooldown_seconds"] ?? 120),
+        });
+      case "sweep.slot_can_start":
+        return sweep.slotCanStart({
+          remaining: Number(data["remaining"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          rapid_failure_seconds: Number(data["rapid_failure_seconds"] ?? 120),
+        });
+      case "sweep.slot_decision":
+        return sweep.slotDecision({
+          result: record(data["result"]),
+          best_correct: Number(data["best_correct"] ?? 0),
+          sessions_done: Number(data["sessions_done"] ?? 0),
+          elapsed: Number(data["elapsed"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          max_sessions: Number(data["max_sessions"] ?? 3),
+          early_exit_fraction: Number(data["early_exit_fraction"] ?? 0.6),
+        });
+      case "sweep.dispatch_budget":
+        return sweep.dispatchBudget({
+          total_wall_time: numberOrNull(data["total_wall_time"]),
+          elapsed: Number(data["elapsed"] ?? 0),
+          wall_time: Number(data["wall_time"] ?? 0),
+          floor_seconds: Number(data["floor_seconds"] ?? 300),
+          grace_seconds: Number(data["grace_seconds"] ?? 0),
+        });
+      case "sweep.pass_window_open":
+        return sweep.passWindowOpen({
+          total_wall_time: numberOrNull(data["total_wall_time"]),
+          elapsed: Number(data["elapsed"] ?? 0),
+          floor_seconds: Number(data["floor_seconds"] ?? 300),
+          grace_seconds: Number(data["grace_seconds"] ?? 0),
+        });
 
       case "runner.submission_hash":
         return runner.submissionHash(String(data["value"] ?? ""));
@@ -315,6 +534,67 @@ export class RpcEngine {
         return runner.emptyBriefSections(String(data["brief"] ?? ""));
       case "runner.valid_raw_evaluation":
         return runner.validRawEvaluation(data["raw"]);
+      case "runner.submission_artifacts":
+        return runner.submissionArtifacts({
+          submission_type: String(data["submission_type"] ?? ""),
+          value_sha256: String(data["value_sha256"] ?? ""),
+          accepted: Boolean(data["accepted"]),
+          score_delta: Number(data["score_delta"] ?? 0),
+          completed: Boolean(data["completed"]),
+          metadata: record(data["metadata"]),
+        });
+      case "runner.build_result":
+        return runner.buildBenchmarkResult({
+          run_id: String(data["run_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          case_domain: String(data["case_domain"] ?? ""),
+          case_difficulty: stringOrNull(data["case_difficulty"]),
+          benchmark_type: String(data["benchmark_type"] ?? ""),
+          session_metadata: record(data["session_metadata"]),
+          agent_id: String(data["agent_id"] ?? ""),
+          status: String(data["status"] ?? ""),
+          termination_reason: stringOrNull(data["termination_reason"]),
+          summary: record(data["summary"]),
+          agent_report: record(data["agent_report"]),
+          success: Boolean(data["success"]),
+          score: Number(data["score"] ?? 0),
+          message: data["message"] ?? null,
+          milestones: record(data["milestones"]),
+          evaluation: record(data["evaluation"]),
+          submissions: records(data["submissions"]),
+          cleanup: record(data["cleanup"]),
+          world: record(data["world"]),
+          network: record(data["network"]),
+          progress: record(data["progress"]),
+          duration_ms: Number(data["duration_ms"] ?? 0),
+          agent_metrics: record(data["agent_metrics"]),
+          started: Number(data["started"] ?? 0),
+          runtimes: records(data["runtimes"]).map((item) => ({
+            executor_id: String(item["executor_id"] ?? ""),
+            session_id: String(item["session_id"] ?? ""),
+            index: Number(item["index"] ?? 0),
+            agent_id: String(item["agent_id"] ?? ""),
+            model: stringOrNull(item["model"]),
+            provider: stringOrNull(item["provider"]),
+            prompt: stringOrNull(item["prompt"]),
+            status: String(item["status"] ?? ""),
+            completed: Boolean(item["completed"]),
+            submissions: Number(item["submissions"] ?? 0),
+            budget_used: record(item["budget_used"]),
+            metrics: record(item["metrics"]),
+            result_metrics: isRecord(item["result_metrics"])
+              ? item["result_metrics"]
+              : null,
+            summary_present: Boolean(item["summary_present"]),
+            summary_missing_sections: Array.isArray(item["summary_missing_sections"])
+              ? item["summary_missing_sections"].map(String)
+              : [],
+            restart_briefs: records(item["restart_briefs"]),
+            loop_snapshot: record(item["loop_snapshot"]),
+            first_submission_at: numberOrNull(item["first_submission_at"]),
+          })),
+          competing: Boolean(data["competing"]),
+        });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }
