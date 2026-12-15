@@ -27,7 +27,7 @@ test("every JSONL engine CLI serves ping and encodes malformed input", () => {
     JSON.stringify({id: 2, op: "bogus", args: {}}),
     "not-json",
   ].join("\n") + "\n";
-  for (const name of ["world", "agent", "agent_workspace", "verifier", "core"]) {
+  for (const name of ["world", "agent", "agent_workspace", "verifier", "core", "solver_loop"]) {
     const result = spawnSync(
       process.execPath,
       ["--disable-warning=ExperimentalWarning", cliPath(name), "--rpc"],

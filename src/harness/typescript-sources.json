@@ -98,6 +98,9 @@
     "src/harness/runtime/results.mts": "6f7efdb802d3dcbf09a67f16737794278275fd5f872892859e94f3b8228305d2",
     "src/harness/runtime/rpc.mts": "e107f682400d2e4ff20045c188b62c64591e1f8ae5076b9b201a72edb409c389",
     "src/harness/runtime/util.mts": "ab369253e61024e468857fb646738eccdc22a835555764658941f9eee742239c",
+    "src/harness/solver_loop/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
+    "src/harness/solver_loop/logic.mts": "fbbabacdff4ba8492fddf6a513d55a636c3b3534ed0e8da00e0eb91e52a9de0d",
+    "src/harness/solver_loop/rpc.mts": "4f677d28c87bb16fa12db3ed7891bab83a3cf92644900c717460e6fbc78954e6",
     "src/harness/solver_policy/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
     "src/harness/solver_policy/logic.mts": "455b813f36ff276cc9c027c63040173b185e276dcbe494dbc13d315f3ccdd6e7",
     "src/harness/solver_policy/rpc.mts": "bfcdf69f95562524485e32ea6c65815cc20fc01253541a19d6a8e0a397c74b83",
@@ -135,6 +138,7 @@
     "src/harness/pi_adapter/engine.mjs": "9bd10b8a8ce56f8ef29fb0d4be735e41e40f2915d50cc466458f7bcce74e58ad",
     "src/harness/policy/engine.mjs": "b0ab4fc7b674ed2359a652b9ab2b562409c809cd3215bd2c43faef419df7617e",
     "src/harness/runtime/engine.mjs": "8aa5c6c9764f2269f24aa04d252312ed4847519eed1ce75100c3ce12ab76d43c",
+    "src/harness/solver_loop/engine.mjs": "f37fb75240cb78796e722d2276ba45ce9985b98ec19ff939e75647e3a2537793",
     "src/harness/solver_policy/engine.mjs": "76bfde9fd26561b177a17079be4b604ae6ab0f9e182b2f3329909c2c83926c59",
     "src/harness/verifier/engine.mjs": "ea49615f694f289d34d9323ef89ac087981881870c83e43a9b951f711cff0b70",
     "src/harness/world/engine.mjs": "b1aafa2858ab5593a348aaa031c0a340e980709b70cff6415fff58f55ac08ce8"
