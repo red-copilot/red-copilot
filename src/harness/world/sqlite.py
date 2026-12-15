@@ -5,6 +5,8 @@ import os
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -47,19 +49,16 @@ class SQLiteWorldRepository:
         self._import_legacy_jsonl_if_needed()
         self._snapshot_cache = self.snapshot
 
-    def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(
-            self.db_path,
-            timeout=5.0,
-            isolation_level=None,
-        )
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=5000")
-        # The World is the authoritative store; pay for a durable commit rather
-        # than risk losing the last events on a power cut.
-        connection.execute("PRAGMA synchronous=FULL")
-        return connection
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        # sqlite3's own context manager ends a transaction but leaves the
+        # handle open. Close it even if initialization or commit fails.
+        with closing(sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("PRAGMA busy_timeout=5000")
+            db.execute("PRAGMA synchronous=FULL")
+            yield db
 
     def _initialize(self) -> None:
         deadline = time.monotonic() + 5.0
@@ -261,8 +260,9 @@ class SQLiteWorldRepository:
                         raise ValueError(
                             f"world event id {event.id} already exists with different payload"
                         )
-                    connection.execute("COMMIT")
+                    # Read revision and objects before releasing the writer lock.
                     snapshot = self._load_snapshot(connection)
+                    connection.execute("COMMIT")
                     self._snapshot_cache = snapshot
                     return self._snapshot_view(snapshot)
 
@@ -347,7 +347,8 @@ class SQLiteWorldRepository:
                 connection.execute("COMMIT")
                 self._snapshot_cache = candidate
             except Exception:
-                connection.execute("ROLLBACK")
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 raise
 
         if new_revision % self.snapshot_interval == 0:
@@ -444,7 +445,8 @@ class SQLiteWorldRepository:
                 fsync_directory(self.export_event_path.parent)
                 connection.execute("COMMIT")
             except Exception:
-                connection.execute("ROLLBACK")
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 raise
             finally:
                 temp_events.unlink(missing_ok=True)
@@ -457,11 +459,18 @@ class SQLiteWorldRepository:
     def integrity_check(self) -> dict[str, object]:
         """Check SQLite structure and parity among events, objects, and exports."""
         with self._connect() as connection:
+            # Hold one WAL snapshot across metadata, materialized rows and
+            # replay. Another process may append while this check is running.
+            connection.execute("BEGIN")
             sqlite_results = [
                 str(row[0]) for row in connection.execute("PRAGMA integrity_check").fetchall()
             ]
             materialized = self._load_snapshot(connection)
-        replayed = self.replay()
+            replayed = WorldSnapshot()
+            event_count = 0
+            for row in connection.execute("SELECT payload_json FROM world_events ORDER BY sequence"):
+                self._reducer.apply(replayed, WorldEvent.model_validate_json(row["payload_json"]))
+                event_count += 1
         issues: list[str] = []
         if sqlite_results != ["ok"]:
             issues.append("sqlite_integrity_check_failed")
@@ -493,7 +502,7 @@ class SQLiteWorldRepository:
             "ok": not issues,
             "sqlite": sqlite_results,
             "revision": materialized.revision,
-            "event_count": len(self.events()),
+            "event_count": event_count,
             "issues": issues,
         }
 
@@ -502,7 +511,7 @@ class SQLiteWorldRepository:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         self.flush()
-        with self._connect() as source, sqlite3.connect(destination) as target:
+        with self._connect() as source, closing(sqlite3.connect(destination)) as target:
             source.backup(target)
         restored = SQLiteWorldRepository(destination, snapshot_interval=self.snapshot_interval)
         restored.flush()

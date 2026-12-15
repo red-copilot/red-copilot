@@ -13,6 +13,7 @@ import stat
 import threading
 import uuid
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -307,8 +308,8 @@ class Orchestrator:
                     raise FileNotFoundError(f"resume world state not found: {source}")
                 if source.suffix == ".db":
                     with (
-                        sqlite3.connect(source) as source_db,
-                        sqlite3.connect(world_db_path) as target_db,
+                        closing(sqlite3.connect(source)) as source_db,
+                        closing(sqlite3.connect(world_db_path)) as target_db,
                     ):
                         source_db.backup(target_db)
                 else:

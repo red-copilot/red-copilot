@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,7 @@ def test_tampered_payload_is_detected(tmp_path: Path) -> None:
     log = _log(tmp_path)
     log.append(_claim("c1"))
     log.close()
-    with sqlite3.connect(tmp_path / "core.db") as conn:
+    with closing(sqlite3.connect(tmp_path / "core.db")) as conn:
         conn.execute(
             "UPDATE core_event SET payload = ? WHERE event_id = ?",
             ('{"claim_id":"c1","producer":"agent","text":"tampered"}', "c1"),

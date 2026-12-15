@@ -7,6 +7,7 @@ import threading
 import time
 import tracemalloc
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
 import pytest
 
@@ -45,7 +46,7 @@ def test_sqlite_world_repository_is_transactional_and_reopenable(tmp_path) -> No
     reopened = SQLiteWorldRepository(tmp_path / "world.db")
     assert reopened.snapshot == repository.snapshot
 
-    with sqlite3.connect(tmp_path / "world.db") as connection:
+    with closing(sqlite3.connect(tmp_path / "world.db")) as connection:
         mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
         assert mode.lower() == "wal"
         count = connection.execute("SELECT COUNT(*) FROM world_events").fetchone()[0]
@@ -243,7 +244,7 @@ def test_sqlite_world_rejects_a_malformed_legacy_file_before_importing(tmp_path)
     with pytest.raises(ValueError):
         SQLiteWorldRepository(event_path)
 
-    with sqlite3.connect(tmp_path / "world.db") as connection:
+    with closing(sqlite3.connect(tmp_path / "world.db")) as connection:
         count = connection.execute("SELECT COUNT(*) FROM world_events").fetchone()[0]
     assert count == 0
 
@@ -526,3 +527,61 @@ def test_readonly_snapshot_shares_the_cache_and_survives_appends(tmp_path) -> No
     reloaded = repo.readonly_snapshot
     assert reloaded is not fresh
     assert set(reloaded.observations) == {"obs-a", "obs-b", "obs-external"}
+
+
+def test_sqlite_closes_handles_on_reads_failures_and_backups(tmp_path, monkeypatch) -> None:
+    handles = []
+    connect = sqlite3.connect
+
+    def track(*args, **kwargs):
+        db = connect(*args, **kwargs)
+        handles.append(db)
+        return db
+
+    monkeypatch.setattr(sqlite3, "connect", track)
+    repo = SQLiteWorldRepository(tmp_path / "world.db")
+    repo.upsert("goal", Goal(id="g", description="saved"))
+    with pytest.raises(WorldConflictError):
+        repo.remove("goal", "g", expected_revision=0)
+    repo.backup_to(tmp_path / "backup" / "world.db")
+    assert repo.revision == 1
+    assert handles
+    try:
+        for db in handles:
+            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+                db.execute("SELECT 1")
+    finally:
+        for db in handles:
+            db.close()
+
+
+def test_duplicate_read_does_not_hide_snapshot_failure(tmp_path, monkeypatch) -> None:
+    repo = SQLiteWorldRepository(tmp_path / "world.db")
+    event = WorldEvent(id="duplicate", kind="goal", object={"id": "g", "description": "saved"})
+    repo.append(event)
+
+    def fail_read(connection):
+        raise ValueError("snapshot unreadable")
+
+    monkeypatch.setattr(repo, "_load_snapshot", fail_read)
+    with pytest.raises(ValueError, match="snapshot unreadable"):
+        repo.append(event)
+    assert repo.revision == 1
+
+
+def test_integrity_reads_one_committed_revision_during_external_write(tmp_path, monkeypatch) -> None:
+    repo = SQLiteWorldRepository(tmp_path / "world.db")
+    writer = SQLiteWorldRepository(repo.db_path)
+    repo.upsert("goal", Goal(id="first", description="saved"))
+    load = repo._load_snapshot
+
+    def write_after_load(connection):
+        snapshot = load(connection)
+        writer.upsert("goal", Goal(id="next", description="later"))
+        return snapshot
+
+    monkeypatch.setattr(repo, "_load_snapshot", write_after_load)
+    report = repo.integrity_check()
+    assert report["ok"], report["issues"]
+    assert report["revision"] == report["event_count"] == 1
+    assert writer.revision == 2

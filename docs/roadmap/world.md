@@ -17,6 +17,13 @@ Deliver: retention and compaction without losing provenance, indexed SQLite quer
 Accept: replay parity after compaction, large synthetic runs within the stated latency and storage budgets, corruption detection.
 State: implemented; the 1,000-event fixture stays under 10s plain and 30s under branch coverage, 32 MiB traced allocation and 20 MiB stored bytes with replay/export/snapshot parity checks, backup/restore and corrupt-snapshot detection. SQLite is the only live store; a validated, idempotent legacy JSONL import remains as a one-time migration path. The authoritative DB uses `synchronous=FULL`, export files are fsynced and published as a pair with a directory fsync, and the informational snapshot cache is serialized with writers. Evidence: `tests/test_sqlite_world.py`.
 
+2026-12-15. Repository connections close when the transaction scope ends, including
+exception paths and backup destinations. Holding strong references during initialization
+plus 100 revision reads left 103 of 103 connections open before the fix and zero after
+it. Integrity checks now replay and count events in a single scan of the same SQLite
+snapshot as the materialized state. The duplicate-event path reads before commit and
+preserves the original exception. See `tests/test_sqlite_world.py`.
+
 ### WLD-04 [ ] experimental — Learning-based retrieval
 Deliver: only propose after WLD-02 ablations establish retrieval bottlenecks, comparing against the deterministic baseline on held-out domains.
 Accept: measurable success gain relative to cost, reproducible offline model availability and a rollback path.
