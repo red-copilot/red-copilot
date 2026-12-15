@@ -92,6 +92,12 @@ in `tests/offline/cli.test.mts`. See [usage](../typescript-offline.md).
 Milestone mapping and failure attribution are still pending. Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md),
 defect D6.
 
+2026-12-15. Offline event summaries distinguish open intervals, repeated starts,
+score events and unique subjects. Unknown versions and conflicting task identities
+fail consistently across result renderers. Synthetic coverage in
+`tests/offline/cli.test.mts` includes malformed exports, simultaneous sessions,
+missing end markers and private fields. No platform result is inferred.
+
 ### BEN-10 [~] P2 — Seven-dimension offline coverage
 Deliver: every dimension the hosted platform names has a triage direction, a strategy card, a
 read-only knowledge page and at least one offline drill with an independent verifier, so a weak

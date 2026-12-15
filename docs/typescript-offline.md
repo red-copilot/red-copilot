@@ -28,6 +28,20 @@ npm start --silent -- compare "$root/1" "$root/2" "$root/3"
 
 `compare` 每次读取 2 至 32 个目录。不同任务或重复运行标识会使比较失败。每项指标独立计算有效样本数 `samples`、均值 `mean` 和变异系数 `cv`。缺失值不计入均值。有效样本至少三个且均值为正时，`cv` 等于总体标准差除以均值，其余情况为 `null`。例如示例的零费用会得到 `mean=0` 和 `cv=null`。使用相同的机器、题包和运行配置进行比较，程序只检查任务与运行标识。
 
+## 核对导出的事件 CSV
+
+```sh
+npm start --silent -- events /path/to/run-events.csv
+```
+
+`events` 从本地 UTF-8 文件读取五列，依次为时间、事件类型、关联题目、题目编码、附加信息。支持 BOM、带引号的逗号和换行。只使用时间、事件类型和题目编码，输出中省略题名、编码和附加信息。输入限制为 16 MiB、10 万条事件，单条记录的解析限制为 64 KiB。解析使用随包发布的 [csv-parse](../src/harness/offline/csv-parse-LICENSE)。
+
+- 文件应从任务开始事件起按时间排序。时间倒序、同一编码重复启动但未关闭、没有对应启动的关闭记录都会使检查退出 2，避免错误配对。
+- `window_seconds` 是首尾事件的间隔。只有出现任务结束事件，`end_recorded` 才为真。缺失关闭事件的区间单列在 `open_at_cutoff` 和 `open_observed_seconds`，不参与已闭合区间的中位数或最长时长。
+- `closed_seconds` 只累计启动和关闭配对完整的区间，并发时可能大于首尾间隔。`duration` 同时给出精确 600 秒、570 至 630 秒和超过 630 秒的数量。这些是统计区间，不能用于推断运行配置。
+- `restarts` 按相同题目编码的关闭到下次启动计算间隔。`count` 统计重启总次数，`subjects_restarted` 统计至少重启过一次的编码数。`within_30s` 包含恰好 30 秒的记录。该事件序列不记录调度原因和环境身份。
+- `subjects_with_score` 统计至少出现一次得分事件的编码数。`without_score` 仅覆盖在日志中启动过、没有任何得分记录的题目。两者均不表示平台的最终解题数。
+
 ## 复盘已有 Harness 记录
 
 | 命令 | 读取内容 | 输出 |
@@ -37,7 +51,7 @@ npm start --silent -- compare "$root/1" "$root/2" "$root/3"
 | `npm start --silent -- compare DIR_A DIR_B DIR_C` | 各目录的 `result.json` | 已记录的成功、失败、未报告次数及资源统计 |
 | `npm start --silent -- audit DIR` | `result.json`、`core.db` 及可选 WAL | [账本一致性报告](typescript-integrity.md) |
 
-`report` 和 `compare` 每次读一个最多 16 MiB 的普通文件，拒绝作为运行目录或结果文件的符号链接。支持本地任务的 `task_id`、基准运行的 `benchmark.type` 与 `benchmark.case_id`、核心账本运行的顶层 `case_id`。例如核心账本的 `metrics.tokens` 和 v2 运行的 `metrics.total_tokens` 都投影为 `total_tokens`。比较只汇总已有字段，不验证来源，也不执行任务。
+`report` 和 `compare` 每次读一个最多 16 MiB 的普通文件，拒绝作为运行目录或结果文件的符号链接。支持本地任务的 `task_id`、基准运行的 `benchmark.type` 与 `benchmark.case_id`、核心账本运行的顶层 `case_id`。例如核心账本的 `metrics.tokens` 和 v2 运行的 `metrics.total_tokens` 都投影为 `total_tokens`。摘要、完整报告、比较都先检查记录版本、任务标识与关键计数。未知版本、冲突标识或相互矛盾的计数会退出 2。缺少任务标识的旧记录可以单独查看，不能参与比较。比较只汇总已有字段，不验证来源，也不执行任务。
 
 已安装 Python Harness 时，`harness report DIR` 通过相同的 TypeScript 入口生成完整报告。它需要 Node.js 22.18+，子进程不继承主机环境，超时为 30 秒。只有旧版追踪文件的审计仍由 Python `harness audit-run DIR` 处理。报告和解题命令在成功输出时退出 0，输入或引擎异常退出 2，系统拒绝网络隔离时启动器会以非零状态退出。账本审计沿用 0、1、2 三种退出码。
 
@@ -46,6 +60,7 @@ npm start --silent -- compare "$root/1" "$root/2" "$root/3"
 ```text
 npm start → offline/cli.mts
               ├─ solve   → run.sh → 隔离的 Node.js → ctf/input → ctf/solver → ctf/codecs
+              ├─ events  → events.mts → CSV 事件汇总
               ├─ report  → report.mts → metrics.mts
               ├─ compare → report.mts → metrics.mts
               └─ audit   → integrity/engine.mjs → SQLite 私有副本

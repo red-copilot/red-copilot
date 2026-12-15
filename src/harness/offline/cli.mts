@@ -1,16 +1,18 @@
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
-import {compare, ReportError, summarize} from "./metrics.mts";
+import {summarizeExport} from "./events.mts";
+import {compare, ReportError} from "./metrics.mts";
 import {fullReport, readResult} from "./report.mts";
 
 const usage = `Usage: npm start -- COMMAND [ARGS]
   solve [--measure] [--demo | FILE | - | --text FILE|-]   Isolated Linux text puzzles
   report [--full] RUN_DIR                     Saved result summary or full report
   compare RUN_DIR RUN_DIR [RUN_DIR ...]       Resource variation for one task
+  events FILE.csv                             Aggregate recorded event intervals
   audit RUN_DIR                               SQLite ledger integrity check`;
 
 function* results(paths: string[]) {
-  for (const path of paths) yield readResult(path).result;
+  for (const path of paths) yield readResult(path);
 }
 
 function main([command, ...args]: string[]): number {
@@ -35,7 +37,8 @@ function main([command, ...args]: string[]): number {
     return 0;
   }
   let output;
-  if (command === "report" && args.length === 1) output = summarize(readResult(args[0]!).result);
+  if (command === "events" && args.length === 1) output = summarizeExport(args[0]!);
+  else if (command === "report" && args.length === 1) output = readResult(args[0]!).summary;
   else if (command === "compare" && args.length >= 2 && args.length <= 32) output = compare(results(args));
   else throw new ReportError(usage);
   process.stdout.write(JSON.stringify(output, null, 2) + "\n");

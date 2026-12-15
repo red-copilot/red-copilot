@@ -29,6 +29,9 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
   launcher and the standalone audit program through fixed entry points.
 - `offline/ctf/` owns text input, transformations and per-question digest checks. Its
   compiled artifact runs with Node.js alone. It does not import the Harness control spine.
+- `offline/events.mts` pairs recorded lifecycle timestamps for aggregate post-run
+  diagnostics. Open intervals remain distinct from closed observations. The reducer
+  has no access to the live runtime or platform and emits no free-form cell values.
 - `offline/report.mts` and `offline/metrics.mts` read one bounded result at a time,
   normalize resource fields and compare repeated runs of a single task. Python
   `harness report` calls the full renderer without forwarding the host environment.
