@@ -179,8 +179,12 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # World TypeScript migration: Python context/focus/retrieval/reducer files
 # (1,390 lines) replaced by the `world_engine.py` adapter and thinner SQLite
 # wrapper; re-measured at 59 modules / 19,540 lines.
-MAX_MODULES = 59
-MAX_SRC_LINES = 19_540
+# TypeScript migration ratchet (2026-12-15): after the core/world/runtime,
+# benchmark-core and top-level policy migrations, the Python package measured
+# 43 modules / 17,405 lines. Keep the ceiling at the measured tree rather than
+# the historical pre-migration baseline so new Python growth is caught.
+MAX_MODULES = 43
+MAX_SRC_LINES = 17_405
 
 
 def _module_names() -> set[str]:
