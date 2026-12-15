@@ -283,3 +283,28 @@ Review fixes landed on top of the top-level TypeScript migration:
   compiled TypeScript source is loaded by coverage, with gates at 96.77% lines / 90.11% branches
   (323 tests, 308 passed, 15 namespace skips). Full Python suite: 776 passed / 80.52%; package is
   111 TS files / 19,858 lines vs 43 Python files / 17,405 lines (53.29% TypeScript).
+
+### QA-04 follow-up · 2026-12-15 (runtime/orchestration TypeScript wave)
+
+Wave 2 moved the remaining top-level decision logic into TypeScript engines while keeping Python as
+I/O/callback adapters:
+- core/runtime/world/audit/agent/pi_adapter/verifier/policy adapters compacted (`5,216 -> 3,404`
+  lines) with shared generic wire/atomic-write/lock helpers; behavior and monkeypatch seams preserved.
+- progress, budget, verification, action_verifier, ACI, session, trace and tool adapter engines
+  added (`1,916 -> 639` Python lines; 2,467 TS engine lines).
+- gateway, gateway_runtime, preflight, subagent, environment and execution engines added
+  (`1,364 -> 727` Python lines; 1,730 TS engine lines).
+- solver loop engine added (`1,015 -> 511` Python lines; 1,195 TS engine lines), pi-container
+  engine added (`983 -> 683` Python lines; 1,096 TS engine lines), benchmark engine extended
+  (`4,286 -> 3,425` Python lines; -861), orchestrator engine extended (`938 -> 580` Python lines;
+  -358), CLI engine added (`801 -> 529` Python lines; -272).
+- Bug found during merge: `.gitignore` `agent*/` hid `src/harness/agent_events/*.mts` and its
+  bundle from git even though the manifest referenced them; added the negation and tracked the
+  files, plus a regression test asserting every manifest source/bundle is tracked by git.
+- Final verification: `npm run check` 454 tests (439 pass, 15 namespace skips);
+  `npm run test:coverage` 97.64% lines / 91.83% branches / 97.34% funcs; full Python `pytest -q`
+  777 passed / 82.45% line coverage (floor 78%); `ruff check .` and the mypy gate clean; extracted
+  standalone offline package `npm run check` passes (55 tests, 40 pass, 15 skips).
+- Measured production source: 168 TypeScript files / 29,099 lines vs 43 Python files / 11,312
+  lines (72.01% TypeScript; up from 53.29%). `.github` workflow update remains on local branch
+  `wip/ci-workflow-fix-quality` because the PAT lacks `workflow` write scope.
