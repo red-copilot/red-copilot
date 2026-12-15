@@ -145,3 +145,27 @@ completion parity through the packed Node bundle in
 as `harness/arena-agent:c2-v14` and verified `/opt/arena/agent.mjs` is present
 and the legacy Python driver files are absent; the platform upload/eval was
 not run.
+
+
+### QA-04 follow-up · 2026-12-15 (core)
+
+The local core spine moved from Python (`src/harness/core/*.py`, 1,995 lines) to
+standalone TypeScript modules under `src/harness/core/` (10 `.mts` files, 2,570
+handwritten lines), bundled by `npm run build` to `src/harness/core/engine.mjs`.
+The old Python implementation was deleted; `src/harness/core.py` is a
+compatibility adapter over a local JSON-lines pipe to the engine and holds no
+ledger, effect, evidence or stop-law logic. The existing `harness.core` import
+paths and the `law` submodule alias remain for `solver_policy`,
+`benchmark/core_session`, `benchmark/core_arena` and the regression tests.
+SQLite uses `node:sqlite` with the same `core_event` schema, WAL and hash chain;
+content hashes and replay are validated by the existing integrity engine and
+Python tests. Evidence: 8 `node:test` cases in `tests/core/core.test.mts`
+(including batch atomicity under a failing log write) and the existing Python
+core/Arena/integrity/property tests (760 passed, coverage 81.21% against the
+78% floor; `ruff check .` and the mypy gate clean). Handwritten TypeScript now
+covers 37 files / 7,241 lines versus 62 Python files / 20,567 lines under
+`src/harness` (core directory 100% TypeScript); the next phase is migrating the
+remaining Python callers before deleting `core.py`. The CI workflow update that
+adds Node setup and `npm run check` remains unpushed because the available PAT
+lacks workflow write scope; local `npm run typecheck`, `npm run build`, bundle
+diff checks and the TypeScript/Python test suites were run instead.

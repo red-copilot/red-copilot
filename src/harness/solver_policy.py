@@ -15,8 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from .core.law import Bounds, SolverAction as CoreAction
-from .core.law import stop_decision
+from .core import Bounds, SolverAction as CoreAction, stop_decision
 
 
 class SolverAction(StrEnum):

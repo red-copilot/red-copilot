@@ -76,4 +76,4 @@ npm run check
 npm run pack:offline
 ```
 
-修改 `.mts` 源码后运行 `npm run build`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs` 确认预编译入口与源码一致。共用一份 TypeScript 配置和依赖锁文件。`dist/harness-offline.tar.gz` 按文件清单打包源码、测试、许可证、示例和预编译文件，排除本地运行目录与配置。
+修改 `.mts` 源码后运行 `npm run build`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs` 确认预编译入口与源码一致。共用一份 TypeScript 配置和依赖锁文件。`dist/harness-offline.tar.gz` 按文件清单打包源码、测试、许可证、示例和预编译文件，排除本地运行目录与配置。

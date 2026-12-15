@@ -46,16 +46,10 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.budget",
         # The single core is on the spine deliberately: the Arena path reaches
         # it through benchmark.core_session / core_arena / arena_runner, and
-        # solver_policy delegates its stop law to core.law. The core itself
-        # imports only the standard library and its own modules.
+        # solver_policy delegates its stop law to core. The TypeScript engine
+        # imports only Node builtins and its own modules; core.py is its
+        # compatibility adapter.
         "harness.core",
-        "harness.core.effect",
-        "harness.core.events",
-        "harness.core.evidence",
-        "harness.core.law",
-        "harness.core.log",
-        "harness.core.loop",
-        "harness.core.view",
         "harness.extract",
         "harness.hints",
         "harness.models",

@@ -168,8 +168,12 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # Re-measured from the tree rather than estimated.
 # Arena core audit (VER-03): bounded SQLite snapshot and replay in the
 # existing audit path. Re-measured at 21,336 source lines, with no new module.
-MAX_MODULES = 70
-MAX_SRC_LINES = 21_336
+# Core TypeScript migration (QA-04, 2026-12-15): the eight Python core modules
+# (1,995 lines) were replaced by the thin `harness/core.py` compatibility
+# adapter over the TypeScript engine. Re-measured at 62 modules / 20,567 lines
+# rather than estimated; the ceiling is ratcheted down with the tree.
+MAX_MODULES = 62
+MAX_SRC_LINES = 20_567
 
 
 def _module_names() -> set[str]:

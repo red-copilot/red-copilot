@@ -107,27 +107,6 @@ def test_usage_replay_including_reopen(tmp_path):
             log.close()
 
 
-def test_usage_batch_is_atomic(tmp_path, monkeypatch):
-    log = EventLog(tmp_path / "ledger", run_id="demo")
-    commit = log.append_batch
-
-    def interrupt(events):
-        batch = tuple(events)
-        if any(row.kind == "budget.charged" for row in batch):
-            raise OSError("simulated write error")
-        return commit(batch)
-
-    monkeypatch.setattr(log, "append_batch", interrupt)
-    try:
-        loop = CoreLoop(log=log, effects=Effects(log))
-        with pytest.raises(OSError):
-            loop.ingest(SimpleNamespace(type="model.usage", event_id="m", data={"tokens": 3}))
-        assert log.records() == ()
-        assert loop.effects.charged.tokens == 0
-    finally:
-        log.close()
-
-
 @pytest.mark.parametrize("op", ["remove", "upsert"])
 def test_world_writer_ownership(tmp_path, op):
     from harness.world.sqlite import SQLiteWorldRepository

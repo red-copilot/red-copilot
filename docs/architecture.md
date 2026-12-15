@@ -15,16 +15,21 @@ The project-wide engineering principles are in [first-principles.md](first-princ
 Diagrams of the current topology, control loop and trust boundary:
 [architecture-map.md](architecture-map.md).
 
-The [TypeScript offline core](typescript-offline.md) owns text-puzzle computation,
-saved result presentation, resource comparisons and the [SQLite audit](typescript-integrity.md).
-The Python runtime owns live control and the authoritative write path. Offline commands
-have no service endpoint and cannot update a run.
+The TypeScript [core spine](typescript-core.md) owns the single event ledger, effect admission,
+evidence/verdict, stop law and loop. The [TypeScript offline core](typescript-offline.md) owns
+text-puzzle computation, saved result presentation, resource comparisons and the
+[SQLite audit](typescript-integrity.md). The Python runtime owns local orchestration and the
+v2 write paths; Python `harness.core` is a thin compatibility adapter over the TypeScript
+engine. Offline commands have no service endpoint and cannot update a run.
 Modules are separated by responsibilities and explicit composition points.
 The single closed feedback loop that these modules form, the pruning rationale,
 the Agent-facing cognition layer and the agent-side architecture as a whole
 (adapter/session contracts, solver loop, world contracts, trust tiers, recovery)
 are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 
+- `core/` is the TypeScript core spine (events, law, evidence, effects, SQLite log,
+  loop, view and RPC). `core.py` is the compatibility adapter for remaining Python
+  callers; no ledger, admission, evidence or stop-law logic remains in Python.
 - `offline/cli.mts` is the repository CLI. It calls the network-isolated text-puzzle
   launcher and the standalone audit program through fixed entry points.
 - `offline/ctf/` owns text input, transformations and per-question digest checks. Its
