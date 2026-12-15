@@ -176,8 +176,11 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # world/sqlite.py+reducer.py; re-measured from the tree at 20,608 lines.
 # Thinking/context follow-up: +6 lines in pi_adapter.py; re-measured at
 # 20,614 lines.
-MAX_MODULES = 62
-MAX_SRC_LINES = 20_614
+# World TypeScript migration: Python context/focus/retrieval/reducer files
+# (1,390 lines) replaced by the `world_engine.py` adapter and thinner SQLite
+# wrapper; re-measured at 59 modules / 19,540 lines.
+MAX_MODULES = 59
+MAX_SRC_LINES = 19_540
 
 
 def _module_names() -> set[str]:

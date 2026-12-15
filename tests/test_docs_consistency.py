@@ -34,6 +34,12 @@ HISTORICAL_PATH_REFERENCES = frozenset(
         "tests/test_kernel_appender.py",
         "tests/test_kernel_action.py",
         "tests/test_trace_appender.py",
+        # World projection/retrieval/reducer implementations moved into
+        # src/harness/world/*.mts; design docs refer to the old Python paths.
+        "src/harness/world/context.py",
+        "src/harness/world/focus.py",
+        "src/harness/world/reducer.py",
+        "src/harness/world/retrieval.py",
     }
 )
 

@@ -11,6 +11,7 @@ const bundles = [
   "examples/offline-ctf/agent.mjs",
   "src/harness/hosted/agent.mjs",
   "src/harness/core/engine.mjs",
+  "src/harness/world/engine.mjs",
 ];
 
 function walk(dir) {

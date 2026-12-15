@@ -63,3 +63,16 @@ runs: old full-list replay peaked at 16.285 MiB traced allocation; streaming rep
 0.170 MiB (98.96% lower), with identical final `WorldSnapshot`. Evidence:
 `tests/test_sqlite_world.py::test_replay_streams_events_without_materializing_the_event_list`
 plus the existing transaction/reopen/replay/integrity tests.
+
+### WLD-03 follow-up · 2026-12-15 (TypeScript World core)
+
+World reducer/retrieval/focus/context/SQLite store moved from Python modules
+(`context.py`, `focus.py`, `retrieval.py`, `reducer.py`, and the core of
+`sqlite.py`) to `src/harness/world/*.mts`, bundled to `world/engine.mjs`; the
+old logic files were deleted. `world_engine.py` is the thin compatibility
+adapter, `world/sqlite.py` keeps only export/fsync/backup plumbing and Pydantic
+conversion, and `world/models.py` remains the schema. Evidence: 11 `node:test`
+cases in `tests/world/engine.test.mts`, plus existing Python World, SQLite,
+solver-loop and untrusted-inbox tests; full Python suite passed after the
+migration. TypeScript coverage stays above the 95% gate (95.38%); Python
+package size dropped to 59 modules / 19,540 lines.

@@ -40,11 +40,11 @@ npm start --silent -- audit RUN_DIR
 ```
 
 [离线快速开始与架构说明](docs/typescript-offline.md) · [文本题输入格式](examples/offline-ctf/README.md) ·
-[账本审计](docs/typescript-integrity.md) · [托管驱动](docs/typescript-hosted.md) · [核心脊](docs/typescript-core.md)
+[账本审计](docs/typescript-integrity.md) · [托管驱动](docs/typescript-hosted.md) · [核心脊](docs/typescript-core.md) · [World 核心](docs/typescript-world.md)
 
 TypeScript handles the core spine (event ledger, effect admission, evidence/verdict, stop law and loop),
-offline text puzzles, exported event summaries, saved reports, run comparisons, SQLite audits and the standalone
-Arena hosted driver. The Python `harness report` command calls the same bundled TypeScript reader and now
+World state reducer/retrieval/context/store, offline text puzzles, exported event summaries, saved reports, run
+comparisons, SQLite audits and the standalone Arena hosted driver. The Python `harness report` command calls the same bundled TypeScript reader and now
 requires Node.js 22.18+; the remaining Python callers of `harness.core` use its thin compatibility adapter.
 The Python runtime continues to own local orchestration and the v2 write paths.
 Local digest matches do not establish a platform score.

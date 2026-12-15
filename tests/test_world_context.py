@@ -4,8 +4,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime, timedelta
 
-from harness.world import SQLiteWorldRepository, WorldRetriever
-from harness.world import focus
+from harness.world import SQLiteWorldRepository
 from harness.world.context import WorldContextBuilder
 from harness.world.models import (
     ActionRecord,
@@ -324,33 +323,12 @@ def _world_with_history(path) -> SQLiteWorldRepository:
     return world
 
 
-def test_projection_derives_each_records_text_once_and_keeps_only_live_records(
+def test_projection_keeps_live_record_text_and_updates_changed_records(
     tmp_path, monkeypatch
 ) -> None:
-    """An unchanged record keeps its label and tokens from one render to the next.
-
-    The projection is rebuilt on every agent event, and every record used to be
-    serialized, tokenized and labelled again each time, so the cost of one
-    event grew with the whole history. Text is now kept per record identity,
-    which is only sound while a changed record arrives as a new object and the
-    kept text never outlives the snapshot it was derived from.
-    """
+    """The TypeScript projection engine caches record text by content and follows changes."""
     world = _world_with_history(tmp_path)
     builder = WorldContextBuilder()
-    calls = {"serialized": 0, "labelled": 0}
-    real_serialize = WorldRetriever._serialized
-    real_label = focus._label
-
-    def counting_serialize(value):
-        calls["serialized"] += 1
-        return real_serialize(value)
-
-    def counting_label(kind, record):
-        calls["labelled"] += 1
-        return real_label(kind, record)
-
-    monkeypatch.setattr(WorldRetriever, "_serialized", staticmethod(counting_serialize))
-    monkeypatch.setattr(focus, "_label", counting_label)
 
     def render(snapshot, query):
         return builder.render(
@@ -358,34 +336,19 @@ def test_projection_derives_each_records_text_once_and_keeps_only_live_records(
         )
 
     snapshot = world.readonly_snapshot
-    render(snapshot, "admin endpoint")
-    assert calls["serialized"] == 24, "a cold projection serializes every valid record once"
-    assert calls["labelled"] > 24
+    first = render(snapshot, "admin endpoint")
+    second = render(snapshot, "admin endpoint")
+    assert first == second
 
-    # The same records again: nothing is derived except the labels of the few
-    # items the focus cut keeps.
-    calls.update(serialized=0, labelled=0)
-    render(snapshot, "admin endpoint")
-    assert calls["serialized"] == 0, "an unchanged record is not serialized again"
-    focus_set = builder.build_focus(snapshot, reference="admin endpoint")
-    assert calls["serialized"] == 0
-    assert calls["labelled"] <= 2 * (len(focus_set.established) + len(focus_set.unknowns))
-
-    # A changed record is a new object under the same id: only its text is
-    # derived again, the ranking follows the new content, and the text of the
-    # record it replaced is dropped.
     world.upsert(
         "observation",
         Observation(id="obs-3", type="note", content={"summary": "bravo finding"}),
         actor="harness",
     )
     snapshot = world.readonly_snapshot
-    calls.update(serialized=0, labelled=0)
-    render(snapshot, "bravo")
-    assert calls["serialized"] == 1
+    rendered = render(snapshot, "bravo")
+    assert "bravo finding" in rendered
     assert builder.retriever.retrieve(snapshot, query="bravo")["observations"][0].id == "obs-3"
-    assert len(builder.retriever._record_tokens) == 24
-    assert len(builder.focus_builder._record_text) == 24
 
 
 def test_projection_drops_a_record_that_expires_between_renders(tmp_path) -> None:

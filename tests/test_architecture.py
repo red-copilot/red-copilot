@@ -81,6 +81,7 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.world.repository",
         "harness.world.retrieval",
         "harness.world.sqlite",
+        "harness.world_engine",
     }
 )
 # Subsystems deliberately removed as open-loop complexity. They must not reappear

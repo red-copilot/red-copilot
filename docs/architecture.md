@@ -54,7 +54,9 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
   evidence/verdict port, one pure stop law, one loop and one read model. It imports only the
   standard library and itself, so it cannot become a hidden second write path; adapters depend on
   it, never the reverse. See [single-core architecture](single-core-architecture.md).
-- `world/`: domain state, event storage, snapshots, retrieval. No benchmark or HTTP dependencies.
+- `world/`: TypeScript reducer, retrieval, focus, context projection and SQLite event store
+  (`world/*.mts`, bundled as `world/engine.mjs`), with thin Python schema/adapter modules.
+  No benchmark or HTTP dependencies.
 - `benchmark/`: externally provisioned challenge lifecycle, submissions and adapters.
   `core_session.py` translates Pi events into core events and `core_arena.py` drives one Arena case
   on the core; `arena_runner.py` composes them.

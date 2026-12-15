@@ -38,13 +38,22 @@
     "src/harness/offline/events.mts": "5edd4c09a29f330b37abe0a3f39427c6b7d77836fd2852e04dc9f3563b44efc0",
     "src/harness/offline/files.mts": "38e0e51f59a47c9115a3c7fe187f085bde04177b127f3cb97f94d21f6d75e4d5",
     "src/harness/offline/metrics.mts": "8188c0a05f0bb807dc836419e232909f1ecb336a9b4c9b9e7a615d4bfecd31f3",
-    "src/harness/offline/report.mts": "55b5727403eae0453ced0c56ec250874f2d4866de8e772b07068c12aa365a6a3"
+    "src/harness/offline/report.mts": "55b5727403eae0453ced0c56ec250874f2d4866de8e772b07068c12aa365a6a3",
+    "src/harness/world/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
+    "src/harness/world/context.mts": "b5fa9c32ab0251b2af9d418fb9b28a7865550d8b06784db87c060fbcec843999",
+    "src/harness/world/focus.mts": "f7c4247f592da4b7936b41553f8662272387fa6fe0eae7c1321ada9e6d123d96",
+    "src/harness/world/reducer.mts": "e968d2f77de126dec15f1467b72a32b9986313c4913b26bf032e7402c085cf7e",
+    "src/harness/world/retrieval.mts": "97cc720cc26aa64de5f582ae0507e6a94481e281ba71f8fc221536683f260b85",
+    "src/harness/world/rpc.mts": "d902b328a60ed5f17dda25bb436c2ce949e39717f492731d86193a214eeff597",
+    "src/harness/world/store.mts": "a60b4e89318228910733d3434d3ed855af0c24f48304b7de4a543f4396f14983",
+    "src/harness/world/util.mts": "f44cbab07654421a7b433646f143e63780852342eb4dfef39ac2ec5612702780"
   },
   "bundles": {
     "src/harness/integrity/engine.mjs": "b89f83f3f3499f20c1521856692a39b957039797d0889369e2c1499c60cfc4ce",
     "src/harness/offline/engine.mjs": "34eb35a38d4752603c3b9e82b8eaafc38a082861625c86128a596d384f621500",
     "examples/offline-ctf/agent.mjs": "68ceffa74442e863cba1ebc47b6de64f71e1862ea7d213274fd7de63f2b1122a",
     "src/harness/hosted/agent.mjs": "0b03db7029e2c330f22c290e11874bb8cb6d66ab3d5ffbbb69fac8d6b156c1d5",
-    "src/harness/core/engine.mjs": "3a9e1c33639ea1927e0883bf31018c524bafdfe46216a7beab51f9a424952423"
+    "src/harness/core/engine.mjs": "3a9e1c33639ea1927e0883bf31018c524bafdfe46216a7beab51f9a424952423",
+    "src/harness/world/engine.mjs": "cdca4f960d6f019ff0f4b0692bac66f0d04124d284f30d5e49ab0b472b2fa19a"
   }
 }

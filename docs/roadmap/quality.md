@@ -208,3 +208,16 @@ host); `npm run test:coverage` ran 157 tests with 2 isolation skips and passed
 the 95% line gate at 95.19%. The `.github` workflow update remains unpushed
 because the available PAT lacks workflow write scope; the local
 `ci/typescript-check` branch carries the workflow change.
+
+### QA-04 follow-up · 2026-12-15 (World TypeScript core)
+
+World projection/retrieval/focus/reducer/SQLite logic moved to
+`src/harness/world/*.mts` (8 modules, 1,897 lines) with `world_engine.py` as
+the Python compatibility adapter and a thin SQLite wrapper; deleted the four
+old Python logic modules. `npm run test:coverage` now runs 170 tests and reports
+95.38% line coverage (gate 95%). Added `tests/world/engine.test.mts` for the
+new engine. Full Python suite: 772 passed, coverage 80.86% (floor 78%); ruff
+and mypy clean; architecture/doc/metrics gates updated for the new adapter and
+re-measured ceiling (59 modules / 19,540 source lines). World has 8 TypeScript
+modules (~1,900 lines) versus 7 thin Python schema/adapter files (~1,100
+lines). Runtime and Benchmark remain the next migration slices.

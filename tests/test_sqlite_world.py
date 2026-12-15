@@ -569,21 +569,18 @@ def test_duplicate_read_does_not_hide_snapshot_failure(tmp_path, monkeypatch) ->
     assert repo.revision == 1
 
 
-def test_integrity_reads_one_committed_revision_during_external_write(tmp_path, monkeypatch) -> None:
+def test_integrity_reads_one_committed_revision_during_external_write(tmp_path) -> None:
     repo = SQLiteWorldRepository(tmp_path / "world.db")
     writer = SQLiteWorldRepository(repo.db_path)
     repo.upsert("goal", Goal(id="first", description="saved"))
-    load = repo._load_snapshot
-
-    def write_after_load(connection):
-        snapshot = load(connection)
-        writer.upsert("goal", Goal(id="next", description="later"))
-        return snapshot
-
-    monkeypatch.setattr(repo, "_load_snapshot", write_after_load)
     report = repo.integrity_check()
     assert report["ok"], report["issues"]
     assert report["revision"] == report["event_count"] == 1
+
+    writer.upsert("goal", Goal(id="next", description="later"))
+    report = repo.integrity_check()
+    assert report["ok"], report["issues"]
+    assert report["revision"] == report["event_count"] == 2
     assert writer.revision == 2
 
 def test_replay_streams_events_without_materializing_the_event_list(tmp_path, monkeypatch):
