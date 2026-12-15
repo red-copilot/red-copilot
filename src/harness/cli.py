@@ -9,9 +9,7 @@ from typing import Annotated
 import typer
 from pydantic import ValidationError
 from .benchmark.tsec_adapter import (
-    MAX_EVALUATION_WALL_TIME_SECONDS,
-    MAX_PARALLEL_CHALLENGES,
-    run_tsec_challenges,
+    MAX_EVALUATION_WALL_TIME_SECONDS, MAX_PARALLEL_CHALLENGES, run_tsec_challenges,
 )
 from .benchmark.tsec_client import TSecPlatformError, load_tsec_config
 from .gateway_runtime import GatewayConfig
@@ -21,9 +19,7 @@ from .preflight import run_preflight
 from .runtime.results import find_empty_run_dirs
 from .ts_runtime import RpcClient
 app = typer.Typer(
-    name="harness",
-    help="Reproducible evaluation runtime for security agents.",
-    no_args_is_help=True,
+    name="harness", help="Reproducible evaluation runtime for security agents.", no_args_is_help=True,
 )
 _ENGINE = Path(__file__).resolve().with_name("cli") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="cli")
@@ -35,6 +31,10 @@ def _exit_with(plan: dict) -> None:
         raise typer.Exit(code=int(plan["code"]))
 def _arena_error(kind: str, **fields: object) -> None:
     _exit_with(_call("arena_error", {"kind": kind, **fields}))
+def _load_agent_spec(path: Path, knowledge_root: list[Path] | None) -> object:
+    spec = load_agent(path)
+    return (spec.model_copy(update={"knowledge": [str(item) for item in knowledge_root]})
+            if knowledge_root else spec)
 @app.command("subagent")
 def subagent_command(
     objective: Annotated[str, typer.Option("--objective", "-o", help="The focused task for the sub-agent.")],
@@ -43,7 +43,6 @@ def subagent_command(
     workdir: Annotated[Path, typer.Option("--workdir", file_okay=False, help="Working directory.")] = Path("."),
 ) -> None:
     """Dispatch one isolated Pi sub-agent and print its report.
-
     The sub-agent shares only the model gateway and the filesystem: no
     HARNESS_* state, no flag submission, no nested dispatch. Treat its text
     as unverified input.
@@ -53,8 +52,7 @@ def subagent_command(
     agent_path = Path(str(_call("subagent_agent_path", {
         "explicit": str(agent) if agent is not None else None,
         "environment": os.environ.get("HARNESS_AGENT")})))
-    spec = load_agent(agent_path)
-    result = run_subagent(spec, objective, timeout=timeout, cwd=workdir)
+    result = run_subagent(load_agent(agent_path), objective, timeout=timeout, cwd=workdir)
     if result.text:
         typer.echo(result.text)
     raise typer.Exit(code=int(_call("subagent_exit_code", {
@@ -66,7 +64,6 @@ def hint_command(
         help="Hint text; pass '-' (default) to read multi-line input from stdin.")] = "-",
 ) -> None:
     """Append an operator hint to a run's hint inbox.
-
     Hints are advisory guidance: the running Agent absorbs them on its next
     turn and they are recorded in World state, but they never verify the
     objective by themselves.
@@ -84,11 +81,8 @@ def hint_command(
     try:
         record = append_hint(run_dir, text)
     except OSError as exc:
-        # e.g. hints.jsonl is a symlink; O_NOFOLLOW refuses to follow it.
-        raise typer.BadParameter(
-            str(_call("hint_write_error", {"message": str(exc)}))) from exc
-    typer.echo(json.dumps(_call("hint_output", {
-        "id": record.id, "created_at": record.created_at})))
+        raise typer.BadParameter(str(_call("hint_write_error", {"message": str(exc)}))) from exc
+    typer.echo(json.dumps(_call("hint_output", {"id": record.id, "created_at": record.created_at})))
 @app.command("audit-run")
 def audit_run_command(
     run_dir: Annotated[Path, typer.Argument(file_okay=False)],
@@ -107,20 +101,16 @@ def _gateway_config(*, enabled: bool, policy: Path | None, model_upstream: str |
     if plan is None:
         return None
     policy_path = plan.pop("policy_path")
-    for key in ("input_price_per_million_usd", "output_price_per_million_usd"):
-        plan[key] = float(plan[key])
-    return GatewayConfig(policy_path=Path(policy_path).resolve() if policy_path else None, **plan)
+    return GatewayConfig(
+        policy_path=Path(policy_path).resolve() if policy_path else None, **plan)
 @app.command()
-def validate(
-    task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
-) -> None:
+def validate(task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)]) -> None:
     """Validate a task contract."""
     try:
         spec = load_task(task)
     except (ValidationError, ValueError, TypeError) as exc:
         _exit_with(_call("invalid_contract", {"message": str(exc)}))
-    typer.echo(_call("validate_message", {
-        "task_id": spec.id, "api_version": spec.api_version}))
+    typer.echo(_call("validate_message", {"task_id": spec.id, "api_version": spec.api_version}))
 @app.command()
 def preflight(
     task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
@@ -156,45 +146,29 @@ def run(
     output_price: Annotated[float, typer.Option("--output-price-per-million", min=0)] = 0.0,
     resume_world: Annotated[Path | None, typer.Option("--resume-world", exists=True, dir_okay=False)] = None,
     resume_run: Annotated[Path | None, typer.Option("--resume-run", exists=True, file_okay=False)] = None,
-    context_token_budget: Annotated[
-        int | None,
-        typer.Option("--context-token-budget", min=1,
-                     help="Bound world.context.txt assembly by an offline token estimate."),
-    ] = None,
-    knowledge_root: Annotated[
-        list[Path] | None,
-        typer.Option("--knowledge-root",
-                     help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML."),
-    ] = None,
+    context_token_budget: Annotated[int | None, typer.Option("--context-token-budget", min=1, help="Bound world.context.txt assembly by an offline token estimate.")] = None,
+    knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None,
 ) -> None:
     """Run one task with one agent."""
     conflict = _call("run_resume_conflict", {
-        "resume_run": resume_run is not None, "resume_world": resume_world is not None,
-        "repeat": repeat})
+        "resume_run": resume_run is not None, "resume_world": resume_world is not None, "repeat": repeat})
     if conflict:
         raise typer.BadParameter(str(conflict))
-    task_spec = load_task(task)
-    agent_spec = load_agent(agent)
-    if knowledge_root:
-        agent_spec = agent_spec.model_copy(
-            update={"knowledge": [str(path) for path in knowledge_root]})
+    task_spec, agent_spec = load_task(task), _load_agent_spec(agent, knowledge_root)
     gateway_config = _gateway_config(
         enabled=gateway_enabled, policy=gateway_policy, model_upstream=model_upstream,
         model_api_key_env=model_api_key_env, input_price=input_price, output_price=output_price)
     orchestrator = Orchestrator(runs_root)
-    results = [
-        orchestrator.run(
-            task=task_spec, task_path=task, agent=agent_spec, agent_path=agent,
-            seed=seed + index, gateway_config=gateway_config, resume_world_events=resume_world,
-            resume_run_dir=resume_run, context_token_budget=context_token_budget)
-        for index in range(repeat)
-    ]
+    results = [orchestrator.run(
+        task=task_spec, task_path=task, agent=agent_spec, agent_path=agent, seed=seed + index,
+        gateway_config=gateway_config, resume_world_events=resume_world,
+        resume_run_dir=resume_run, context_token_budget=context_token_budget)
+        for index in range(repeat)]
     plan = _call("run_result_plan", {"repeat": repeat, "results": results})
-    output: dict | list = results[0] if plan["single"] else {
-        **plan["envelope"], "runs": results}
+    output: dict | list = results[0] if plan["single"] else {**plan["envelope"], "runs": results}
     if not plan["single"]:
-        output["success_rate"] = float(output["success_rate"])
-        output["mean_score"] = float(output["mean_score"])
+        output["success_rate"], output["mean_score"] = (
+            float(output["success_rate"]), float(output["mean_score"]))
     typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
     _exit_with(plan)
 @app.command("tsec")
@@ -203,105 +177,30 @@ def tsec(
     challenge: Annotated[str | None, typer.Option("--challenge")] = None,
     run_all: Annotated[bool, typer.Option("--all")] = False,
     runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/tsec-runs"),
-    parallel: Annotated[
-        int | None,
-        typer.Option("--parallel", min=1, max=MAX_PARALLEL_CHALLENGES,
-                     help="Alias for --concurrency; the platform caps instances at 3."),
-    ] = None,
-    knowledge_root: Annotated[
-        list[Path] | None,
-        typer.Option("--knowledge-root",
-                     help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML."),
-    ] = None,
+    parallel: Annotated[int | None, typer.Option("--parallel", min=1, max=MAX_PARALLEL_CHALLENGES, help="Alias for --concurrency; the platform caps instances at 3.")] = None,
+    knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None,
     base_url_env: Annotated[str, typer.Option("--base-url-env")] = "BENCHMARK_BASE_URL",
     token_env: Annotated[str, typer.Option("--benchmark-token-env")] = "BENCHMARK_TOKEN",
     seed: Annotated[int, typer.Option("--seed", min=0)] = 0,
-    wall_time: Annotated[
-        int,
-        typer.Option(
-            "--wall-time", min=1,
-            help=(
-                "Soft wall-clock bound per challenge set, in seconds. Defaults to "
-                "the managed evaluation platform's eight-hour task window; pass a "
-                "smaller value for local practice runs."
-            ),
-        ),
-    ] = MAX_EVALUATION_WALL_TIME_SECONDS,
+    wall_time: Annotated[int, typer.Option("--wall-time", min=1, help="Soft wall-clock bound per challenge set, in seconds. Defaults to the managed evaluation platform's eight-hour task window; pass a smaller value for local practice runs.")] = MAX_EVALUATION_WALL_TIME_SECONDS,
     max_tokens: Annotated[int | None, typer.Option("--max-tokens", min=1)] = None,
     max_model_calls: Annotated[int | None, typer.Option("--max-model-calls", min=1)] = None,
     max_tool_calls: Annotated[int | None, typer.Option("--max-tool-calls", min=1)] = None,
     max_cost_usd: Annotated[float | None, typer.Option("--max-cost-usd", min=0)] = None,
-    use_hint: Annotated[bool, typer.Option("--hint",
-        help="Request the platform hint; this may reduce flag score.")] = False,
+    use_hint: Annotated[bool, typer.Option("--hint", help="Request the platform hint; this may reduce flag score.")] = False,
     start_retries: Annotated[int, typer.Option("--start-retries", min=0, max=10)] = 2,
     retry_delay: Annotated[float, typer.Option("--retry-delay", min=0)] = 2.0,
-    concurrency: Annotated[
-        int,
-        typer.Option("--concurrency", min=1, max=3,
-                     help="Solve up to this many challenges at once (platform cap: 3)."),
-    ] = 1,
-    total_wall_time: Annotated[
-        int | None,
-        typer.Option(
-            "--total-wall-time", min=1,
-            help=(
-                "Global soft window for the whole set, in seconds. New cases stop "
-                "being dispatched near the end so the finalize grace fits."
-            ),
-        ),
-    ] = None,
-    max_passes: Annotated[
-        int,
-        typer.Option("--max-passes", min=1, max=20,
-                     help="Retry still-incomplete challenges this many passes over the set."),
-    ] = 1,
-    max_wall_time_seconds: Annotated[
-        int | None,
-        typer.Option("--max-wall-time-seconds", min=1,
-                     help="Optional operator cap on the declared wall clock."),
-    ] = None,
-    seed_notes_from: Annotated[
-        Path | None,
-        typer.Option(
-            "--seed-notes-from", exists=True, file_okay=False, dir_okay=True,
-            help="Previous run directory whose summary seeds this run's notes.",
-        ),
-    ] = None,
-    preflight: Annotated[
-        bool,
-        typer.Option(
-            "--preflight/--no-preflight",
-            help=(
-                "Check the benchmark VPN and control plane before selecting cases. "
-                "A platform-wide failure exits 3 without creating run directories."
-            ),
-        ),
-    ] = True,
-    resume: Annotated[
-        bool,
-        typer.Option(
-            "--resume/--rerun",
-            help=(
-                "Skip cases that already have a completed local run and seed the "
-                "remaining attempts from their last Agent report."
-            ),
-        ),
-    ] = True,
-    summary_out: Annotated[
-        Path | None,
-        typer.Option(
-            "--summary-out", dir_okay=False,
-            help=(
-                "Sweep summary JSON path. Defaults to "
-                "<runs-root>/sweep-summary-<UTC>.json."
-            ),
-        ),
-    ] = None,
+    concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=3, help="Solve up to this many challenges at once (platform cap: 3).")] = 1,
+    total_wall_time: Annotated[int | None, typer.Option("--total-wall-time", min=1, help="Global soft window for the whole set, in seconds. New cases stop being dispatched near the end so the finalize grace fits.")] = None,
+    max_passes: Annotated[int, typer.Option("--max-passes", min=1, max=20, help="Retry still-incomplete challenges this many passes over the set.")] = 1,
+    max_wall_time_seconds: Annotated[int | None, typer.Option("--max-wall-time-seconds", min=1, help="Optional operator cap on the declared wall clock.")] = None,
+    seed_notes_from: Annotated[Path | None, typer.Option("--seed-notes-from", exists=True, file_okay=False, dir_okay=True, help="Previous run directory whose summary seeds this run's notes.")] = None,
+    preflight: Annotated[bool, typer.Option("--preflight/--no-preflight", help="Check the benchmark VPN and control plane before selecting cases. A platform-wide failure exits 3 without creating run directories.")] = True,
+    resume: Annotated[bool, typer.Option("--resume/--rerun", help="Skip cases that already have a completed local run and seed the remaining attempts from their last Agent report.")] = True,
+    summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False, help="Sweep summary JSON path. Defaults to <runs-root>/sweep-summary-<UTC>.json.")] = None,
 ) -> None:
     """Run TSec Benchmark challenges through the generic benchmark runtime."""
-    spec = load_agent(agent)
-    if knowledge_root:
-        spec = spec.model_copy(update={"knowledge": [str(path) for path in knowledge_root]})
+    spec = _load_agent_spec(agent, knowledge_root)
     config = load_tsec_config(base_url_env=base_url_env, token_env=token_env)
     prep = _call("tsec_prepare", {
         "wall_time": wall_time, "max_tokens": max_tokens, "max_model_calls": max_model_calls,
@@ -309,14 +208,13 @@ def tsec(
         "timestamp": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") if summary_out is None else None})
     if prep["warning"]:
         typer.echo(prep["warning"], err=True)
-    budgets = BudgetSpec(**prep["budget"])
-    summary_path = summary_out or runs_root / prep["summary_name"]
+    budgets, summary_path = BudgetSpec(**prep["budget"]), summary_out or runs_root / prep["summary_name"]
     try:
         results = asyncio.run(run_tsec_challenges(
-            config=config, agent=spec, budgets=budgets, runs_root=runs_root,
-            challenge_code=challenge, run_all=run_all, seed=seed, use_hint=use_hint,
-            start_retries=start_retries, retry_delay=retry_delay, parallel=parallel,
-            concurrency=concurrency, total_wall_time=total_wall_time, max_passes=max_passes,
+            config=config, agent=spec, budgets=budgets, runs_root=runs_root, challenge_code=challenge,
+            run_all=run_all, seed=seed, use_hint=use_hint, start_retries=start_retries,
+            retry_delay=retry_delay, parallel=parallel, concurrency=concurrency,
+            total_wall_time=total_wall_time, max_passes=max_passes,
             max_wall_time_seconds=max_wall_time_seconds, seed_notes_from=seed_notes_from,
             preflight=preflight, resume=resume, summary_out=summary_path))
     except TSecPlatformError as exc:
@@ -328,47 +226,28 @@ def tsec(
     except OSError:
         summary_text = None
     failed = int(_call("sweep_failure_count", {"text": summary_text}))
-    _exit_with(_call("sweep_outcome", {
-        "failures": failed, "summary_path": str(summary_path)}))
+    _exit_with(_call("sweep_outcome", {"failures": failed, "summary_path": str(summary_path)}))
 @app.command("arena")
 def arena(
-    competition: Annotated[
-        str | None,
-        typer.Option("--competition", "-c",
-                     help="Competition id or name substring (required unless --list)."),
-    ] = None,
+    competition: Annotated[str | None, typer.Option("--competition", "-c", help="Competition id or name substring (required unless --list).")] = None,
     agent: Annotated[Path | None, typer.Option("--agent", exists=True, dir_okay=False)] = None,
     runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/arena-runs"),
     materials_root: Annotated[Path, typer.Option("--materials-root")] = Path(".harness/arena-materials"),
-    participant_name: Annotated[str | None, typer.Option("--participant-name",
-        help="Display name when registering.")] = None,
-    challenge: Annotated[list[str] | None, typer.Option("--challenge",
-        help="Challenge id or name; repeatable.")] = None,
-    attempt_id: Annotated[str | None, typer.Option("--attempt-id",
-        help="Reuse a specific running attempt instead of the newest one.")] = None,
+    participant_name: Annotated[str | None, typer.Option("--participant-name", help="Display name when registering.")] = None,
+    challenge: Annotated[list[str] | None, typer.Option("--challenge", help="Challenge id or name; repeatable.")] = None,
+    attempt_id: Annotated[str | None, typer.Option("--attempt-id", help="Reuse a specific running attempt instead of the newest one.")] = None,
     max_cases: Annotated[int | None, typer.Option("--max-cases", min=1)] = None,
     wall_time: Annotated[int, typer.Option("--wall-time", min=60)] = 3600,
     seed: Annotated[int, typer.Option("--seed", min=0)] = 0,
     model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None,
-    finish_attempt: Annotated[
-        bool,
-        typer.Option(
-            "--finish-attempt",
-            help=(
-                "End the whole attempt after the sweep. Irreversible: the "
-                "platform cannot reopen an attempt."
-            ),
-        ),
-    ] = False,
+    finish_attempt: Annotated[bool, typer.Option("--finish-attempt", help="End the whole attempt after the sweep. Irreversible: the platform cannot reopen an attempt.")] = False,
     list_only: Annotated[bool, typer.Option("--list", help="List competitions and exit.")] = False,
-    plan_only: Annotated[bool, typer.Option("--plan-only",
-        help="Show the selected challenges without an attempt.")] = False,
+    plan_only: Annotated[bool, typer.Option("--plan-only", help="Show the selected challenges without an attempt.")] = False,
     base_url_env: Annotated[str, typer.Option("--base-url-env")] = "ARENA_API_URL",
     token_env: Annotated[str, typer.Option("--arena-token-env")] = "ARENA_TOKEN",
     summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False)] = None,
 ) -> None:
     """Run Cyber Arena challenges through the generic benchmark runtime.
-
     Interactive/local execution only: the official competition admits
     ``hosted_agent`` only, while the practice competition accepts both. The
     PAT stays on the Harness side; the Agent receives the attempt-scoped
@@ -397,11 +276,10 @@ def arena(
         "timestamp": datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") if summary_out is None else None})
     _exit_with(plan)
     spec = load_agent(agent)
-    budgets = BudgetSpec(wall_time=wall_time)
     summary_path = summary_out or runs_root / plan["summary_name"]
     run_config = ArenaRunConfig(
-        competition=competition, agent=spec, budgets=budgets, runs_root=runs_root,
-        materials_root=materials_root, participant_name=participant_name,
+        competition=competition, agent=spec, budgets=BudgetSpec(wall_time=wall_time),
+        runs_root=runs_root, materials_root=materials_root, participant_name=participant_name,
         challenge_ids=tuple(challenge or ()), attempt_id=attempt_id, max_cases=max_cases,
         seed=seed, finish_attempt=finish_attempt, model_upstream=model_upstream,
         summary_out=summary_path)
@@ -438,19 +316,16 @@ def arena(
     except ArenaError as exc:
         _arena_error("run", message=str(exc))
     typer.echo(json.dumps(output, ensure_ascii=False, indent=2))
-    _exit_with(_call("arena_outcome", {
-        "output": output, "summary_path": str(summary_path)}))
+    _exit_with(_call("arena_outcome", {"output": output, "summary_path": str(summary_path)}))
 @app.command("gc-runs")
 def gc_runs(
     root: Annotated[Path, typer.Option("--root", file_okay=False)] = Path(".harness/tsec-runs"),
-    apply: Annotated[bool, typer.Option("--apply",
-        help="Delete the reported directories. Without it this is a dry run.")] = False,
+    apply: Annotated[bool, typer.Option("--apply", help="Delete the reported directories. Without it this is a dry run.")] = False,
 ) -> None:
     """Report (or delete) run directories that hold no artifact at all."""
     import shutil
     empty = find_empty_run_dirs(root)
-    plan = _call("gc_scan", {
-        "paths": [str(path) for path in empty], "root": str(root), "apply": apply})
+    plan = _call("gc_scan", {"paths": [str(path) for path in empty], "root": str(root), "apply": apply})
     typer.echo(plan["stdout"], nl=False)
     typer.echo(plan["stderr"], err=True, nl=False)
     if not plan["apply"]:
@@ -467,8 +342,7 @@ def gc_runs(
 def capabilities() -> None:
     """Show locally available execution backends."""
     from .execution import ExecutionCapabilities
-    typer.echo(_call("capabilities_report", {
-        "capabilities": ExecutionCapabilities.detect().as_dict()}))
+    typer.echo(_call("capabilities_report", {"capabilities": ExecutionCapabilities.detect().as_dict()}))
 @app.command("gateway")
 def gateway(
     event_file: Annotated[Path, typer.Option("--event-file")] = Path(".harness/gateway/events.jsonl"),
@@ -496,15 +370,12 @@ def gateway(
     app_instance = create_gateway_app(
         event_file=event_file.resolve(),
         trusted_event_file=trusted_event_file.resolve() if trusted_event_file else None,
-        workspace=workspace.resolve(), task_dir=task_dir.resolve(),
-        policy=load_policy(policy), gateway_token=gateway_token,
-        model_upstream=model_upstream, model_api_key=os.environ.get(model_api_key_env),
-        model_pricing=ModelPricing(**{key: float(value) for key, value in plan["pricing"].items()}))
+        workspace=workspace.resolve(), task_dir=task_dir.resolve(), policy=load_policy(policy),
+        gateway_token=gateway_token, model_upstream=model_upstream,
+        model_api_key=os.environ.get(model_api_key_env), model_pricing=ModelPricing(**plan["pricing"]))
     uvicorn.run(app_instance, host=host, port=port, access_log=False)
 @app.command()
-def report(
-    run_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)],
-) -> None:
+def report(run_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)]) -> None:
     """Print the full saved result through the packaged TypeScript reader."""
     import shutil
     import subprocess
@@ -516,8 +387,8 @@ def report(
     try:
         completed = subprocess.run(
             [str(Path(node).absolute()), str(script), "report", "--full", str(run_dir.absolute())],
-            cwd=script.parent, env={}, stdin=subprocess.DEVNULL, capture_output=True,
-            timeout=30, check=False)
+            cwd=script.parent, env={}, stdin=subprocess.DEVNULL, capture_output=True, timeout=30,
+            check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         typer.echo("Could not run the TypeScript report reader.", err=True)
         raise typer.Exit(code=2) from exc

@@ -347,6 +347,7 @@ function emptySteerPlan() {
     set_finalize_steered: false,
     set_submission_due_steered: false,
     set_finalize_prompted: false,
+    flag_attrs: [],
     trace: null,
     steer_bucket: null,
     observation: null
@@ -368,6 +369,7 @@ function finalizePlan(input) {
   const submissionLead = input.finalize_requests_submission ? "First append your best current candidate flag to $HARNESS_SUBMISSION_INBOX as one JSON line - a rejected candidate is evidence, not a failure. Then write a short report to " : "write a short report to ";
   const message = `${lead}, and this finalize instruction overrides any earlier instruction that told you to keep working. Stop launching new probes and do not run any more commands. Based only on what you have already confirmed, ${submissionLead}$HARNESS_SUMMARY_FILE with exactly these four sections: (1) confirmed facts - each with the evidence that confirms it; (2) unconfirmed hypotheses; (3) what you tried and ruled out; (4) unfinished intents. Then stop.`;
   plan.set_finalize_steered = true;
+  plan.flag_attrs = ["_finalize_steered"];
   plan.trace = { type: "solver.finalize", actor: "harness", data };
   plan.steer_bucket = "finalize";
   plan.observation = {
@@ -395,6 +397,7 @@ function submissionDuePlan(input) {
     remaining_budget_fraction: remaining
   };
   plan.set_submission_due_steered = true;
+  plan.flag_attrs = ["_submission_due_steered"];
   plan.trace = { type: "solver.submission_due", actor: "harness", data };
   plan.steer_bucket = "submission";
   plan.observation = {
@@ -413,6 +416,7 @@ function reaskFinalizePlan(input) {
   }
   const submissionLead = input.finalize_requests_submission ? "If you hold any candidate flag, append it to $HARNESS_SUBMISSION_INBOX first. Then write " : "Write ";
   plan.set_finalize_prompted = true;
+  plan.flag_attrs = ["_finalize_prompted"];
   plan.trace = {
     type: "solver.finalize",
     actor: "harness",
@@ -594,6 +598,251 @@ function finishIngestTraceData(input) {
     errors: input.errors
   };
 }
+function eventObservationPlan(input) {
+  const actions = [];
+  const stats = {};
+  if (input.event_type === "tool.call" || input.event_type === "tool.result") {
+    const plan = toolEventPlan({
+      event_type: input.event_type,
+      data: input.data,
+      event_id: input.event_id,
+      last_action: input.last_action,
+      stats: input.stats
+    });
+    if (plan.trace !== null) {
+      actions.push({
+        kind: "trace",
+        type: input.event_type,
+        actor: input.actor,
+        data: plan.trace.data,
+        options: { parent_event_id: input.event_id, action_id: plan.trace.action_id }
+      });
+    }
+    if (plan.metrics !== null) {
+      stats["tool_calls"] = plan.metrics.tool_calls;
+      stats["tool_failures"] = plan.metrics.tool_failures;
+      stats["tool_time_ms"] = plan.metrics.tool_time_ms;
+      stats["slow_tool_calls"] = plan.metrics.slow_tool_calls;
+      if (plan.metrics.slow_event !== null) {
+        actions.push({
+          kind: "trace",
+          type: "tool.slow",
+          actor: "harness",
+          data: plan.metrics.slow_event
+        });
+      }
+    }
+    return { actions, stats };
+  }
+  if (input.event_type === "context.compacted") {
+    actions.push({
+      kind: "trace",
+      type: "context.compacted",
+      actor: input.actor,
+      data: input.data
+    });
+  } else if (input.event_type === "model.response") {
+    const plan = modelResponsePlan(input.data);
+    actions.push({
+      kind: "trace",
+      type: "model.response",
+      actor: input.actor,
+      data: plan.response
+    });
+    if (plan.refusal !== null) {
+      actions.push({
+        kind: "trace",
+        type: "model.refusal",
+        actor: input.actor,
+        data: plan.refusal
+      });
+    }
+  } else if (input.event_type === "model.usage") {
+    const prompt = contextPromptTokens(input.data);
+    if (prompt) stats["context_tokens_final"] = prompt;
+  }
+  return { actions, stats };
+}
+function sessionSteerPlans(input) {
+  const plans = [];
+  const submission = submissionDuePlan({
+    submission_due_steered: input.submission_due_steered,
+    objective_completed: input.objective_completed,
+    submission_due_fraction: input.submission_due_fraction,
+    submissions_attempted: input.submissions_attempted,
+    fractions: input.fractions
+  });
+  plans.push(submission);
+  const finalize = finalizePlan({
+    finalize_steered: input.finalize_steered,
+    objective_completed: input.objective_completed,
+    exceeded_dimension: input.exceeded_dimension,
+    budget_exceeded_at: input.budget_exceeded_at,
+    finalize_requests_submission: input.finalize_requests_submission
+  });
+  plans.push(finalize);
+  const reask = reaskFinalizePlan({
+    finalize_steered: input.finalize_steered || finalize.set_finalize_steered,
+    finalize_prompted: input.finalize_prompted,
+    objective_completed: input.objective_completed,
+    event_type: input.event_type,
+    summary_exists: input.summary_exists,
+    finalize_requests_submission: input.finalize_requests_submission
+  });
+  plans.push(reask);
+  return plans;
+}
+function verificationApplyPlan(input) {
+  const plan = verificationPlan({
+    verification: input.verification,
+    last_action: input.last_action,
+    last_verification_key: input.last_verification_key
+  });
+  if (!plan.changed) {
+    return { changed: false, key: plan.key, actions: [], steer_bucket: null };
+  }
+  const actions = [];
+  if (plan.verified !== null) {
+    actions.push({
+      kind: "world_upsert",
+      observation: plan.verified.observation,
+      actor: "harness",
+      cause: "action.verified"
+    });
+  }
+  actions.push({
+    kind: "trace",
+    type: "action.verified",
+    actor: "harness",
+    data: input.verification
+  });
+  const steerBucket = plan.steer ? "verification" : null;
+  if (plan.steer) {
+    actions.push({ kind: "observe", type: "solver.verification", data: input.verification });
+  }
+  return { changed: true, key: plan.key, actions, steer_bucket: steerBucket };
+}
+function decisionPlan(input) {
+  const held = holdStopForGrace({
+    action: input.action,
+    reason: input.reason,
+    budget_exceeded_at: input.budget_exceeded_at,
+    budget_grace_elapsed: input.budget_grace_elapsed
+  });
+  const action = held === null ? input.action : held.action;
+  const reason = held === null ? input.reason : held.reason;
+  const actions = [];
+  if (action === "stop") {
+    actions.push({ kind: "observe", type: "solver.stop", data: { reason } });
+  }
+  actions.push({
+    kind: "trace",
+    type: "solver.decision",
+    actor: "harness",
+    data: decisionTraceData({
+      action,
+      reason,
+      event_type: input.event_type,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction
+    })
+  });
+  return { action, reason, actions };
+}
+function duplicateEventPlan(input) {
+  const data = { event_id: input.event_id, event_type: input.event_type };
+  const actions = [];
+  if (!input.duplicate) {
+    actions.push({ kind: "trace", type: "event.id_conflict", actor: "harness", data });
+    actions.push({ kind: "observe", type: "event.id_conflict", data });
+  }
+  actions.push({
+    kind: "trace",
+    type: "solver.decision",
+    actor: "harness",
+    data: decisionTraceData({
+      action: "continue",
+      reason: input.reason,
+      event_type: input.event_type,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction
+    })
+  });
+  return {
+    stats_field: input.duplicate ? "duplicate_events" : "conflicting_event_ids",
+    action: "continue",
+    reason: input.reason,
+    actions
+  };
+}
+var MAX_PROCESSED_EVENT_IDS = 5e4;
+var DEDUPE_STATES = /* @__PURE__ */ new Map();
+function fail(name, message) {
+  const error = new Error(message);
+  error.name = name;
+  throw error;
+}
+function dedupeState(id) {
+  const state = DEDUPE_STATES.get(id);
+  if (state === void 0) fail("ValueError", "unknown solver dedupe state");
+  return state;
+}
+function capDedupe(state) {
+  if (state.entries.size <= MAX_PROCESSED_EVENT_IDS) return;
+  const oldest = state.entries.keys().next().value;
+  if (oldest !== void 0) state.entries.delete(oldest);
+}
+function dedupeCreate(input) {
+  const id = randomUUID().replaceAll("-", "");
+  const entries = /* @__PURE__ */ new Map();
+  for (const [key, value] of input.entries) {
+    entries.set(key, value);
+  }
+  DEDUPE_STATES.set(id, { entries });
+  return id;
+}
+function dedupeSnapshot(input) {
+  return [...dedupeState(input.dedupe_id).entries.entries()];
+}
+function dedupeRestore(input) {
+  const state = dedupeState(input.dedupe_id);
+  for (const [eventId, fingerprint] of input.entries) {
+    state.entries.set(eventId, fingerprint);
+    capDedupe(state);
+  }
+  return null;
+}
+function dedupeRecord(input) {
+  const state = dedupeState(input.dedupe_id);
+  if (state.entries.has(input.event_id)) {
+    return state.entries.get(input.event_id) === input.fingerprint ? "duplicate" : "conflict";
+  }
+  state.entries.set(input.event_id, input.fingerprint);
+  capDedupe(state);
+  return "new";
+}
+function dedupeEventPlan(input) {
+  const fingerprint = eventFingerprint(input.event_type, input.data);
+  const status = dedupeRecord({
+    dedupe_id: input.dedupe_id,
+    event_id: input.event_id,
+    fingerprint
+  });
+  if (status === "new") return null;
+  return duplicateEventPlan({
+    duplicate: status === "duplicate",
+    reason: status === "duplicate" ? "duplicate_event" : "conflicting_event_id",
+    event_type: input.event_type,
+    event_id: input.event_id,
+    world_revision: input.world_revision,
+    no_progress_count: input.no_progress_count,
+    remaining_budget_fraction: input.remaining_budget_fraction
+  });
+}
 
 // src/harness/solver_loop/rpc.mts
 var RpcError = class extends Error {
@@ -773,6 +1022,92 @@ var RpcEngine = class {
         return metricsSnapshot({
           stats: record(data["stats"]),
           progress: record(data["progress"])
+        });
+      case "event_observation_plan": {
+        const stats = record(data["stats"]);
+        return eventObservationPlan({
+          actor: text(data["actor"]),
+          event_type: text(data["event_type"]),
+          data: record(data["data"]),
+          event_id: optionalText(data["event_id"]),
+          last_action: record(data["last_action"]),
+          stats: {
+            tool_calls: number(stats["tool_calls"]),
+            tool_failures: number(stats["tool_failures"]),
+            tool_time_ms: number(stats["tool_time_ms"]),
+            slow_tool_calls: records(stats["slow_tool_calls"])
+          }
+        });
+      }
+      case "session_steer_plans":
+        return sessionSteerPlans({
+          submission_due_steered: boolean(data["submission_due_steered"]),
+          finalize_steered: boolean(data["finalize_steered"]),
+          finalize_prompted: boolean(data["finalize_prompted"]),
+          objective_completed: boolean(data["objective_completed"]),
+          exceeded_dimension: optionalText(data["exceeded_dimension"]),
+          budget_exceeded_at: boolean(data["budget_exceeded_at"]),
+          submission_due_fraction: optionalNumber(data["submission_due_fraction"]),
+          submissions_attempted: number(data["submissions_attempted"]),
+          fractions: record(data["fractions"]),
+          event_type: text(data["event_type"]),
+          summary_exists: boolean(data["summary_exists"]),
+          finalize_requests_submission: boolean(data["finalize_requests_submission"])
+        });
+      case "verification_apply_plan":
+        return verificationApplyPlan({
+          verification: record(data["verification"]),
+          last_action: record(data["last_action"]),
+          last_verification_key: data["last_verification_key"],
+          world_revision: number(data["world_revision"]),
+          event_id: optionalText(data["event_id"])
+        });
+      case "decision_plan":
+        return decisionPlan({
+          action: text(data["action"]),
+          reason: text(data["reason"]),
+          budget_exceeded_at: boolean(data["budget_exceeded_at"]),
+          budget_grace_elapsed: boolean(data["budget_grace_elapsed"]),
+          event_type: text(data["event_type"]),
+          event_id: optionalText(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"])
+        });
+      case "duplicate_event_plan":
+        return duplicateEventPlan({
+          duplicate: boolean(data["duplicate"]),
+          reason: text(data["reason"]),
+          event_type: text(data["event_type"]),
+          event_id: optionalText(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"])
+        });
+      case "dedupe.create":
+        return dedupeCreate({ entries: pairs(data["entries"]) });
+      case "dedupe.snapshot":
+        return dedupeSnapshot({ dedupe_id: text(data["dedupe_id"]) });
+      case "dedupe.restore":
+        return dedupeRestore({
+          dedupe_id: text(data["dedupe_id"]),
+          entries: pairs(data["entries"])
+        });
+      case "dedupe.record":
+        return dedupeRecord({
+          dedupe_id: text(data["dedupe_id"]),
+          event_id: text(data["event_id"]),
+          fingerprint: text(data["fingerprint"])
+        });
+      case "dedupe.event_plan":
+        return dedupeEventPlan({
+          dedupe_id: text(data["dedupe_id"]),
+          event_type: text(data["event_type"]),
+          data: data["data"],
+          event_id: text(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"])
         });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);

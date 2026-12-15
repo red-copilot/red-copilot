@@ -76,6 +76,10 @@ export class RpcEngine {
         return logic.finalizationPlan(data);
       case "world_resume.plan":
         return logic.worldResumePlan(data);
+      case "usage.sum":
+        return logic.sumUsage(data);
+      case "run.final_summary":
+        return logic.finalSummary(data);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

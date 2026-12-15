@@ -2,6 +2,14 @@ import {
   aciOutcome,
   carryForwardBrief,
   contextPromptTokens,
+  decisionPlan,
+  dedupeCreate,
+  dedupeEventPlan,
+  dedupeRecord,
+  dedupeRestore,
+  dedupeSnapshot,
+  duplicateEventPlan,
+  eventObservationPlan,
   correlateToolEvent,
   decisionTraceData,
   eventFingerprint,
@@ -15,7 +23,9 @@ import {
   modelResponsePlan,
   reaskFinalizePlan,
   submissionDuePlan,
+  sessionSteerPlans,
   toolEventPlan,
+  verificationApplyPlan,
   verificationPlan,
 } from "./logic.mts";
 import type {Fields} from "./logic.mts";
@@ -209,6 +219,92 @@ export class RpcEngine {
         return metricsSnapshot({
           stats: record(data["stats"]),
           progress: record(data["progress"]),
+        });
+      case "event_observation_plan": {
+        const stats = record(data["stats"]);
+        return eventObservationPlan({
+          actor: text(data["actor"]),
+          event_type: text(data["event_type"]),
+          data: record(data["data"]),
+          event_id: optionalText(data["event_id"]),
+          last_action: record(data["last_action"]),
+          stats: {
+            tool_calls: number(stats["tool_calls"]),
+            tool_failures: number(stats["tool_failures"]),
+            tool_time_ms: number(stats["tool_time_ms"]),
+            slow_tool_calls: records(stats["slow_tool_calls"]),
+          },
+        });
+      }
+      case "session_steer_plans":
+        return sessionSteerPlans({
+          submission_due_steered: boolean(data["submission_due_steered"]),
+          finalize_steered: boolean(data["finalize_steered"]),
+          finalize_prompted: boolean(data["finalize_prompted"]),
+          objective_completed: boolean(data["objective_completed"]),
+          exceeded_dimension: optionalText(data["exceeded_dimension"]),
+          budget_exceeded_at: boolean(data["budget_exceeded_at"]),
+          submission_due_fraction: optionalNumber(data["submission_due_fraction"]),
+          submissions_attempted: number(data["submissions_attempted"]),
+          fractions: record(data["fractions"]),
+          event_type: text(data["event_type"]),
+          summary_exists: boolean(data["summary_exists"]),
+          finalize_requests_submission: boolean(data["finalize_requests_submission"]),
+        });
+      case "verification_apply_plan":
+        return verificationApplyPlan({
+          verification: record(data["verification"]),
+          last_action: record(data["last_action"]),
+          last_verification_key: data["last_verification_key"],
+          world_revision: number(data["world_revision"]),
+          event_id: optionalText(data["event_id"]),
+        });
+      case "decision_plan":
+        return decisionPlan({
+          action: text(data["action"]),
+          reason: text(data["reason"]),
+          budget_exceeded_at: boolean(data["budget_exceeded_at"]),
+          budget_grace_elapsed: boolean(data["budget_grace_elapsed"]),
+          event_type: text(data["event_type"]),
+          event_id: optionalText(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"]),
+        });
+      case "duplicate_event_plan":
+        return duplicateEventPlan({
+          duplicate: boolean(data["duplicate"]),
+          reason: text(data["reason"]),
+          event_type: text(data["event_type"]),
+          event_id: optionalText(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"]),
+        });
+      case "dedupe.create":
+        return dedupeCreate({entries: pairs(data["entries"])});
+      case "dedupe.snapshot":
+        return dedupeSnapshot({dedupe_id: text(data["dedupe_id"])});
+      case "dedupe.restore":
+        return dedupeRestore({
+          dedupe_id: text(data["dedupe_id"]),
+          entries: pairs(data["entries"]),
+        });
+      case "dedupe.record":
+        return dedupeRecord({
+          dedupe_id: text(data["dedupe_id"]),
+          event_id: text(data["event_id"]),
+          fingerprint: text(data["fingerprint"]),
+        });
+      case "dedupe.event_plan":
+        return dedupeEventPlan({
+          dedupe_id: text(data["dedupe_id"]),
+          event_type: text(data["event_type"]),
+          data: data["data"],
+          event_id: text(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"]),
         });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);

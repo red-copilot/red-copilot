@@ -509,6 +509,7 @@ export interface SteerPlan {
   set_finalize_steered: boolean;
   set_submission_due_steered: boolean;
   set_finalize_prompted: boolean;
+  flag_attrs: string[];
   trace: {type: string; actor: string; data: Fields} | null;
   steer_bucket: string | null;
   observation: {type: string; data: Fields} | null;
@@ -520,6 +521,7 @@ function emptySteerPlan(): SteerPlan {
     set_finalize_steered: false,
     set_submission_due_steered: false,
     set_finalize_prompted: false,
+    flag_attrs: [],
     trace: null,
     steer_bucket: null,
     observation: null,
@@ -562,6 +564,7 @@ export function finalizePlan(input: FinalizeInput): SteerPlan {
     "(2) unconfirmed hypotheses; (3) what you tried and ruled out; " +
     "(4) unfinished intents. Then stop.";
   plan.set_finalize_steered = true;
+  plan.flag_attrs = ["_finalize_steered"];
   plan.trace = {type: "solver.finalize", actor: "harness", data};
   plan.steer_bucket = "finalize";
   plan.observation = {
@@ -603,6 +606,7 @@ export function submissionDuePlan(input: SubmissionDueInput): SteerPlan {
     remaining_budget_fraction: remaining,
   };
   plan.set_submission_due_steered = true;
+  plan.flag_attrs = ["_submission_due_steered"];
   plan.trace = {type: "solver.submission_due", actor: "harness", data};
   plan.steer_bucket = "submission";
   plan.observation = {
@@ -645,6 +649,7 @@ export function reaskFinalizePlan(input: ReaskFinalizeInput): SteerPlan {
       "first. Then write "
     : "Write ";
   plan.set_finalize_prompted = true;
+  plan.flag_attrs = ["_finalize_prompted"];
   plan.trace = {
     type: "solver.finalize",
     actor: "harness",
@@ -931,4 +936,369 @@ export function finishIngestTraceData(input: FinishIngestInput): Fields {
     rejected: input.rejected,
     errors: input.errors,
   };
+}
+
+export type PlannedAction =
+  | {kind: "trace"; type: string; actor: string; data: Fields; options?: Fields}
+  | {kind: "observe"; type: string; data: Fields}
+  | {kind: "world_upsert"; observation: Fields; actor: string; cause: string};
+
+export interface EventObservationInput {
+  actor: string;
+  event_type: string;
+  data: Fields;
+  event_id: string | null;
+  last_action: Fields;
+  stats: ToolStatsInput;
+}
+
+export interface EventObservationPlan {
+  actions: PlannedAction[];
+  stats: Fields;
+}
+
+export function eventObservationPlan(input: EventObservationInput): EventObservationPlan {
+  const actions: PlannedAction[] = [];
+  const stats: Fields = {};
+  if (input.event_type === "tool.call" || input.event_type === "tool.result") {
+    const plan = toolEventPlan({
+      event_type: input.event_type,
+      data: input.data,
+      event_id: input.event_id,
+      last_action: input.last_action,
+      stats: input.stats,
+    });
+    if (plan.trace !== null) {
+      actions.push({
+        kind: "trace",
+        type: input.event_type,
+        actor: input.actor,
+        data: plan.trace.data,
+        options: {parent_event_id: input.event_id, action_id: plan.trace.action_id},
+      });
+    }
+    if (plan.metrics !== null) {
+      stats["tool_calls"] = plan.metrics.tool_calls;
+      stats["tool_failures"] = plan.metrics.tool_failures;
+      stats["tool_time_ms"] = plan.metrics.tool_time_ms;
+      stats["slow_tool_calls"] = plan.metrics.slow_tool_calls;
+      if (plan.metrics.slow_event !== null) {
+        actions.push({
+          kind: "trace",
+          type: "tool.slow",
+          actor: "harness",
+          data: plan.metrics.slow_event,
+        });
+      }
+    }
+    return {actions, stats};
+  }
+  if (input.event_type === "context.compacted") {
+    actions.push({
+      kind: "trace",
+      type: "context.compacted",
+      actor: input.actor,
+      data: input.data,
+    });
+  } else if (input.event_type === "model.response") {
+    const plan = modelResponsePlan(input.data);
+    actions.push({
+      kind: "trace",
+      type: "model.response",
+      actor: input.actor,
+      data: plan.response,
+    });
+    if (plan.refusal !== null) {
+      actions.push({
+        kind: "trace",
+        type: "model.refusal",
+        actor: input.actor,
+        data: plan.refusal,
+      });
+    }
+  } else if (input.event_type === "model.usage") {
+    const prompt = contextPromptTokens(input.data);
+    if (prompt) stats["context_tokens_final"] = prompt;
+  }
+  return {actions, stats};
+}
+
+export interface SessionSteerInput {
+  submission_due_steered: boolean;
+  finalize_steered: boolean;
+  finalize_prompted: boolean;
+  objective_completed: boolean;
+  exceeded_dimension: string | null;
+  budget_exceeded_at: boolean;
+  submission_due_fraction: number | null;
+  submissions_attempted: number;
+  fractions: Fields;
+  event_type: string;
+  summary_exists: boolean;
+  finalize_requests_submission: boolean;
+}
+
+export function sessionSteerPlans(input: SessionSteerInput): SteerPlan[] {
+  const plans: SteerPlan[] = [];
+  const submission = submissionDuePlan({
+    submission_due_steered: input.submission_due_steered,
+    objective_completed: input.objective_completed,
+    submission_due_fraction: input.submission_due_fraction,
+    submissions_attempted: input.submissions_attempted,
+    fractions: input.fractions,
+  });
+  plans.push(submission);
+  const finalize = finalizePlan({
+    finalize_steered: input.finalize_steered,
+    objective_completed: input.objective_completed,
+    exceeded_dimension: input.exceeded_dimension,
+    budget_exceeded_at: input.budget_exceeded_at,
+    finalize_requests_submission: input.finalize_requests_submission,
+  });
+  plans.push(finalize);
+  const reask = reaskFinalizePlan({
+    finalize_steered: input.finalize_steered || finalize.set_finalize_steered,
+    finalize_prompted: input.finalize_prompted,
+    objective_completed: input.objective_completed,
+    event_type: input.event_type,
+    summary_exists: input.summary_exists,
+    finalize_requests_submission: input.finalize_requests_submission,
+  });
+  plans.push(reask);
+  return plans;
+}
+
+export interface VerificationApplyInput {
+  verification: Fields;
+  last_action: Fields;
+  last_verification_key: unknown;
+  world_revision: number;
+  event_id: string | null;
+}
+
+export interface VerificationApplyPlan {
+  changed: boolean;
+  key: VerificationKey;
+  actions: PlannedAction[];
+  steer_bucket: string | null;
+}
+
+export function verificationApplyPlan(input: VerificationApplyInput): VerificationApplyPlan {
+  const plan = verificationPlan({
+    verification: input.verification,
+    last_action: input.last_action,
+    last_verification_key: input.last_verification_key,
+  });
+  if (!plan.changed) {
+    return {changed: false, key: plan.key, actions: [], steer_bucket: null};
+  }
+  const actions: PlannedAction[] = [];
+  if (plan.verified !== null) {
+    actions.push({
+      kind: "world_upsert",
+      observation: plan.verified.observation,
+      actor: "harness",
+      cause: "action.verified",
+    });
+  }
+  actions.push({
+    kind: "trace",
+    type: "action.verified",
+    actor: "harness",
+    data: input.verification,
+  });
+  const steerBucket = plan.steer ? "verification" : null;
+  if (plan.steer) {
+    actions.push({kind: "observe", type: "solver.verification", data: input.verification});
+  }
+  return {changed: true, key: plan.key, actions, steer_bucket: steerBucket};
+}
+
+export interface DecisionPlanInput {
+  action: string;
+  reason: string;
+  budget_exceeded_at: boolean;
+  budget_grace_elapsed: boolean;
+  event_type: string;
+  event_id: string | null;
+  world_revision: number;
+  no_progress_count: number;
+  remaining_budget_fraction: number;
+}
+
+export interface DecisionPlan {
+  action: string;
+  reason: string;
+  actions: PlannedAction[];
+}
+
+export function decisionPlan(input: DecisionPlanInput): DecisionPlan {
+  const held = holdStopForGrace({
+    action: input.action,
+    reason: input.reason,
+    budget_exceeded_at: input.budget_exceeded_at,
+    budget_grace_elapsed: input.budget_grace_elapsed,
+  });
+  const action = held === null ? input.action : held.action;
+  const reason = held === null ? input.reason : held.reason;
+  const actions: PlannedAction[] = [];
+  if (action === "stop") {
+    actions.push({kind: "observe", type: "solver.stop", data: {reason}});
+  }
+  actions.push({
+    kind: "trace",
+    type: "solver.decision",
+    actor: "harness",
+    data: decisionTraceData({
+      action,
+      reason,
+      event_type: input.event_type,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction,
+    }),
+  });
+  return {action, reason, actions};
+}
+
+export interface DuplicateEventInput {
+  duplicate: boolean;
+  reason: string;
+  event_type: string;
+  event_id: string | null;
+  world_revision: number;
+  no_progress_count: number;
+  remaining_budget_fraction: number;
+}
+
+export interface DuplicateEventPlan {
+  stats_field: "duplicate_events" | "conflicting_event_ids";
+  action: string;
+  reason: string;
+  actions: PlannedAction[];
+}
+
+export function duplicateEventPlan(input: DuplicateEventInput): DuplicateEventPlan {
+  const data = {event_id: input.event_id, event_type: input.event_type};
+  const actions: PlannedAction[] = [];
+  if (!input.duplicate) {
+    actions.push({kind: "trace", type: "event.id_conflict", actor: "harness", data});
+    actions.push({kind: "observe", type: "event.id_conflict", data});
+  }
+  actions.push({
+    kind: "trace",
+    type: "solver.decision",
+    actor: "harness",
+    data: decisionTraceData({
+      action: "continue",
+      reason: input.reason,
+      event_type: input.event_type,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction,
+    }),
+  });
+  return {
+    stats_field: input.duplicate ? "duplicate_events" : "conflicting_event_ids",
+    action: "continue",
+    reason: input.reason,
+    actions,
+  };
+}
+
+export const MAX_PROCESSED_EVENT_IDS = 50_000;
+
+interface DedupeState {
+  entries: Map<string, string>;
+}
+
+const DEDUPE_STATES = new Map<string, DedupeState>();
+
+function fail(name: string, message: string): never {
+  const error = new Error(message);
+  error.name = name;
+  throw error;
+}
+
+function dedupeState(id: string): DedupeState {
+  const state = DEDUPE_STATES.get(id);
+  if (state === undefined) fail("ValueError", "unknown solver dedupe state");
+  return state;
+}
+
+function capDedupe(state: DedupeState): void {
+  if (state.entries.size <= MAX_PROCESSED_EVENT_IDS) return;
+  const oldest = state.entries.keys().next().value;
+  if (oldest !== undefined) state.entries.delete(oldest);
+}
+
+export function dedupeCreate(input: {entries: [string, string][]}): string {
+  const id = randomUUID().replaceAll("-", "");
+  const entries = new Map<string, string>();
+  for (const [key, value] of input.entries) {
+    entries.set(key, value);
+  }
+  DEDUPE_STATES.set(id, {entries});
+  return id;
+}
+
+export function dedupeSnapshot(input: {dedupe_id: string}): [string, string][] {
+  return [...dedupeState(input.dedupe_id).entries.entries()];
+}
+
+export function dedupeRestore(input: {
+  dedupe_id: string;
+  entries: [string, string][];
+}): null {
+  const state = dedupeState(input.dedupe_id);
+  for (const [eventId, fingerprint] of input.entries) {
+    state.entries.set(eventId, fingerprint);
+    capDedupe(state);
+  }
+  return null;
+}
+
+export function dedupeRecord(input: {
+  dedupe_id: string;
+  event_id: string;
+  fingerprint: string;
+}): "new" | "duplicate" | "conflict" {
+  const state = dedupeState(input.dedupe_id);
+  if (state.entries.has(input.event_id)) {
+    return state.entries.get(input.event_id) === input.fingerprint ? "duplicate" : "conflict";
+  }
+  state.entries.set(input.event_id, input.fingerprint);
+  capDedupe(state);
+  return "new";
+}
+
+export interface DedupeEventInput {
+  dedupe_id: string;
+  event_type: string;
+  data: unknown;
+  event_id: string;
+  world_revision: number;
+  no_progress_count: number;
+  remaining_budget_fraction: number;
+}
+
+export function dedupeEventPlan(input: DedupeEventInput): DuplicateEventPlan | null {
+  const fingerprint = eventFingerprint(input.event_type, input.data);
+  const status = dedupeRecord({
+    dedupe_id: input.dedupe_id,
+    event_id: input.event_id,
+    fingerprint,
+  });
+  if (status === "new") return null;
+  return duplicateEventPlan({
+    duplicate: status === "duplicate",
+    reason: status === "duplicate" ? "duplicate_event" : "conflicting_event_id",
+    event_type: input.event_type,
+    event_id: input.event_id,
+    world_revision: input.world_revision,
+    no_progress_count: input.no_progress_count,
+    remaining_budget_fraction: input.remaining_budget_fraction,
+  });
 }

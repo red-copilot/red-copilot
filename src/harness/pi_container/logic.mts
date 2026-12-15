@@ -678,3 +678,86 @@ export function resultTraceData(input: {
 }
 
 export {pyJsonStringify};
+
+export interface CheckpointInput {
+  container_name: string;
+  rpc_line: number;
+  event_offset: number;
+  feedback_offset: number;
+  session_id: string | null;
+  gateway_event_offset: number;
+}
+
+export interface CheckpointPlan {
+  id: string;
+  event_offset: number;
+  feedback_offset: number;
+  session_id: string | null;
+  gateway_event_offset: number;
+}
+
+export function checkpointPlan(input: CheckpointInput): CheckpointPlan {
+  return {
+    id: `pi-rpc-${input.container_name}-${input.rpc_line}`,
+    event_offset: input.event_offset,
+    feedback_offset: input.feedback_offset,
+    session_id: input.session_id,
+    gateway_event_offset: input.gateway_event_offset,
+  };
+}
+
+export interface FinishPlanInput {
+  settled: boolean;
+  timed_out: boolean;
+  budget_exceeded: unknown;
+  returncode: number | null;
+  rpc_epoch: string;
+  rpc_line: number;
+}
+
+export interface FinishPlan {
+  crashed: boolean;
+  event: Fields | null;
+}
+
+export function finishPlan(input: FinishPlanInput): FinishPlan {
+  if (input.settled || input.timed_out || pyTruthy(input.budget_exceeded)) {
+    return {crashed: false, event: null};
+  }
+  return {
+    crashed: true,
+    event: crashEvent({
+      returncode: input.returncode,
+      rpc_epoch: input.rpc_epoch,
+      rpc_line: input.rpc_line,
+    }),
+  };
+}
+
+export interface GatewayLineResult {
+  events: Fields[];
+  usage_missing: boolean;
+  reason: string | null;
+}
+
+export function gatewayLineResult(input: {line: Uint8Array; offset: number}): GatewayLineResult {
+  const plan = parseGatewayLine(input.line);
+  if (plan.action === "event") {
+    return {
+      events: [{
+        type: plan.event_type ?? "",
+        data: plan.data ?? {},
+        event_id: `gateway:${input.offset}`,
+      }],
+      usage_missing: false,
+      reason: null,
+    };
+  }
+  if (plan.action === "usage_missing") {
+    return {events: [], usage_missing: true, reason: plan.reason ?? null};
+  }
+  if (plan.action === "invalid") {
+    return {events: [], usage_missing: false, reason: plan.reason ?? null};
+  }
+  return {events: [], usage_missing: false, reason: null};
+}

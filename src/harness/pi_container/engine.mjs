@@ -579,6 +579,49 @@ function resultTraceData(input) {
     containerized: true
   };
 }
+function checkpointPlan(input) {
+  return {
+    id: `pi-rpc-${input.container_name}-${input.rpc_line}`,
+    event_offset: input.event_offset,
+    feedback_offset: input.feedback_offset,
+    session_id: input.session_id,
+    gateway_event_offset: input.gateway_event_offset
+  };
+}
+function finishPlan(input) {
+  if (input.settled || input.timed_out || pyTruthy(input.budget_exceeded)) {
+    return { crashed: false, event: null };
+  }
+  return {
+    crashed: true,
+    event: crashEvent({
+      returncode: input.returncode,
+      rpc_epoch: input.rpc_epoch,
+      rpc_line: input.rpc_line
+    })
+  };
+}
+function gatewayLineResult(input) {
+  const plan = parseGatewayLine(input.line);
+  if (plan.action === "event") {
+    return {
+      events: [{
+        type: plan.event_type ?? "",
+        data: plan.data ?? {},
+        event_id: `gateway:${input.offset}`
+      }],
+      usage_missing: false,
+      reason: null
+    };
+  }
+  if (plan.action === "usage_missing") {
+    return { events: [], usage_missing: true, reason: plan.reason ?? null };
+  }
+  if (plan.action === "invalid") {
+    return { events: [], usage_missing: false, reason: plan.reason ?? null };
+  }
+  return { events: [], usage_missing: false, reason: null };
+}
 
 // src/harness/pi_container/rpc.mts
 var RpcError = class extends Error {
@@ -771,6 +814,31 @@ var RpcEngine = class {
       }
       case "json.encode_line":
         return encodeLine(data["value"]);
+      case "checkpoint.plan":
+        return checkpointPlan({
+          container_name: stringValue(data["container_name"]),
+          rpc_line: numberValue(data["rpc_line"]),
+          event_offset: numberValue(data["event_offset"]),
+          feedback_offset: numberValue(data["feedback_offset"]),
+          session_id: nullableString(data["session_id"]),
+          gateway_event_offset: numberValue(data["gateway_event_offset"])
+        });
+      case "rpc.finish_plan":
+        return finishPlan({
+          settled: pyTruthy(data["settled"]),
+          timed_out: pyTruthy(data["timed_out"]),
+          budget_exceeded: data["budget_exceeded"],
+          returncode: nullableNumber(data["returncode"]),
+          rpc_epoch: stringValue(data["rpc_epoch"]),
+          rpc_line: numberValue(data["rpc_line"])
+        });
+      case "gateway.consume_line": {
+        const encoded = stringValue(data["line_b64"]);
+        return gatewayLineResult({
+          line: Buffer.from(encoded, "base64"),
+          offset: numberValue(data["offset"])
+        });
+      }
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }
