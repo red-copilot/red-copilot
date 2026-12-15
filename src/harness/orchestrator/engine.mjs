@@ -463,6 +463,38 @@ function resumeDirectory(input) {
   }
   return null;
 }
+function sumUsage(input) {
+  const previous = isRecord(input["previous"]) ? input["previous"] : {};
+  const current = isRecord(input["current"]) ? input["current"] : {};
+  const numeric = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+  const total = {};
+  for (const field of [
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "model_calls",
+    "tool_calls",
+    "cost_usd"
+  ]) {
+    total[field] = numeric(previous[field]) + numeric(current[field]);
+  }
+  return total;
+}
+function finalSummary(input) {
+  const metrics = finalMetrics(input);
+  const verification = isRecord(input["verification"]) ? input["verification"] : {};
+  const failureClass = failureDerive({ ...input, verification_success: Boolean(verification["success"]) });
+  return {
+    metrics,
+    failure_class: failureClass,
+    finalization: finalizationPlan({
+      status: input["status"],
+      success: Boolean(verification["success"]),
+      failure_class: failureClass,
+      resumed: Boolean(input["resumed"])
+    })
+  };
+}
 
 // src/harness/orchestrator/rpc.mts
 var RpcError = class extends Error {
@@ -538,6 +570,10 @@ var RpcEngine = class {
         return finalizationPlan(data);
       case "world_resume.plan":
         return worldResumePlan(data);
+      case "usage.sum":
+        return sumUsage(data);
+      case "run.final_summary":
+        return finalSummary(data);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

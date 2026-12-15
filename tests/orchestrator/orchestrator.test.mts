@@ -106,5 +106,19 @@ test("RPC engine dispatches operations and rejects unknown ones", () => {
     elapsed_seconds: 1,
     used: {},
   }) && true, true);
+  assert.deepEqual(engine.handle("usage.sum", {
+    previous: {total_tokens: 1}, current: {total_tokens: 2},
+  }), {
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 3,
+    model_calls: 0,
+    tool_calls: 0,
+    cost_usd: 0,
+  });
+  assert.equal((engine.handle("run.final_summary", {
+    status: "finished", verification: {success: true}, elapsed_seconds: 1,
+  }) as Record<string, unknown>)["failure_class"], "success");
+  assert.equal((engine.handle("run.final_summary", null) as Record<string, unknown>)["failure_class"], "solver_failure");
   assert.throws(() => engine.handle("nope", {}), /unknown operation/);
 });

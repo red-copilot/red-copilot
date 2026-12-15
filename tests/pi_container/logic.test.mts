@@ -4,11 +4,14 @@ import {
   adapterContainerPlan,
   agentEventError,
   assembleInitialPrompt,
+  checkpointPlan,
   classifyRpcLine,
   containerName,
   crashEvent,
   deadlineDecision,
+  finishPlan,
   formatObservation,
+  gatewayLineResult,
   initialCommands,
   inspectDecision,
   lineEvents,
@@ -730,4 +733,59 @@ test("accounting, logs, adapter plans and result trace helpers", () => {
   assert.equal(resultTraceData({
     returncode: 0, timed_out: false, budget_exceeded: null, metrics: {},
   })["budget_exceeded"], null);
+});
+
+
+test("checkpoint, finish and gateway line plans keep the RPC state contract", () => {
+  assert.deepEqual(checkpointPlan({
+    container_name: "harness_pi_abc",
+    rpc_line: 5,
+    event_offset: 12,
+    feedback_offset: 3,
+    session_id: "session-1",
+    gateway_event_offset: 7,
+  }), {
+    id: "pi-rpc-harness_pi_abc-5",
+    event_offset: 12,
+    feedback_offset: 3,
+    session_id: "session-1",
+    gateway_event_offset: 7,
+  });
+  for (const input of [
+    {settled: true, timed_out: false, budget_exceeded: null, returncode: 0, rpc_epoch: "e", rpc_line: 1},
+    {settled: false, timed_out: true, budget_exceeded: null, returncode: 0, rpc_epoch: "e", rpc_line: 1},
+    {settled: false, timed_out: false, budget_exceeded: "max_tokens", returncode: 0, rpc_epoch: "e", rpc_line: 1},
+  ]) {
+    assert.deepEqual(finishPlan(input), {crashed: false, event: null});
+  }
+  const crashed = finishPlan({
+    settled: false, timed_out: false, budget_exceeded: null, returncode: -9, rpc_epoch: "e", rpc_line: 2,
+  });
+  assert.equal(crashed.crashed, true);
+  assert.equal(crashed.event?.["type"], "agent.session.crashed");
+  assert.equal(crashed.event?.["event_id"], "pi-rpc:e:2:crash");
+
+  const event = gatewayLineResult({
+    line: new TextEncoder().encode('{"type":"model.usage","data":{"n":1}}'),
+    offset: 42,
+  });
+  assert.deepEqual(event, {
+    events: [{type: "model.usage", data: {n: 1}, event_id: "gateway:42"}],
+    usage_missing: false,
+    reason: null,
+  });
+  const missing = gatewayLineResult({
+    line: new TextEncoder().encode('{"type":"model.usage_missing","data":1}'),
+    offset: 0,
+  });
+  assert.equal(missing.usage_missing, true);
+  assert.match(missing.reason ?? "", /did not report valid model usage/);
+  const invalid = gatewayLineResult({line: new Uint8Array([0xff]), offset: 0});
+  assert.equal(invalid.usage_missing, false);
+  assert.match(invalid.reason ?? "", /malformed JSON/);
+  const ignored = gatewayLineResult({
+    line: new TextEncoder().encode('{"type":"other"}'),
+    offset: 0,
+  });
+  assert.deepEqual(ignored, {events: [], usage_missing: false, reason: null});
 });

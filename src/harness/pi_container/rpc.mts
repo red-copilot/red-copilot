@@ -3,11 +3,14 @@ import {
   adapterContainerPlan,
   agentEventError,
   assembleInitialPrompt,
+  checkpointPlan,
   classifyRpcLine,
   containerName,
   crashEvent,
   deadlineDecision,
+  finishPlan,
   formatObservation,
+  gatewayLineResult,
   initialCommands,
   initializeSession,
   inspectDecision,
@@ -226,6 +229,31 @@ export class RpcEngine {
       }
       case "json.encode_line":
         return encodeLine(data["value"]);
+      case "checkpoint.plan":
+        return checkpointPlan({
+          container_name: stringValue(data["container_name"]),
+          rpc_line: numberValue(data["rpc_line"]),
+          event_offset: numberValue(data["event_offset"]),
+          feedback_offset: numberValue(data["feedback_offset"]),
+          session_id: nullableString(data["session_id"]),
+          gateway_event_offset: numberValue(data["gateway_event_offset"]),
+        });
+      case "rpc.finish_plan":
+        return finishPlan({
+          settled: pyTruthy(data["settled"]),
+          timed_out: pyTruthy(data["timed_out"]),
+          budget_exceeded: data["budget_exceeded"],
+          returncode: nullableNumber(data["returncode"]),
+          rpc_epoch: stringValue(data["rpc_epoch"]),
+          rpc_line: numberValue(data["rpc_line"]),
+        });
+      case "gateway.consume_line": {
+        const encoded = stringValue(data["line_b64"]);
+        return gatewayLineResult({
+          line: Buffer.from(encoded, "base64"),
+          offset: numberValue(data["offset"]),
+        });
+      }
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

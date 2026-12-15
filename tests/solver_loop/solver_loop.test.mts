@@ -11,10 +11,18 @@ import {
   compareCodePoints,
   contextPromptTokens,
   correlateToolEvent,
+  decisionPlan,
   decisionTraceData,
+  dedupeCreate,
+  dedupeEventPlan,
+  dedupeRecord,
+  dedupeRestore,
+  dedupeSnapshot,
   deepEqual,
   escapeRegExp,
+  duplicateEventPlan,
   eventFingerprint,
+  eventObservationPlan,
   finalizePlan,
   finishIngestTraceData,
   hintPlan,
@@ -27,8 +35,10 @@ import {
   pyRstrip,
   pythonTruthy,
   reaskFinalizePlan,
+  sessionSteerPlans,
   submissionDuePlan,
   toolEventPlan,
+  verificationApplyPlan,
   verificationPlan,
 } from "../../src/harness/solver_loop/logic.mts";
 import type {Fields} from "../../src/harness/solver_loop/logic.mts";
@@ -1264,4 +1274,438 @@ test("RPC error encoding covers engine, native and plain failures", () => {
   assert.deepEqual(encodeError(new Error("")), {name: "Error", message: ""});
   assert.deepEqual(encodeError(new Error("boom")), {name: "Error", message: "boom"});
   assert.deepEqual(encodeError("plain"), {name: "Error", message: "plain"});
+});
+
+
+test("dedupe store tracks new, duplicate and conflicting event identities under its cap", () => {
+  const id = dedupeCreate({entries: [["old", "fp-old"], ["keep", "fp-keep"]]});
+  assert.deepEqual(dedupeSnapshot({dedupe_id: id}), [["old", "fp-old"], ["keep", "fp-keep"]]);
+  assert.equal(dedupeRecord({dedupe_id: id, event_id: "new", fingerprint: "fp-new"}), "new");
+  assert.equal(dedupeRecord({dedupe_id: id, event_id: "new", fingerprint: "fp-new"}), "duplicate");
+  assert.equal(dedupeRecord({dedupe_id: id, event_id: "new", fingerprint: "other"}), "conflict");
+  assert.deepEqual(dedupeSnapshot({dedupe_id: id}), [
+    ["old", "fp-old"],
+    ["keep", "fp-keep"],
+    ["new", "fp-new"],
+  ]);
+  assert.equal(dedupeRestore({dedupe_id: id, entries: [["restored", "fp-r"]]}), null);
+  assert.equal(dedupeSnapshot({dedupe_id: id}).length, 4);
+  const capped = dedupeCreate({entries: []});
+  const entries: [string, string][] = [];
+  for (let index = 0; index < 50_005; index += 1) {
+    entries.push([`evt-${String(index).padStart(6, "0")}`, `fp-${index}`]);
+  }
+  dedupeRestore({dedupe_id: capped, entries});
+  const snapshot = dedupeSnapshot({dedupe_id: capped});
+  assert.equal(snapshot.length, 50_000);
+  assert.equal(snapshot[0]?.[0], "evt-000005");
+  assert.throws(
+    () => dedupeSnapshot({dedupe_id: "missing"}),
+    (error: unknown) => error instanceof Error && error.name === "ValueError" &&
+      /unknown solver dedupe state/.test(error.message),
+  );
+});
+
+test("event observation planning orders trace emissions and stat patches", () => {
+  const call = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "tool.call",
+    data: {tool: "bash", tool_call_id: "call-1"},
+    event_id: "evt-1",
+    last_action: {skill_id: "recon"},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(call.stats, {});
+  assert.deepEqual(call.actions, [{
+    kind: "trace",
+    type: "tool.call",
+    actor: "agent:test",
+    data: {
+      tool: "bash",
+      tool_call_id: "call-1",
+      skill_id: "recon",
+      source_event_id: "evt-1",
+    },
+    options: {parent_event_id: "evt-1", action_id: "call-1"},
+  }]);
+
+  const result = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "tool.result",
+    data: {
+      tool: "bash",
+      tool_call_id: "call-1",
+      duration_ms: 200_000,
+      is_error: true,
+      exit_code: 1,
+    },
+    event_id: "evt-2",
+    last_action: {status: "failed"},
+    stats: {tool_calls: 1, tool_failures: 0, tool_time_ms: 10, slow_tool_calls: []},
+  });
+  assert.equal(result.actions.length, 2);
+  assert.equal((result.actions[1] as Fields)["type"], "tool.slow");
+  assert.equal(result.stats["tool_calls"], 2);
+  assert.equal(result.stats["tool_failures"], 1);
+  assert.equal(result.stats["tool_time_ms"], 200_010);
+  assert.equal((result.stats["slow_tool_calls"] as Fields[]).length, 1);
+
+  const invalidTool = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "tool.result",
+    data: {tool_call_id: "x".repeat(257)},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(invalidTool, {actions: [], stats: {}});
+
+  const compacted = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "context.compacted",
+    data: {tokens_before: 100},
+    event_id: "c1",
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(compacted.actions[0], {
+    kind: "trace",
+    type: "context.compacted",
+    actor: "agent:test",
+    data: {tokens_before: 100},
+  });
+
+  const refusal = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "model.response",
+    data: {refusal: true, refusal_reason: "content_filter"},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(refusal.actions.map((item) => (item as Fields)["type"]), [
+    "model.response",
+    "model.refusal",
+  ]);
+  const normal = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "model.response",
+    data: {refusal: false},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.equal(normal.actions.length, 1);
+
+  const usage = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "model.usage",
+    data: {input_tokens: 3, cache_read_tokens: 4},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(usage, {actions: [], stats: {context_tokens_final: 7}});
+  const zeroUsage = eventObservationPlan({
+    actor: "agent:test",
+    event_type: "model.usage",
+    data: {input_tokens: 0},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  });
+  assert.deepEqual(zeroUsage.stats, {});
+  assert.deepEqual(eventObservationPlan({
+    actor: "agent:test",
+    event_type: "other",
+    data: {},
+    event_id: null,
+    last_action: {},
+    stats: {tool_calls: 0, tool_failures: 0, tool_time_ms: 0, slow_tool_calls: []},
+  }), {actions: [], stats: {}});
+});
+
+test("batched steer plans preserve the sequential finalize/re-ask interactions", () => {
+  const base = {
+    submission_due_steered: false,
+    finalize_steered: false,
+    finalize_prompted: false,
+    objective_completed: false,
+    exceeded_dimension: "max_tokens" as string | null,
+    budget_exceeded_at: false,
+    submission_due_fraction: 0.5,
+    submissions_attempted: 0,
+    fractions: {wall_time: 0.25},
+    event_type: "pi.agent_settled",
+    summary_exists: false,
+    finalize_requests_submission: false,
+  };
+  const fired = sessionSteerPlans(base);
+  assert.equal(fired.length, 3);
+  assert.equal(fired[0]?.["steer_bucket"], "submission");
+  assert.deepEqual(fired[0]?.["flag_attrs"], ["_submission_due_steered"]);
+  assert.equal(fired[1]?.["steer_bucket"], "finalize");
+  assert.deepEqual(fired[1]?.["flag_attrs"], ["_finalize_steered"]);
+  // The re-ask sees the finalize flag set earlier in the same batch.
+  assert.deepEqual(fired[2]?.["flag_attrs"], ["_finalize_prompted"]);
+  assert.equal(fired[2]?.["steer_bucket"], "finalize");
+
+  const quiet = sessionSteerPlans({
+    ...base,
+    submission_due_steered: true,
+    finalize_steered: true,
+    finalize_prompted: true,
+    objective_completed: true,
+    exceeded_dimension: null,
+    submission_due_fraction: null,
+  });
+  assert.deepEqual(quiet.map((plan) => plan["flag_attrs"]), [[], [], []]);
+  assert.deepEqual(quiet.map((plan) => plan["trace"]), [null, null, null]);
+});
+
+test("verification apply plans emit world observations, traces and steer actions", () => {
+  const verification: Fields = {
+    status: "verified",
+    expected_observation: "expected",
+    actual_observation: "actual",
+    replan_reasons: ["r"],
+    evidence: [{evidence_id: "e1"}],
+  };
+  const first = verificationApplyPlan({
+    verification,
+    last_action: {tool_call_id: "call-1", status: "succeeded"},
+    last_verification_key: null,
+    world_revision: 4,
+    event_id: "evt",
+  });
+  assert.equal(first.changed, true);
+  assert.equal(first.steer_bucket, "verification");
+  assert.equal(first.actions.length, 3);
+  assert.equal(first.actions[0]?.["kind"], "world_upsert");
+  assert.deepEqual(first.actions[1], {
+    kind: "trace",
+    type: "action.verified",
+    actor: "harness",
+    data: verification,
+  });
+  assert.equal(first.actions[2]?.["kind"], "observe");
+
+  const unchanged = verificationApplyPlan({
+    verification,
+    last_action: {tool_call_id: "call-1", status: "succeeded"},
+    last_verification_key: first.key,
+    world_revision: 4,
+    event_id: "evt",
+  });
+  assert.deepEqual(unchanged, {
+    changed: false,
+    key: first.key,
+    actions: [],
+    steer_bucket: null,
+  });
+
+  const contradicted = verificationApplyPlan({
+    verification: {status: "contradicted"},
+    last_action: {tool_call_id: "call-2", status: "failed"},
+    last_verification_key: null,
+    world_revision: 4,
+    event_id: null,
+  });
+  assert.equal(contradicted.changed, true);
+  assert.equal(contradicted.actions.length, 2);
+  assert.equal(contradicted.actions[0]?.["kind"], "trace");
+  assert.equal(contradicted.steer_bucket, "verification");
+
+  const verifiedWithoutId = verificationApplyPlan({
+    verification: {status: "verified"},
+    last_action: {},
+    last_verification_key: null,
+    world_revision: 4,
+    event_id: null,
+  });
+  assert.equal(verifiedWithoutId.actions.length, 2);
+  assert.equal(verifiedWithoutId.actions[0]?.["kind"], "trace");
+
+  const pending = verificationApplyPlan({
+    verification: {status: "pending"},
+    last_action: {},
+    last_verification_key: null,
+    world_revision: 4,
+    event_id: null,
+  });
+  assert.equal(pending.steer_bucket, null);
+  assert.equal(pending.actions.length, 1);
+});
+
+test("decision and duplicate plans fold grace holds, observations and decision traces", () => {
+  const held = decisionPlan({
+    action: "stop",
+    reason: "budget_exhausted",
+    budget_exceeded_at: true,
+    budget_grace_elapsed: false,
+    event_type: "tool.result",
+    event_id: "evt",
+    world_revision: 3,
+    no_progress_count: 2,
+    remaining_budget_fraction: 0,
+  });
+  assert.deepEqual([held.action, held.reason], ["continue", "budget_grace_window"]);
+  assert.equal(held.actions.length, 1);
+  assert.equal((held.actions[0] as Fields)["type"], "solver.decision");
+
+  const stopped = decisionPlan({
+    action: "stop",
+    reason: "provider_refusal",
+    budget_exceeded_at: false,
+    budget_grace_elapsed: true,
+    event_type: "model.response",
+    event_id: null,
+    world_revision: 5,
+    no_progress_count: 4,
+    remaining_budget_fraction: 0.5,
+  });
+  assert.deepEqual([stopped.action, stopped.reason], ["stop", "provider_refusal"]);
+  assert.deepEqual(stopped.actions[0], {
+    kind: "observe",
+    type: "solver.stop",
+    data: {reason: "provider_refusal"},
+  });
+  assert.equal(stopped.actions[1]?.["kind"], "trace");
+  assert.deepEqual((stopped.actions[1]?.["data"] as Fields)["action"], "stop");
+
+  const duplicate = duplicateEventPlan({
+    duplicate: true,
+    reason: "duplicate_event",
+    event_type: "tool.call",
+    event_id: "evt",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.equal(duplicate.stats_field, "duplicate_events");
+  assert.equal(duplicate.actions.length, 1);
+  assert.equal((duplicate.actions[0] as Fields)["type"], "solver.decision");
+
+  const conflict = duplicateEventPlan({
+    duplicate: false,
+    reason: "conflicting_event_id",
+    event_type: "tool.call",
+    event_id: "evt",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.equal(conflict.stats_field, "conflicting_event_ids");
+  assert.deepEqual(conflict.actions.map((item) => (item as Fields)["kind"]), [
+    "trace",
+    "observe",
+    "trace",
+  ]);
+  assert.equal((conflict.actions[0] as Fields)["type"], "event.id_conflict");
+  assert.equal((conflict.actions[2] as Fields)["type"], "solver.decision");
+});
+
+test("RPC dispatch covers new planning and dedupe operations with defensive defaults", () => {
+  const engine = new RpcEngine();
+  const observation = engine.handle("event_observation_plan", {
+    actor: "agent:test",
+    event_type: "model.usage",
+    data: {input_tokens: 2},
+    event_id: null,
+    last_action: null,
+    stats: null,
+  }) as Fields;
+  assert.deepEqual(observation["stats"], {context_tokens_final: 2});
+  assert.deepEqual(
+    (engine.handle("event_observation_plan", null) as Fields)["actions"],
+    [],
+  );
+  const steers = engine.handle("session_steer_plans", {
+    finalize_steered: true,
+    event_type: "pi.agent_settled",
+    summary_exists: false,
+  }) as Fields[];
+  assert.equal(steers.length, 3);
+  assert.equal(engine.handle("session_steer_plans", null) instanceof Array, true);
+  const verify = engine.handle("verification_apply_plan", {
+    verification: {status: "pending"},
+    last_action: {},
+    last_verification_key: null,
+    world_revision: 0,
+    event_id: null,
+  }) as Fields;
+  assert.equal(verify["changed"], true);
+  assert.equal((engine.handle("verification_apply_plan", null) as Fields)["changed"], true);
+  const decision = engine.handle("decision_plan", {
+    action: "continue",
+    reason: "ok",
+    event_type: "x",
+    event_id: "e",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  }) as Fields;
+  assert.equal(decision["action"], "continue");
+  assert.equal((engine.handle("decision_plan", null) as Fields)["action"], "");
+  const duplicate = engine.handle("duplicate_event_plan", {
+    duplicate: true,
+    reason: "duplicate_event",
+    event_type: "x",
+    event_id: "e",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  }) as Fields;
+  assert.equal(duplicate["stats_field"], "duplicate_events");
+  assert.equal((engine.handle("duplicate_event_plan", null) as Fields)["stats_field"],
+    "conflicting_event_ids");
+
+  const dedupeId = engine.handle("dedupe.create", {
+    entries: [["a", "1"], ["bad"], ["b", 2]],
+  }) as string;
+  assert.deepEqual(engine.handle("dedupe.snapshot", {dedupe_id: dedupeId}), [["a", "1"]]);
+  assert.equal(engine.handle("dedupe.record", {
+    dedupe_id: dedupeId, event_id: "a", fingerprint: "1",
+  }), "duplicate");
+  assert.equal(engine.handle("dedupe.record", {
+    dedupe_id: dedupeId, event_id: "a", fingerprint: "other",
+  }), "conflict");
+  assert.equal(engine.handle("dedupe.record", {
+    dedupe_id: dedupeId, event_id: "b", fingerprint: "2",
+  }), "new");
+  engine.handle("dedupe.restore", {dedupe_id: dedupeId, entries: [["c", "3"], "bad"]});
+  assert.deepEqual(engine.handle("dedupe.snapshot", {dedupe_id: dedupeId}), [
+    ["a", "1"], ["b", "2"], ["c", "3"],
+  ]);
+  assert.equal(typeof engine.handle("dedupe.create", null), "string");
+  assert.throws(() => engine.handle("dedupe.snapshot", {dedupe_id: "missing"}), /unknown solver dedupe/);
+  const eventDedupe = engine.handle("dedupe.create", {entries: []}) as string;
+  const common = {
+    dedupe_id: eventDedupe,
+    event_type: "tool.call",
+    data: {tool_call_id: "c"},
+    event_id: "e1",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  };
+  assert.equal(engine.handle("dedupe.event_plan", common), null);
+  const duplicateEvent = engine.handle("dedupe.event_plan", common) as Fields;
+  assert.equal(duplicateEvent["stats_field"], "duplicate_events");
+  assert.equal(duplicateEvent["reason"], "duplicate_event");
+  const conflictEvent = engine.handle("dedupe.event_plan", {
+    ...common, data: {tool_call_id: "other"},
+  }) as Fields;
+  assert.equal(conflictEvent["stats_field"], "conflicting_event_ids");
+  assert.equal(conflictEvent["reason"], "conflicting_event_id");
+  assert.equal(dedupeEventPlan({
+    dedupe_id: dedupeCreate({entries: []}),
+    event_type: "tool.call",
+    data: {tool_call_id: "c"},
+    event_id: "e2",
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  }), null);
+  assert.throws(() => engine.handle("dedupe.event_plan", null), /unknown solver dedupe/);
 });

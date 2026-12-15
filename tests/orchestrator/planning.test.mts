@@ -8,6 +8,7 @@ import {
   failureRecord,
   failureSetup,
   finalMetrics,
+  finalSummary,
   finalizationPlan,
   formatRunId,
   gatewayStart,
@@ -22,6 +23,7 @@ import {
   sessionStopPlan,
   setupGuard,
   startTraceEvents,
+  sumUsage,
   traceErrorData,
   verificationOutcome,
   worldResumePlan,
@@ -610,4 +612,79 @@ test("RPC engine dispatches every orchestrator planning operation", () => {
   }
   assert.throws(() => engine.handle("gateway.start", {enabled: true, network: "none"}), /incompatible/);
   assert.throws(() => engine.handle("world_resume.plan", {exists: false, source: "/x"}), /not found/);
+});
+
+
+test("usage sums combine previous metrics with per-session deltas", () => {
+  assert.deepEqual(sumUsage({
+    previous: {
+      input_tokens: 4,
+      output_tokens: 5,
+      total_tokens: 9,
+      model_calls: 1,
+      tool_calls: 2,
+      cost_usd: 0.01,
+    },
+    current: {input_tokens: 1, output_tokens: 2, total_tokens: 3, tool_calls: 1, cost_usd: 0.02},
+  }), {
+    input_tokens: 5,
+    output_tokens: 7,
+    total_tokens: 12,
+    model_calls: 1,
+    tool_calls: 3,
+    cost_usd: 0.03,
+  });
+  assert.deepEqual(sumUsage({previous: "bad", current: null}), {
+    input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+    model_calls: 0,
+    tool_calls: 0,
+    cost_usd: 0,
+  });
+  assert.equal(sumUsage({previous: {cost_usd: Number.NaN}, current: {cost_usd: 2}})["cost_usd"], 2);
+});
+
+test("final summaries derive metrics, failure class and finalization together", () => {
+  const completed = finalSummary({
+    status: "finished",
+    failure_class: null,
+    verdict: null,
+    verification: {success: true, score: 100},
+    resumed: true,
+    elapsed_seconds: 1.5,
+    usage: {total_tokens: 7, model_calls: 1},
+    refusal_count: 0,
+    consecutive_refusals: 0,
+    last_refusal_reason: null,
+  });
+  assert.equal(completed["failure_class"], "success");
+  assert.equal((completed["metrics"] as Record<string, unknown>)["duration_ms"], 1500);
+  assert.deepEqual(completed["finalization"], {
+    resumed: true,
+    outcome: {status: "finished", success: true, failure_class: "success"},
+  });
+  const failed = finalSummary({
+    status: "error",
+    failure_class: "environment_failure",
+    verification: {success: false},
+    resumed: false,
+    elapsed_seconds: Number.NaN,
+    usage: null,
+  });
+  assert.equal(failed["failure_class"], "environment_failure");
+  assert.deepEqual(failed["finalization"], {
+    resumed: false,
+    outcome: {status: "error", success: false, failure_class: "environment_failure"},
+  });
+  const cancelled = finalSummary({
+    status: "cancelled",
+    failure_class: null,
+    verdict: null,
+    verification: {success: false},
+    resumed: false,
+    elapsed_seconds: 0,
+  });
+  assert.equal(cancelled["failure_class"], "cancelled");
+  assert.equal((cancelled["metrics"] as Record<string, unknown>)["duration_ms"], 0);
 });

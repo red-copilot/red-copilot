@@ -501,3 +501,38 @@ export function resumeDirectory(input: Fields): null {
   }
   return null;
 }
+
+export function sumUsage(input: Fields): Fields {
+  const previous = isRecord(input["previous"]) ? input["previous"] : {};
+  const current = isRecord(input["current"]) ? input["current"] : {};
+  const numeric = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0;
+  const total: Fields = {};
+  for (const field of [
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "model_calls",
+    "tool_calls",
+    "cost_usd",
+  ]) {
+    total[field] = numeric(previous[field]) + numeric(current[field]);
+  }
+  return total;
+}
+
+export function finalSummary(input: Fields): Fields {
+  const metrics = finalMetrics(input);
+  const verification = isRecord(input["verification"]) ? input["verification"] : {};
+  const failureClass = failureDerive({...input, verification_success: Boolean(verification["success"])});
+  return {
+    metrics,
+    failure_class: failureClass,
+    finalization: finalizationPlan({
+      status: input["status"],
+      success: Boolean(verification["success"]),
+      failure_class: failureClass,
+      resumed: Boolean(input["resumed"]),
+    }),
+  };
+}

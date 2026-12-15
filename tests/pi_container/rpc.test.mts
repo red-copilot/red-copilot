@@ -374,6 +374,57 @@ test("gateway, accounting, log, adapter and encoding operations dispatch", () =>
   });
 });
 
+test("checkpoint, finish and gateway consume operations dispatch", () => {
+  const engine = new RpcEngine();
+  const checkpoint = engine.handle("checkpoint.plan", {
+    container_name: "harness_pi_x",
+    rpc_line: 3,
+    event_offset: 9,
+    feedback_offset: 2,
+    session_id: "s1",
+    gateway_event_offset: 4,
+  }) as Fields;
+  assert.deepEqual(checkpoint, {
+    id: "pi-rpc-harness_pi_x-3",
+    event_offset: 9,
+    feedback_offset: 2,
+    session_id: "s1",
+    gateway_event_offset: 4,
+  });
+  const defaultCheckpoint = engine.handle("checkpoint.plan", null) as Fields;
+  assert.equal(defaultCheckpoint["id"], "pi-rpc--0");
+  assert.equal(defaultCheckpoint["session_id"], null);
+
+  assert.deepEqual(engine.handle("rpc.finish_plan", {
+    settled: false, timed_out: false, budget_exceeded: null, returncode: 0,
+    rpc_epoch: "e", rpc_line: 1,
+  }, ), {
+    crashed: true,
+    event: {
+      type: "agent.session.crashed",
+      data: {returncode: 0},
+      event_id: "pi-rpc:e:1:crash",
+    },
+  });
+  assert.deepEqual(engine.handle("rpc.finish_plan", null), {
+    crashed: true,
+    event: {
+      type: "agent.session.crashed",
+      data: {returncode: null},
+      event_id: "pi-rpc::0:crash",
+    },
+  });
+  assert.deepEqual(engine.handle("rpc.finish_plan", {budget_exceeded: 1}), {
+    crashed: false, event: null,
+  });
+  const consumed = engine.handle("gateway.consume_line", {
+    line_b64: Buffer.from('{"type":"model.request","data":{}}').toString("base64"),
+    offset: 5,
+  }) as Fields;
+  assert.equal((consumed["events"] as Fields[])[0]?.["event_id"], "gateway:5");
+  assert.equal((engine.handle("gateway.consume_line", null) as Fields)["reason"], "gateway usage log contains malformed JSON");
+});
+
 test("error encoding maps RPC, agent, generic and non-error values", () => {
   assert.deepEqual(encodeError(new RpcError("ValueError", "bad")), {
     name: "ValueError",
