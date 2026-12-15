@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .ts_runtime import RpcClient
+
 import asyncio
 import hashlib
 import json
@@ -53,6 +55,10 @@ from .verifier import VerifierError, run_verifier
 from .world import Goal, SQLiteWorldRepository, WorldRepository
 
 _logger = logging.getLogger(__name__)
+_client = RpcClient(
+    Path(__file__).resolve().with_name("orchestrator") / "engine.mjs",
+    label="orchestrator",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -72,43 +78,24 @@ def _sum_usage(previous: UsageMetrics, current: dict[str, int | float]) -> dict[
 
 
 def _remaining_budget_task(task: TaskSpec, started_at: datetime, used: UsageMetrics) -> TaskSpec:
-    """Rebase a resumed run's budgets on what is actually left.
-
-    Wall clock is checked here: a spent window leaves nothing to run, so the
-    resume is refused. The usage dimensions are handed to the Agent and the
-    adapters as *remaining* allowances, which is what keeps the two accounting
-    paths on the same edge: the Harness ledger compares cumulative usage -
-    recovered usage included - against the declared ceiling, while an adapter
-    only ever sees the usage of its own session.
-
-    Every declared ceiling stays armed. A dimension that is already spent gets
-    the smallest allowance the task contract allows, which opens the finalize
-    window instead of refusing the resume, because crossing a usage ceiling is
-    soft: the run summarises and stops rather than dying on the spot.
-    """
-    elapsed = max(0, math.ceil((datetime.now(UTC) - started_at).total_seconds()))
-    remaining_wall_time = task.budgets.wall_time - elapsed
-    if remaining_wall_time <= 0:
-        raise RuntimeError("resume budget exhausted: wall_time")
-    spent = {
-        "max_tokens": used.total_tokens,
-        "max_model_calls": used.model_calls,
-        "max_tool_calls": used.tool_calls,
-        "max_cost_usd": used.cost_usd,
-    }
-    remaining: dict[str, int | float | None] = {"wall_time": remaining_wall_time}
-    for field, spent_value in spent.items():
-        limit = getattr(task.budgets, field)
-        if limit is None:
-            remaining[field] = None
-        elif field == "max_cost_usd":
-            remaining[field] = max(float(limit) - float(spent_value), 1e-6)
-        else:
-            remaining[field] = max(int(limit) - int(spent_value), 1)
+    """Rebase a resumed run's budgets on what is actually left."""
+    elapsed = (datetime.now(UTC) - started_at).total_seconds()
+    remaining = _client.call(
+        "budgets.remaining",
+        {
+            "budget": task.budgets.model_dump(mode="json"),
+            "elapsed_seconds": elapsed,
+            "used": {
+                "total_tokens": used.total_tokens,
+                "model_calls": used.model_calls,
+                "tool_calls": used.tool_calls,
+                "cost_usd": used.cost_usd,
+            },
+        },
+    )
     return task.model_copy(
         update={"budgets": task.budgets.model_copy(update=remaining)}
     )
-
 
 class RunInterrupted(Exception):
     """Raised for a graceful process signal so run-owned resources can close."""
@@ -886,68 +873,39 @@ class Orchestrator:
         gateway_config: GatewayConfig | None,
     ) -> dict:
         """Build the terminal result fields shared by success and failure paths."""
-        # Termination vocabulary shared with the benchmark runner's
-        # termination_reason ("objective-complete" / "budget-exhausted"),
-        # extended with the local-only exits. The resolved local status is
-        # never "objective_completed" (success lives in the verdict), so a
-        # successful verification publishes "objective-complete" directly;
-        # a normally finished run without one stays None.
-        if status in {"cancelled", "error", "timeout", "budget_exceeded"}:
-            termination_reason = {
-                "cancelled": "cancelled",
-                "error": "error",
-                "timeout": "timeout",
-                "budget_exceeded": "budget-exhausted",
-            }[status]
-        elif bool(verification["success"]):
-            termination_reason = "objective-complete"
-        else:
-            termination_reason = None
-        return {
-            "schema_version": "harness/result/v2",
-            "run_id": run_id,
-            "task_id": task.id,
-            "agent_id": agent.id,
-            "seed": seed,
-            "status": status,
-            "termination_reason": termination_reason,
-            "failure_class": failure_class,
-            "success": bool(verification["success"]),
-            "score": float(verification["score"]),
-            "message": verification.get("message"),
-            "milestones": verification.get("milestones", {}),
-            "gateway": {
-                "enabled": gateway_config is not None,
-                "model_proxy": bool(gateway_config and gateway_config.model_upstream),
-                "docker_access": bool(gateway_config),
+        return _client.call(
+            "result.base",
+            {
+                "run_id": run_id,
+                "task_id": task.id,
+                "agent_id": agent.id,
+                "seed": seed,
+                "status": status,
+                "failure_class": failure_class,
+                "verification": verification,
+                "metrics": metrics,
+                "progress": (
+                    progress.model_dump(mode="json") if progress is not None else {}
+                ),
+                "gateway": {
+                    "enabled": gateway_config is not None,
+                    "model_proxy": bool(gateway_config and gateway_config.model_upstream),
+                    "docker_access": bool(gateway_config),
+                },
+                "network": network_result(agent),
+                "versions": {
+                    "harness": __version__,
+                    "task_sha256": _sha256(task_path),
+                    "agent_sha256": _sha256(agent_path),
+                },
             },
-            "metrics": metrics,
-            "progress": progress.model_dump(mode="json") if progress is not None else {},
-            "network": network_result(agent),
-            "versions": {
-                "harness": __version__,
-                "task_sha256": _sha256(task_path),
-                "agent_sha256": _sha256(agent_path),
-            },
-        }
+        )
 
     @staticmethod
     def _trace_events(trace_path: Path) -> list[dict]:
         """Parse a run trace, tolerating one crash-truncated final line."""
         text = read_regular_text(trace_path, max_bytes=64 * 1024 * 1024)
-        lines = text.splitlines()
-        truncated_tail = bool(lines) and not text.endswith(("\n", "\r"))
-        events: list[dict] = []
-        for index, line in enumerate(lines):
-            if index == len(lines) - 1 and truncated_tail:
-                # The last event was never fully written; resume treats it as
-                # absent rather than permanently corrupting the directory.
-                break
-            event = json.loads(line)
-            if not isinstance(event, dict):
-                raise ValueError("run trace contains a non-object event")
-            events.append(event)
-        return events
+        return list(_client.call("trace.events", {"text": text}))
 
     def _validate_resume_directory(self, candidate: Path) -> Path:
         runs_root = self.runs_root.resolve()
@@ -972,10 +930,9 @@ class Orchestrator:
 
     @staticmethod
     def _read_start_event(trace_path: Path) -> dict:
-        for event in Orchestrator._trace_events(trace_path):
-            if event.get("type") == "run.started":
-                data = event.get("data")
-                if not isinstance(data, dict):
-                    break
-                return {**data, "task_id": event.get("task_id")}
-        raise ValueError("run trace has no valid run.started event")
+        return dict(
+            _client.call(
+                "trace.start_event",
+                {"events": Orchestrator._trace_events(trace_path)},
+            )
+        )
