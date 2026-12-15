@@ -183,3 +183,213 @@ export function validRawEvaluation(raw: unknown): boolean {
   if (typeof score === "boolean" || typeof score !== "number") return false;
   return true;
 }
+
+export interface RuntimeResultRecord {
+  executor_id: string;
+  session_id: string;
+  index: number;
+  agent_id: string;
+  model: string | null;
+  provider: string | null;
+  prompt: string | null;
+  status: string;
+  completed: boolean;
+  submissions: number;
+  budget_used: Fields;
+  metrics: Fields;
+  result_metrics: Fields | null;
+  summary_present: boolean;
+  summary_missing_sections: string[];
+  restart_briefs: Fields[];
+  loop_snapshot: Fields;
+  first_submission_at: number | null;
+}
+
+export interface BuildBenchmarkResultInput {
+  run_id: string;
+  case_id: string;
+  case_domain: string;
+  case_difficulty: string | null;
+  benchmark_type: string;
+  session_metadata: Fields;
+  agent_id: string;
+  status: string;
+  termination_reason: string | null;
+  summary: Fields;
+  agent_report: Fields;
+  success: boolean;
+  score: number;
+  message: unknown;
+  milestones: Fields;
+  evaluation: Fields;
+  submissions: Fields[];
+  cleanup: Fields;
+  world: Fields;
+  network: Fields;
+  progress: Fields;
+  duration_ms: number;
+  agent_metrics: Fields;
+  started: number;
+  runtimes: RuntimeResultRecord[];
+  competing: boolean;
+}
+
+function pythonRound(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+function submissionFraction(
+  firstSubmissionMs: number | null,
+  durationMs: number | null,
+): number | null {
+  if (firstSubmissionMs === null || durationMs === null || durationMs <= 0) return null;
+  const fraction = firstSubmissionMs / durationMs;
+  return pythonRound(Math.min(1.0, Math.max(0.0, fraction)), 3);
+}
+
+export function buildBenchmarkResult(input: BuildBenchmarkResultInput): Fields {
+  const runtimes = input.runtimes;
+  const stamps = runtimes.map((item) =>
+    typeof item.first_submission_at === "number" ? item.first_submission_at : null
+  );
+  const firstMs = firstSubmissionMs(stamps, input.started);
+  const loopSnapshots = runtimes.map((item) =>
+    isRecord(item.loop_snapshot) ? item.loop_snapshot : {}
+  );
+  const result: Fields = {
+    schema_version: "harness/result/v2",
+    run_id: input.run_id,
+    benchmark: {
+      type: input.benchmark_type,
+      case_id: input.case_id,
+      domain: input.case_domain,
+      difficulty: input.case_difficulty,
+      session: input.session_metadata,
+    },
+    agent_id: input.agent_id,
+    status: input.status,
+    termination_reason: input.termination_reason,
+    summary: input.summary,
+    agent_report: input.agent_report,
+    success: input.success,
+    score: input.score,
+    message: input.message,
+    milestones: input.milestones,
+    evaluation: input.evaluation,
+    submissions: input.submissions,
+    cleanup: input.cleanup,
+    world: input.world,
+    network: input.network,
+    progress: input.progress,
+    metrics: {
+      duration_ms: input.duration_ms,
+      ...input.agent_metrics,
+      submissions_attempted: runtimes.reduce(
+        (total, item) => total + intValue(item.submissions),
+        0,
+      ),
+      first_submission_ms: firstMs,
+      submitted_at_fraction: submissionFraction(firstMs, input.duration_ms),
+      ...mergedLoopMetrics(loopSnapshots),
+    },
+  };
+  const restartBriefs: Fields[] = [];
+  for (const item of runtimes) {
+    for (const entry of item.restart_briefs) {
+      restartBriefs.push({
+        executor_id: item.executor_id,
+        session_id: item.session_id,
+        ...entry,
+      });
+    }
+  }
+  if (restartBriefs.length > 0) result["restart_briefs"] = restartBriefs;
+  if (input.competing) {
+    result["executor_sessions"] = runtimes.map((item) => {
+      const session: Fields = {
+        id: item.session_id,
+        executor_id: item.executor_id,
+        index: item.index,
+        agent_id: item.agent_id,
+        model: item.model,
+        provider: item.provider,
+        prompt: item.prompt,
+        status: item.status,
+        objective_completed: item.completed,
+        submissions: intValue(item.submissions),
+        budget_used: item.budget_used,
+        metrics: item.metrics,
+        summary_present: item.summary_present,
+        summary_sections_missing: item.summary_missing_sections,
+      };
+      if (item.restart_briefs.length > 0) {
+        session["restart_briefs"] = item.restart_briefs;
+      }
+      return session;
+    });
+    result["executor_summary"] = executorSummary(
+      runtimes.map((item) => ({
+        prompt: item.prompt,
+        provider: item.provider,
+        model: item.model,
+        submissions: intValue(item.submissions),
+        completed: item.completed,
+        budget_used: item.budget_used,
+        result_metrics: item.result_metrics,
+      })),
+    );
+  }
+  return result;
+}
+
+export function submissionArtifacts(input: {
+  submission_type: string;
+  value_sha256: string;
+  accepted: boolean;
+  score_delta: number;
+  completed: boolean;
+  metadata: Fields;
+}): Fields {
+  const digest16 = input.value_sha256.slice(0, 16);
+  const scoreDelta = Number.isInteger(input.score_delta)
+    ? input.score_delta.toFixed(1)
+    : String(input.score_delta);
+  const completed = input.completed ? "True" : "False";
+  const verdict = input.accepted ? "accepted" : "rejected";
+  return {
+    result_record: {
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata,
+      value_sha256: input.value_sha256,
+    },
+    observation_id: `submission:${digest16}`,
+    feedback_id: `benchmark-feedback:${digest16}`,
+    rejection_id: `benchmark-rejection:${digest16}`,
+    verdict_summary:
+      `platform ${verdict} a ${input.submission_type} candidate ` +
+      `(score delta ${scoreDelta}, completed=${completed})`,
+    observation_content: {
+      submission_type: input.submission_type,
+      value_sha256: input.value_sha256,
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata,
+    },
+    failure_attributes: {
+      submission_type: input.submission_type,
+      value_sha256: input.value_sha256,
+    },
+    feedback_data: {
+      submission_type: input.submission_type,
+      accepted: input.accepted,
+      score_delta: input.score_delta,
+      completed: input.completed,
+      metadata: input.metadata,
+      value_sha256: input.value_sha256,
+    },
+  };
+}
