@@ -308,3 +308,25 @@ I/O/callback adapters:
 - Measured production source: 168 TypeScript files / 29,099 lines vs 43 Python files / 11,312
   lines (72.01% TypeScript; up from 53.29%). `.github` workflow update remains on local branch
   `wip/ci-workflow-fix-quality` because the PAT lacks `workflow` write scope.
+
+### QA-04 follow-up · 2026-12-15 (TypeScript wave 3)
+
+Wave 3 continued the migration toward the ≥90% target:
+- benchmark flow engine extended with runner/sweep flow modules (`benchmark.py` 3,425 -> 2,499,
+  -926) while keeping HTTP/SDK, async fake adapters and callback seams in Python.
+- core/runtime/world wire metadata moved to TS and adapter implementation consolidated
+  (`core.py` 575 -> 359, `runtime.py` 658 -> 483, `world_engine.py` 224 -> 145, world package
+  677 -> 458; -634 total).
+- remaining small adapters consolidated (`2,532 -> 1,893`, -639; trace line serialization moved
+  to TS).
+- orchestrator, CLI, solver loop and pi-container engines extended
+  (`orchestrator.py` 580 -> 321, `cli.py` 529 -> 400, `solver_loop.py` 511 -> 318,
+  `pi_container.py` 683 -> 490; -774).
+- Verification: `npm run check` 474 tests (459 pass, 15 namespace skips);
+  `npm run test:coverage` 97.68% lines / 91.99% branches / 97.39% funcs; full Python pytest
+  777 passed / 82.02%; ruff and mypy gate clean; standalone offline package check passes
+  (55 tests, 40 pass, 15 skips).
+- Measured production source: 170 TypeScript files / 30,822 lines vs 43 Python files / 8,339
+  lines (78.71% TypeScript; up from 53.29% at review start and 72.01% after wave 2). The remaining
+  gap to 90% is dominated by `benchmark.py`, Pydantic contract modules and the Python compatibility
+  shells for async callbacks.
