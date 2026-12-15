@@ -75,4 +75,5 @@ existing run directories stay readable.
   administrator.
 - No migration of `harness run` or `harness tsec`.
 - No harness-side planning, memory, retrieval or role choreography.
-- `docker/arena-hosted/agent.py` remains an out-of-package platform image and is out of scope.
+- The hosted Arena image (`src/harness/hosted/agent.mjs`, bundled from the standalone
+  TypeScript driver) remains an out-of-package platform image and is out of scope.

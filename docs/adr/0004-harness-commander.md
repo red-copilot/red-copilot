@@ -23,11 +23,11 @@ bounded exception.
 
 The Arena hosted driver gets a bounded commander:
 
-- `docker/arena-hosted/commander.py` builds a bounded prompt from challenge
+- `src/harness/hosted/commander.mts` builds a bounded prompt from challenge
   metadata and the workers' notes, calls the configured OpenAI-compatible
   model once at a time, validates the JSON plan, redacts flag/credential-shaped
   text and renders a bounded digest.
-- `docker/arena-hosted/agent.py` runs the call off the event loop, reorders
+- `src/harness/hosted/driver.mts` runs the call off the event loop, reorders
   only the pending challenge queue from the plan's priority, and writes
   `_commander.md` into the shared notes directory. The file is labelled
   untrusted model output and is included in the next worker's brief.
@@ -49,9 +49,11 @@ The Arena hosted driver gets a bounded commander:
   reads are byte-bounded and accept only regular files without following
   symlinks. Oversized notes are skipped when building the model request.
 
-This exception is scoped to the Arena hosted driver under `docker/`. It adds no
-module to `src/harness`, no import to the control spine and no second write
-path to `harness.core`.
+This exception is scoped to the hosted Arena driver under `src/harness/hosted/`
+(bundled into the image as `/opt/arena/agent.mjs`). It adds no Python module to
+`src/harness`, no import to the control spine and no second write path to
+`harness.core`; the standalone TypeScript bundle imports nothing from the Python
+package.
 
 ## Consequences
 

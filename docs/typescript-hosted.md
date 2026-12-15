@@ -1,0 +1,53 @@
+# TypeScript 托管驱动
+
+Cyber Arena（夺旗猫）Hosted 模式的在线驱动已迁移为独立的 TypeScript 程序。它负责在线 Agent 主循环（Pi RPC worker）、在线调度（队列、轮换、重启、重试）和平台交互（solver API、有界 commander、共享 notes）。源码在 `src/harness/hosted/`，由 `npm run build` 打包为单文件 `src/harness/hosted/agent.mjs`；镜像只复制这个产物为 `/opt/arena/agent.mjs`，由 `entrypoint.sh` 用 `node /opt/arena/agent.mjs` 启动。
+
+该产物不导入 Python `harness` 包或其中的控制脊，只使用 Node.js 内置模块。它不改变 `harness.core` 的唯一写入路径、平台裁决权威或托管层不变量。原 `docker/arena-hosted/agent.py` 与 `commander.py` 已删除，避免出现两套在线驱动。
+
+## 模块职责
+
+- `cli.mts`：入口。仅在作为主脚本运行时调用 `main()`，并导出供测试/跨语言契约使用的 `main`、`completed`、`correctCount`、`flagTotal`。
+- `driver.mts`：装配与主循环。启动时最多重试 5 次读取题目列表，维护未尝试优先的待办队列、每个 challenge 的尝试/重试/冷却状态、控制调用串行队列、单飞进度轮询、槽位回收与最终 `/challenges/finish`。驱动故障不会触发 finish，只记录 `_lifecycle.json` 的 `driver_error`。
+- `solver.mts`：平台 API 客户端。请求带 `BENCHMARK_TOKEN` 与 `Authorization`，拒绝重定向，响应上限 4 MiB；非 2xx 错误不包含响应体或查询串；先尝试 `/openapi/v1` 前缀，仅 404/405 回退到裸根并记住成功的根；验证 challenge code 并拒绝重复、路径字符或保留文件名。
+- `triage.mts`：七维方向分类与优先级、队列排序（尝试次数优先，其次部分进度、commander 优先级与方向优先级）、自适应轮换窗口（难度、flag 数、复跑次数、离线/困难方向）和冷却判断。
+- `worker.mts`：`pi --mode rpc` 子进程管理。JSONL 按 LF 分帧，超长行整行丢弃并丢弃残余直到换行；进程组 SIGTERM/SIGKILL 回收；worker 状态、轮次与交接动作。
+- `prompts.mts`：初始 prompt、brief、续轮与收尾交接 prompt。所有外部文本（statement、notes、board、commander 摘要）都有长度上限并明确标为不可信。
+- `notes.mts`：共享 notes 目录的安全读写。通过目录 fd 的 `/proc/self/fd` 路径打开文件，要求普通文件、硬链接数为 1、不跟符号链接；读取有字节和字符上限；发布摘要使用临时文件加原子重命名，替换目标符号链接而不写穿。
+- `commander.mts`：有界 commander（ADR 0004）。一次只调用一个 OpenAI 兼容模型，输出严格 JSON 校验，丢弃未知/重复 code，对已知凭据值与 flag/凭据形态文本脱敏；只生成队列排序建议和 `_commander.md` 摘要，不提交、不验证、不关闭、不停止任何东西。
+- `http.mts`：带超时、响应字节上限与中止信号的 HTTP 请求；不跟随重定向；错误信息不含 URL、请求体或响应体。
+- `config.mts` 与 `util.mts`：环境变量解析（非法时间参数回退默认值）、路径与日志脱敏、单调时钟与内存危险边界辅助。
+
+## 控制律与并发
+
+- **控制调用串行**：`start`、`close`、`finish` 经同一个 promise 队列依次发出，`finish` 始终排在此前所有控制调用之后。
+- **主循环不被阻塞**：所有 solver 调用异步执行；进度轮询同一时间只有一个在飞；commander 请求同样在后台进行并可被截止时间中止，过期结果被丢弃且不再发起新调用。
+- **槽位与队列公平**：从未尝试的题目排在重试过的题目之前；轮换不消耗失败重试次数；`409 environment_limit` 不消耗重试；冷却中的题目在有新鲜候选时不会被重新选中。
+- **凭据不进日志**：日志经 `commanderSecrets(env)` 的 `MODEL_API_KEY` / `ARENA_SOLVER_TOKEN` / `BENCHMARK_TOKEN` 值脱敏，并按 flag/凭据模式脱敏；解析错误不回显响应体。
+
+## 构建与验证
+
+Node.js 22.18+；镜像内使用已有 Node（Kali 基础镜像为 24）。修改 `.mts` 后运行：
+
+```sh
+npm ci --ignore-scripts --no-fund --no-audit
+npm run check
+```
+
+`npm run build` 生成四个随仓库发布的入口，CI 用 `git diff --exit-code` 检查其中包括 `src/harness/hosted/agent.mjs` 在内均与源码一致。
+
+测试分布：
+
+- `tests/hosted/commander.test.mts`：脱敏、计划校验、排序、prompt 边界、模型 HTTP 调用（本地服务器覆盖 URL 归一化、HTTP 错误不泄露响应体、不跟随重定向与过大响应拒绝）。
+- `tests/hosted/unit.test.mts`：字段别名与完成判定、分类/排序/窗口/冷却、brief 注入与边界、notes 安全读取与原子发布、solver 前缀回退/401 不回退/超大响应/重定向拒绝、Pi 参数与 JSONL 分帧、交接状态机、时间环境变量回退。
+- `tests/hosted/loop.test.mts`：真实驱动主循环配合假 solver 与假 Pi RPC 进程，覆盖启动失败与 finish 语义、符号链接生命周期摘要、进度轮询和 start 不阻塞 worker、启动失败先 close 再重试、会话重启失败不消耗 challenge 重试、控制调用串行且 finish 最后、容量 409 与普通失败、轮换不消耗重试、commander 失效/超时/成功/已解题目摘要进入新 brief、旋转题目不抢占未尝试题目。
+- `tests/hosted/cli.test.mts`：打包产物的 CLI 入口与导出行为（缺少凭据时失败退出、导入不启动驱动）。
+- `tests/test_arena_hosted_driver.py`：Python 侧保留镜像、prompt、playbook、bounded 工具包装、selfcheck、Dockerfile 与 entrypoint 的静态契约测试。
+- `tests/test_harness_integrity.py`：保留 Python Arena adapter 与打包 TypeScript 驱动 `completed()` 的完成判定一致性测试（通过 Node 调用 `agent.mjs`）。
+
+镜像构建（仓库根目录为上下文）：
+
+```sh
+docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
+```
+
+`src/harness/hosted/agent.mjs` 是构建产物，与 `src/harness/offline/engine.mjs`、`src/harness/integrity/engine.mjs`、`examples/offline-ctf/agent.mjs` 一样随仓库提交。

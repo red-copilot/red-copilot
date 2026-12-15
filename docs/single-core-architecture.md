@@ -187,7 +187,7 @@ harness arena
 
 - Arena 路径每次 case 仍是**单 executor**；同题多会话竞争（`ExecutorSpec`）继续留在 v2
   基准路径，后续独立切片迁移。
-- `docker/arena-hosted/agent.py` 是平台托管的独立可部署镜像，不导入 `harness` 包，**不属于**
+- `src/harness/hosted/agent.mjs`（由 `src/harness/hosted/` 的 TypeScript 源码打包）是平台托管的独立可部署驱动，不导入 `harness` 包，**不属于**
   本次核心收敛范围；它有自己的 PID 1 驱动，其状态不进入核心日志。
 - `harness run` 与 `harness tsec` 继续走 v2 写路径；迁移它们是后续切片，各自需要独立的
   故障注入验收。

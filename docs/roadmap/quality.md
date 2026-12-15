@@ -121,3 +121,27 @@ unchanged. This measures local text processing only. Tests cover the no-child-pr
 solver, malformed bytes, isolation of per-question answers, saved results and
 the Python compatibility entry point in `tests/offline/cli.test.mts`,
 `examples/offline-ctf/tests/agent.test.mjs` and `tests/test_cli_contract.py`.
+
+
+### QA-04 follow-up · 2026-12-15
+
+The Cyber Arena hosted driver (online Agent main loop, fair scheduling/rotation
+and solver platform interaction) moved from the Python prototypes in
+`docker/arena-hosted/` to standalone TypeScript modules under
+`src/harness/hosted/`, bundled by `npm run build` into
+`src/harness/hosted/agent.mjs`. The image copies only that bundle as
+`/opt/arena/agent.mjs` and `entrypoint.sh` execs Node; the Python driver files
+were removed so there is one implementation. The bundle imports no Python
+package code and keeps the existing boundaries: single writer, serialised
+control calls, one in-flight progress poll, platform verdict authority,
+redacted logs, no-follow bounded note reads and the ADR 0004 bounded commander.
+Tests: 92 `node:test` cases in `tests/hosted/commander.test.mts`,
+`tests/hosted/unit.test.mts`, `tests/hosted/loop.test.mts` and
+`tests/hosted/cli.test.mts`; Python keeps image/prompt/playbook static
+contracts in `tests/test_arena_hosted_driver.py` and the adapter/driver
+completion parity through the packed Node bundle in
+`tests/test_harness_integrity.py`. Full Python suite: 762 passed, coverage
+81.82% (floor 78%); `ruff check .` and the mypy gate clean. Rebuilt the image
+as `harness/arena-agent:c2-v14` and verified `/opt/arena/agent.mjs` is present
+and the legacy Python driver files are absent; the platform upload/eval was
+not run.

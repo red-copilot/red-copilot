@@ -109,7 +109,7 @@ passes for every drill.
 State: implemented. `social` and `ai` are new triage directions with `playbooks/social.md` and
 `playbooks/ai.md`; `源码审计` routes to `vuln`, `内网横向` and `仿真全链路` to `e2e`, `二进制与逆向`
 to `reverse`, and `Web 渗透` to `web`; the hard-coded order that drove classification is now checked
-against `DIRECTIONS` in `tests/test_arena_hosted_driver.py`. Knowledge pages:
+against `DIRECTIONS` in `tests/hosted/unit.test.mts`. Knowledge pages:
 `knowledge/categories/social-engineering.md`, `knowledge/categories/ai-agents.md` and
 `knowledge/methodology/source-audit.md`. Drills under `benchmarks/examples/`: `social` (OSINT-derived
 reset answer), `ai-agent` (prompt injection against a simulated assistant whose secret lives only
@@ -137,7 +137,7 @@ the explicit fallback. Queue discipline: rotation no longer spends a retry (only
 a dead worker does), a start failure is retried after `START_RETRY_SECONDS`, a `409
 environment_limit` is requeued without a retry, idle slots are refilled each loop, and a worker
 silent for `ARENA_STALL_RESTART_SECONDS` (default 600) is closed and requeued. Evidence:
-`tests/test_arena_hosted_driver.py` covers the rotation/restart rules, offline detection, the
+`tests/hosted/unit.test.mts` and `tests/hosted/loop.test.mts` cover the rotation/restart rules, offline detection, the
 extended restart parameter, the e2e brief, capacity/ordinary start retries and the
 rotation-does-not-spend-a-retry regression. Trigger: the 2026-12-09 pre-test attempt `01a259d2`
 made 13,004 bash calls, one `tool_search` and zero MCP calls in 54 minutes while pwn/e2e workers
@@ -161,7 +161,7 @@ attempts first (never-tried before retried, partial progress first within a
 tier), gives rotated challenges a 30-minute cooldown, rotates only when a fresh
 candidate is waiting, and derives the window from difficulty and flag count
 (easy 600s, medium 1200s, hard 1800s, multi-flag 2700s; 1.5× per later pass,
-capped at 3600s). Evidence: `tests/test_arena_hosted_driver.py` (fair order,
+capped at 3600s). Evidence: `tests/hosted/unit.test.mts` and `tests/hosted/loop.test.mts` (fair order,
 partial-progress tie-break, difficulty/flag windows, fresh-candidate skip,
 rotated challenge not preempting untried ones). Effect on the next run is
 pending; the 10-minute env override is no longer needed.
@@ -210,7 +210,7 @@ copied into a note, family entry or submission. Workers still submit only for
 their own code. The driver inlines bounded family/board text only as untrusted claims and the
 commander reads bounded notes for its prompt; neither treats note content as
 instructions. The current challenge's own note is still inlined for its worker. Evidence:
-`tests/test_arena_hosted_driver.py` covers the listing, the current-code
+`tests/hosted/unit.test.mts` covers the listing, the current-code
 exclusion, the cap, the family pointer and the "no note content in the brief"
 boundary. Effect on solve time is pending the next hosted attempt; this is the
 note-sharing channel; commander planning is tracked separately under BEN-14.
@@ -224,12 +224,12 @@ Accept: one commander call at a time off the worker loop; unknown codes are
 dropped; flags/credentials are redacted; a failed or malformed call leaves the
 deterministic queue unchanged; the commander never submits, verifies, closes or
 stops anything; the exception is recorded in ADR 0004 and tested.
-State: implemented in `docker/arena-hosted/commander.py` plus the driver
+State: implemented in `src/harness/hosted/commander.mts` plus the driver in `src/harness/hosted/driver.mts`
 integration. Limits: 20 challenges and 12 notes of 600 characters per prompt,
 `max_tokens=900`, one call in flight, 600 s default interval, 45 s default
 timeout, `ARENA_COMMANDER=0` disables. The plan reorders only the pending
 queue and writes `_commander.md`, which the brief labels as untrusted model
-output. Evidence: `tests/test_arena_hosted_commander.py` (redaction, plan
+output. Evidence: `tests/hosted/commander.test.mts` (redaction, plan
 validation, reorder, prompt bounds, chat-completion parsing) and the driver
 tests for the digest and off-loop integration. Effect on solve rate is pending
 the next hosted attempt; the package/control spine under `src/harness` is
@@ -245,13 +245,13 @@ Boundary follow-up: no-follow and bounded shared-note access, protected digest
 publication before queue mutation, strict JSON field types, known-credential
 redaction, and rejection of redirects and oversized model responses. The
 disable switch also suppresses previously saved digests. See
-`tests/test_arena_hosted_commander.py` and `tests/test_arena_hosted_driver.py`.
+`tests/hosted/commander.test.mts`, `tests/hosted/unit.test.mts` and `tests/hosted/loop.test.mts`.
 
 2026-12-13 offline safeguards. A delayed model response is discarded at the
 driver deadline and cannot overlap a new call. A proposed order must preserve
 all pending entries. The driver skips irreversible finish on startup failure
 or driver exceptions, filters nested secrets, bounds RPC lines and records a
-diagnostic outcome. Regression cases in `tests/test_arena_hosted_driver.py`
+diagnostic outcome. Regression cases in `tests/hosted/loop.test.mts` and `tests/hosted/unit.test.mts`
 cover a late result, invalid initial snapshots, failed finish, nested secrets,
 oversized worker output and safe replacement of a linked summary file.
 Hosted verification is outstanding.

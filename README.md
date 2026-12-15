@@ -1,6 +1,6 @@
 ![Red Copilot — Security Engineering for the Agentic Era](https://raw.githubusercontent.com/red-copilot/.github/main/assets/red-copilot-banner.svg)
 
-# Red Harness · TypeScript Offline Core and Python Runtime
+# Red Harness · TypeScript Offline & Hosted Drivers and Python Runtime
 
 **A reproducible execution and evaluation runtime for security agents and benchmark tasks.**
 
@@ -26,7 +26,7 @@ Task / Benchmark → Harness Runtime → Isolated Agent → Target Environment
                          └──── World State ← Verifier ←─────┘
 ```
 
-## TypeScript offline core · TypeScript 离线核心
+## TypeScript engines and offline core · TypeScript 引擎与离线核心
 
 Use Node.js 22.18+ from the repository root. The bundled programs need no install.
 The isolated puzzle launcher additionally requires Linux with user and network namespaces.
@@ -40,11 +40,12 @@ npm start --silent -- audit RUN_DIR
 ```
 
 [离线快速开始与架构说明](docs/typescript-offline.md) · [文本题输入格式](examples/offline-ctf/README.md) ·
-[账本审计](docs/typescript-integrity.md)
+[账本审计](docs/typescript-integrity.md) · [托管驱动](docs/typescript-hosted.md)
 
-TypeScript handles offline text puzzles, exported event summaries, saved reports, run comparisons and SQLite audits.
-The Python `harness report` command calls the same bundled TypeScript reader and now requires
-Node.js 22.18+. The Python runtime continues to own live execution and platform integration.
+TypeScript handles offline text puzzles, exported event summaries, saved reports, run comparisons, SQLite audits
+and the standalone Arena hosted driver. The Python `harness report` command calls the same bundled TypeScript
+reader and now requires Node.js 22.18+. The Python runtime continues to own local live execution and the
+control spine.
 Local digest matches do not establish a platform score.
 
 ## Capabilities · 当前能力

@@ -22,6 +22,8 @@
     "src/harness/integrity/**/*.mts",
     "tests/integrity/**/*.mts",
     "src/harness/offline/**/*.mts",
-    "tests/offline/**/*.mts"
+    "tests/offline/**/*.mts",
+    "src/harness/hosted/**/*.mts",
+    "tests/hosted/**/*.mts"
   ]
 }

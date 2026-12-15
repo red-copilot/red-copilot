@@ -141,4 +141,4 @@ PY
 export ARENA_MCP_READY="$(cat /tmp/arena-mcp-ready 2>/dev/null || echo 0)"
 
 echo "[arena] starting agent; parallel ${ARENA_PARALLEL}; mcp ${ARENA_MCP_READY}" >&2
-exec python3 /opt/arena/agent.py
+exec node /opt/arena/agent.mjs

@@ -114,13 +114,17 @@ injects.
 
 Sources live in `docker/arena-hosted/`:
 
-- `Dockerfile` — portable slim build (python + Node 22 + Pi + core tooling).
+- `Dockerfile` — portable slim build (python + Node 22 + Pi + core tooling; repo-root build context).
 - `Dockerfile.kali` — reuse an existing Kali + Pi base (rich toolset, larger).
 - `entrypoint.sh` — validates the injected environment, writes the model
   config, locates the help document, then execs the driver.
-- `agent.py` drives Pi RPC workers. A worker turn cap triggers rotation.
-  The driver requests `POST /challenges/finish` on normal queue exhaustion
-  or at the attempt deadline.
+- `src/harness/hosted/*.mts` is the standalone TypeScript driver, bundled by
+  `npm run build` into `src/harness/hosted/agent.mjs` and copied into the image
+  as `/opt/arena/agent.mjs`. It drives Pi RPC workers, schedules the pending
+  queue with rotation/restart handoff, talks to the solver API and runs the
+  bounded commander. A worker turn cap triggers rotation; the driver requests
+  `POST /challenges/finish` on normal queue exhaustion or at the attempt
+  deadline. See [typescript-hosted.md](typescript-hosted.md).
 - `prompt.md` — the solver protocol (solver API, start-before-submit, close
   environments, duplicate handling, tool discipline, report).
 
@@ -132,7 +136,7 @@ docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local
 docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
 
 # portable slim base
-docker build -t harness/arena-agent:local docker/arena-hosted
+docker build -f docker/arena-hosted/Dockerfile -t harness/arena-agent:local .
 ```
 
 Then: 个人中心 → Harness 镜像 → 新建镜像 → 手动上传 (≤3 GB) → wait for
@@ -304,7 +308,7 @@ progress poll has its own thread, one poll in flight at a time. Measured
 offline inside the built image with three streaming fake workers and a solver
 that answered each poll in 3 s: over 16 s the blocking loop lost 3.0 s of
 worker output to one poll and forwarded 1.98 M lines; the loop as it is now
-lost nothing and forwarded 3.55 M. Guards in `tests/test_arena_hosted_driver.py`:
+lost nothing and forwarded 3.55 M. Guards in `tests/hosted/loop.test.mts`:
 `test_progress_poll_does_not_stall_the_workers` and
 `test_challenge_start_does_not_stall_running_workers` (both fail on the
 blocking loop), `test_solver_control_calls_stay_serialised_and_finish_last`

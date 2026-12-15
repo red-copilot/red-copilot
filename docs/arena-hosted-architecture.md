@@ -6,6 +6,11 @@
 > 且托管层不得 import 它。执行边界与镜像事实基线见 [arena.md](arena.md)，
 > 认知层定位见 [agent-architecture-v2.md](agent-architecture-v2.md)。
 
+> 2026-12-15 注：在线托管驱动与有界 commander 已迁移为独立 TypeScript
+> 实现（`src/harness/hosted/*.mts`，打包为 `src/harness/hosted/agent.mjs` 并由镜像
+> 复制为 `/opt/arena/agent.mjs`）。本文件保留原始架构设计；下文出现的 `agent.py`
+> 指已被替换的 Python 原型。
+
 ## 1. 结论先行
 
 托管层当前的失分不是模型能力问题，而是**控制层把认知资源用错了地方**：

@@ -35,6 +35,10 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 - `offline/report.mts` and `offline/metrics.mts` read one bounded result at a time,
   normalize resource fields and compare repeated runs of a single task. Python
   `harness report` calls the full renderer without forwarding the host environment.
+- `hosted/` owns the standalone Cyber Arena hosted driver: triage, fair rotation
+  scheduling, Pi RPC workers, solver API calls and the bounded commander. `npm run build`
+  bundles it into `hosted/agent.mjs`, which the image copies as `/opt/arena/agent.mjs`;
+  it imports nothing from the Python package or control spine.
 - `integrity/` owns offline SQLite input checks, chain validation, accounting replay,
   evidence checks and terminal comparison. It receives a directory path and returns
   a versioned JSON report. No code on the control spine consumes this report.

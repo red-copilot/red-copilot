@@ -66,7 +66,7 @@ npm start → offline/cli.mts
               └─ audit   → integrity/engine.mjs → SQLite 私有副本
 ```
 
-本地文本解题不访问平台。摘要匹配只说明结果与输入题包提供的摘要相符。原有 Python 运行时和托管驱动继续负责在线生命周期，离线工具不会改写其账本、发起提交或决定平台得分。独立包用于本地练习和复盘，不含线上驱动。
+本地文本解题不访问平台。摘要匹配只说明结果与输入题包提供的摘要相符。Python 运行时继续负责本地在线生命周期；Arena 托管驱动由独立的 TypeScript 入口负责（见 [typescript-hosted.md](typescript-hosted.md)），离线工具不会改写其账本、发起提交或决定平台得分。独立包用于本地练习和复盘，不含线上驱动。
 
 在源码根目录构建和测试，需要 npm 开发依赖以及 GNU tar 打包工具。
 

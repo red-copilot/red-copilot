@@ -46,7 +46,9 @@ def test_verdict_requires_same_proposition_and_committed_observation(tmp_path):
     ],
 )
 async def test_progress_contract(row, expected):
-    import importlib.util
+    import json
+    import shutil
+    import subprocess
     from pathlib import Path
 
     from harness.benchmark.arena_adapter import ArenaBenchmarkAdapter
@@ -55,11 +57,29 @@ async def test_progress_contract(row, expected):
     adapter = ArenaBenchmarkAdapter(client, competition_id="c", attempt_id="a")
     session = SimpleNamespace(case_id="d", metadata={})
     assert (await adapter.evaluate(session)).success is expected
-    path = Path(__file__).parents[1] / "docker/arena-hosted/agent.py"
-    spec = importlib.util.spec_from_file_location("driver_status", path)
-    driver = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(driver)
-    assert driver._completed(row) is expected
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js is required for the packaged hosted driver")
+    bundle = Path(__file__).parents[1] / "src/harness/hosted/agent.mjs"
+    script = (
+        "const m = await import(process.argv[1]);"
+        "process.stdout.write(JSON.stringify(m.completed(JSON.parse(process.argv[2]))));"
+    )
+    result = subprocess.run(
+        [
+            node,
+            "--input-type=module",
+            "-e",
+            script,
+            bundle.as_uri(),
+            json.dumps(row),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    assert json.loads(result.stdout) is expected
 
 
 def test_ambiguous_or_absent_identifiers_never_match():

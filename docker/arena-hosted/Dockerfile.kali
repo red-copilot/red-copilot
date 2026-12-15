@@ -100,8 +100,7 @@ RUN mkdir -p /opt/arena /work /challenge /work/artifacts
 # included:
 #   docker build -f docker/arena-hosted/Dockerfile.kali -t harness/arena-agent:local .
 COPY docker/arena-hosted/entrypoint.sh /opt/arena/entrypoint.sh
-COPY docker/arena-hosted/agent.py /opt/arena/agent.py
-COPY docker/arena-hosted/commander.py /opt/arena/commander.py
+COPY src/harness/hosted/agent.mjs /opt/arena/agent.mjs
 COPY docker/arena-hosted/prompt.md /opt/arena/prompt.md
 COPY docker/arena-hosted/selfcheck.py /opt/arena/selfcheck.py
 COPY docker/arena-hosted/playbooks /opt/arena/playbooks
@@ -120,7 +119,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/run_bounded /usr/local/bin/run_bounded \
     && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
     && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
-    && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())" \
+    && node --check /opt/arena/agent.mjs \
     && command -v pi && pi --version \
     # The check imports pwntools and friends; keep it from writing the bytecode
     # caches that the toolchain layer just removed.

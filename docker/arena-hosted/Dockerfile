@@ -9,7 +9,7 @@
 # and how to drive the agent.
 #
 # Build (defaults use CN mirrors; override for other networks):
-#   docker build -t harness/arena-agent:local docker/arena-hosted
+#   docker build -f docker/arena-hosted/Dockerfile -t harness/arena-agent:local .
 #   docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
 #
 # Everything runs as root inside the platform sandbox; the image adds no
@@ -65,12 +65,12 @@ RUN curl -fsSL "${NODE_MIRROR}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.
     && npm cache clean --force
 
 # Agent program: prompt builder + Pi RPC driver.
-COPY entrypoint.sh /opt/arena/entrypoint.sh
-COPY agent.py /opt/arena/agent.py
-COPY prompt.md /opt/arena/prompt.md
-COPY selfcheck.py /opt/arena/selfcheck.py
-COPY playbooks /opt/arena/playbooks
-COPY bin /opt/arena/bin
+COPY docker/arena-hosted/entrypoint.sh /opt/arena/entrypoint.sh
+COPY src/harness/hosted/agent.mjs /opt/arena/agent.mjs
+COPY docker/arena-hosted/prompt.md /opt/arena/prompt.md
+COPY docker/arena-hosted/selfcheck.py /opt/arena/selfcheck.py
+COPY docker/arena-hosted/playbooks /opt/arena/playbooks
+COPY docker/arena-hosted/bin /opt/arena/bin
 COPY knowledge /opt/arena/knowledge
 
 RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
@@ -78,7 +78,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
     && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
     && mkdir -p /work /challenge \
-    && python3 -c "import ast; ast.parse(open('/opt/arena/agent.py').read())"
+    && node --check /opt/arena/agent.mjs
 
 WORKDIR /work
 ENTRYPOINT ["/opt/arena/entrypoint.sh"]

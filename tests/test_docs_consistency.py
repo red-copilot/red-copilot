@@ -19,6 +19,10 @@ DOC_PATHS = (REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").rglob("*.md")
 HISTORICAL_PATH_REFERENCES = frozenset(
     {
         "docker/pi-kali/README.md",
+        # The hosted driver moved to standalone TypeScript sources; the old
+        # Python files are named only in migration notes and ADRs.
+        "docker/arena-hosted/agent.py",
+        "docker/arena-hosted/commander.py",
         # ADR 0003 deleted the shadow ledger and its tests; the superseded ADRs
         # and design plans still name them as history.
         "src/harness/ledger.py",
