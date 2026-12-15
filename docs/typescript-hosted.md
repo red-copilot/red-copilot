@@ -27,6 +27,34 @@ Cyber Arena（夺旗猫）Hosted 模式的在线驱动已迁移为独立的 Type
 - **凭据不进日志**：日志经 `commanderSecrets(env)` 的 `MODEL_API_KEY` / `ARENA_SOLVER_TOKEN` / `BENCHMARK_TOKEN` 值脱敏，并按 flag/凭据模式脱敏；解析错误不回显响应体。子 Agent 环境过滤 solver/base URL 与提交变量。
 - **黑板/复盘**：每次换手、solve handoff 与结束都会由驱动合并生成 `_blackboard.md`、`_retrospective.md`；worker brief 自动带上有界黑板、同方向情报和上一轮 retrospective，下一轮运行无需人工搬运。
 
+
+## 与主仓 World 的数据边界
+
+Hosted 镜像是一个独立的 TypeScript 程序，不 import 主仓 `harness`，也没有主仓的 World SQLite/事件溯源/证据裁决链。两者的数据职责保持分离：
+
+| 数据组件 | 职责 | 权威性 |
+| --- | --- | --- |
+| 平台 solver API | 挑战进度、flag 判定、start/close/finish | 唯一计分权威 |
+| Hosted notes | worker 四段式文本资料 | 非权威、不可信 claim |
+| Hosted `_blackboard.md` | 从 notes 派生的只读分析视图 | 非权威派生视图，不新增数据库 |
+| Hosted `_commander.md` | 有界 commander 模型建议 | 非权威建议 |
+| Hosted `_retrospective.md` | 从 notes 与平台状态编译的历史总结 | 非权威、带源文件与版本元数据 |
+| 主仓 World（仅本地/主工程路径） | 结构化实体/关系/观察/假设/失败/事件日志 | 主工程权威领域状态 |
+
+不要把 Hosted 的笔记自动当成 World 事实，也不要在 Hosted 里新增第二套权威事实库；Blackboard 只是已有 notes 的只读视图。
+
+## 总结质量验收
+
+`_blackboard.md` 与 `_retrospective.md` 在头部写入 schema 与 driver 版本（当前 `harness/hosted-blackboard/v1`、`harness/hosted-retrospective/v1`，driver `0.8.0`），每个挑战块带 `notes/<code>.md#L<line>` 来源，并输出可机器检查的质量行：
+
+- 总结留存率：有非空结构化笔记的题 / 全部题；
+- 来源可追溯率：带源文件/行号的结构化笔记 / 结构化笔记；
+- 信息缺失率：无结构化笔记的题 / 全部题；
+- 可行动下一步数量与去重事实陈述数量；
+- 红线：摘要不能复制 flag/凭据/提交结果，不能把未验证 claim 当事实；原始 flags/裁决仍以平台为准，独立审计需回到平台记录或原始文件。
+
+`tests/hosted/blackboard.test.mts` 断言上述字段、来源路径、脱敏和边界；`src/harness/hosted/blackboard.mts` 的 `summaryQuality()` 提供同一口径的纯函数。主仓历史运行记录仍以 `result.json` / trace / World 为原始档案，离线审计由 `harness/integrity` 与 `harness/offline` 独立完成。
+
 ## 构建与验证
 
 Node.js 22.18+；镜像内使用已有 Node（Kali 基础镜像为 24）。修改 `.mts` 后运行：

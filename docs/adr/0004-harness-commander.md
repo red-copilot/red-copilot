@@ -57,10 +57,13 @@ The Arena hosted driver gets a bounded commander:
 - The driver deterministically merges structured worker notes and the family
   index into a redacted bounded `_blackboard.md` for cross-worker experience
   sharing, and compiles `_retrospective.md` (solved lessons plus a next-run
-  plan for every unsolved challenge) on handoffs and at attempt end. A new
-  attempt reads a bounded prior retrospective from the notes directory,
-  `ARENA_PRIOR_SUMMARY` or `ARENA_PRIOR_NOTES_DIR` and includes the relevant
-  extract in the worker brief and commander prompt.
+  plan for every unsolved challenge) on handoffs and at attempt end. Both are
+  read-only derived views over non-authoritative notes, not a second
+  authoritative database; each block carries a source note line reference,
+  schema and driver version, and computed retention/provenance/missing quality
+  counters. A new attempt reads a bounded prior retrospective from the notes
+  directory, `ARENA_PRIOR_SUMMARY` or `ARENA_PRIOR_NOTES_DIR` and includes the
+  relevant extract in the worker brief and commander prompt.
 - Output is data, not authority: every code is checked against the attempt's
   frozen challenge list, duplicate/unknown codes are dropped, malformed
   dispatch entries reject the plan, and flag, token and credential patterns

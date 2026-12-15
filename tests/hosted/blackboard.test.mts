@@ -6,6 +6,7 @@ import {
   renderBlackboard,
   renderRetrospective,
   similarIntel,
+  summaryQuality,
 } from "../../src/harness/hosted/blackboard.mts";
 
 const structured = {
@@ -47,6 +48,8 @@ test("blackboard merges structured notes with redaction and state", () => {
   assert.match(text, /\(active;/);
   assert.match(text, /\(solved;/);
   assert.match(text, /next step: run ffuf/);
+  assert.match(text, /source: `notes\/c1.md`/);
+  assert.match(text, /schema: harness\/hosted-blackboard\/v1/);
   assert.ok(!text.includes("flag{hidden}"));
 });
 
@@ -104,6 +107,31 @@ test("retrospective prioritizes unsolved notes and next run steps", () => {
   assert.match(text, /attempts 2/);
   assert.match(text, /no structured note; start from the pwn playbook/);
   assert.match(text, /use padding/);
+  assert.match(text, /schema: harness\/hosted-retrospective\/v1/);
+  assert.match(text, /summary retention: 1\/3/);
+  assert.match(text, /source-traceable notes: 1\/1/);
+  assert.match(text, /distinct fact statements: 1/);
+  assert.match(text, /source: `notes\/c1.md`#/);
+});
+
+test("summaryQuality reports retention, traceability and missing notes", () => {
+  const quality = summaryQuality(
+    [
+      {unique_code: "c1", name: "Web 1"},
+      {unique_code: "c3", name: "Pwn 3"},
+    ],
+    new Map([["c1", structured.c1], ["c3", "no headings"]]),
+  );
+  assert.equal(quality.total, 2);
+  assert.equal(quality.structured, 1);
+  assert.equal(quality.retentionRate, 0.5);
+  assert.equal(quality.actionableNextSteps, 1);
+  assert.equal(quality.sourceTraceable, 1);
+  assert.equal(quality.provenanceRate, 1);
+  assert.equal(quality.missing, 1);
+  assert.equal(quality.missingRate, 0.5);
+  assert.equal(quality.distinctFactStatements, 1);
+  assert.equal(quality.driverVersion, "0.8.0");
 });
 
 test("priorSummaryFor selects matching code/direction and is bounded", () => {

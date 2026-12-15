@@ -11,6 +11,7 @@ export const DEFAULT_KNOWLEDGE_DIR = "/opt/arena/knowledge";
 export const DEFAULT_PLAYBOOK_DIR = "/opt/arena/playbooks";
 export const DEFAULT_PROMPT_FILE = "/opt/arena/prompt.md";
 export const DEFAULT_PRIOR_NOTES_DIR = "/opt/arena/prior-notes";
+export const HOSTED_DRIVER_VERSION = "0.8.0";
 export const DEFAULT_HELP_FILE = "/challenge/cyber_arena_help.md";
 export const DEFAULT_WALL_TIME_SECONDS = 17_400;
 export const FINAL_RESERVE_SECONDS = 300;
