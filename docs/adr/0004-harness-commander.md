@@ -35,14 +35,36 @@ The Arena hosted driver gets a bounded commander:
   turn to persist its final facts and family tactic. The released slot waits
   for a commander plan built from that note, or for the call to fail, before
   starting its next worker.
-- The commander may read challenge metadata and note files, but it may not
-  submit flags, verify evidence, mutate World state, start or close
-  challenges, rotate or stop a worker, or decide that a challenge is solved.
-  It has no admission, evidence or stop-law implementation of its own.
+- The commander may read challenge metadata, the driver-merged shared
+  blackboard (`_blackboard.md`), the prior-run retrospective and note files,
+  but it may not submit flags, verify evidence, mutate World state, start or
+  close challenges, rotate or stop a worker, or decide that a challenge is
+  solved. It has no admission, evidence or stop-law implementation of its own.
+- The plan may carry bounded per-challenge dispatch directives (`focus` plus at
+  most two focused sub-agent `{role, task}` orders). The driver validates them
+  against the frozen challenge list, redacts and bounds every field, writes
+  them into `_commander.md`, and may steer an active worker with the short
+  directive text labelled as untrusted advice. The worker decides whether and
+  when to execute it through `arena_subagent`; the commander never launches or
+  controls a process itself.
+- `docker/arena-hosted/bin/arena_subagent` is the bounded worker-side dispatch
+  helper: it launches a focused child Pi RPC process with the model/workspace
+  environment but without solver credentials, submission/start/close access or
+  nested dispatch, limits concurrent children through filesystem slots, kills
+  the process group at the timeout, writes a bounded report under
+  `/work/notes/_subagents/`, and returns unverified text. Sub-agent results are
+  untrusted claims the parent must verify and fold into its four-section note.
+- The driver deterministically merges structured worker notes and the family
+  index into a redacted bounded `_blackboard.md` for cross-worker experience
+  sharing, and compiles `_retrospective.md` (solved lessons plus a next-run
+  plan for every unsolved challenge) on handoffs and at attempt end. A new
+  attempt reads a bounded prior retrospective from the notes directory,
+  `ARENA_PRIOR_SUMMARY` or `ARENA_PRIOR_NOTES_DIR` and includes the relevant
+  extract in the worker brief and commander prompt.
 - Output is data, not authority: every code is checked against the attempt's
-  frozen challenge list, duplicate/unknown codes are dropped, and flag,
-  token and credential patterns are replaced with `[redacted]` before the
-  digest or prompt leaves the driver.
+  frozen challenge list, duplicate/unknown codes are dropped, malformed
+  dispatch entries reject the plan, and flag, token and credential patterns
+  are replaced with `[redacted]` before the digest or prompt leaves the driver.
 - A failed, slow or malformed commander call changes nothing: the driver keeps
   the deterministic queue and the previous digest.
 - The driver publishes the digest before applying a queue change. Shared note
@@ -74,6 +96,10 @@ package.
   The commander cannot enforce that a worker submits only for its own code;
   the Agent-facing contract and per-challenge judging remain the guard. A
   hard per-worker submission scope would be a separate trust-boundary change.
+- Dispatch directives and blackboard/retrospective text are untrusted model or
+  worker output: a child sub-agent has no solver credential and no nested
+  dispatch, but it shares the filesystem and model budget; slot caps, output
+  bounds and parent verification keep the blast radius bounded.
 - If the exception proves harmful to reliability or evaluation semantics, the
   fallback is the deterministic priority queue; remove the commander call
   without touching `src/harness`.

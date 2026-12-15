@@ -288,3 +288,44 @@ test("parsePlan rejects malformed families and reorder handles empty codes", () 
     ["c2", "c1"],
   );
 });
+
+test("parsePlan validates bounded dispatch directives and redacts them", () => {
+  const plan = parsePlan(
+    JSON.stringify({
+      families: [],
+      priority: [],
+      dispatch: [
+        {
+          code: "c1",
+          focus: "check the template leak flag{do_not_share}",
+          subagents: [
+            {role: "recon", task: "map routes"},
+            {role: "reverse", task: "inspect binary"},
+            {role: "web", task: "overflow task"},
+          ],
+        },
+        {code: "missing", focus: "drop me", subagents: []},
+        {code: "c1", focus: "duplicate", subagents: []},
+        {code: "c2", focus: "", subagents: []},
+      ],
+    }),
+    new Set(["c1", "c2"]),
+  );
+  assert.ok(plan !== null);
+  assert.deepEqual(plan.dispatch?.map((item) => item.code), ["c1"]);
+  assert.equal(plan.dispatch?.[0]?.subagents.length, 2);
+  assert.ok(!plan.dispatch?.[0]?.focus.includes("flag{do_not_share}"));
+  const digest = buildDigest(plan);
+  assert.match(digest, /Dispatch directives/);
+  assert.match(digest, /subagent recon: map routes/);
+});
+
+test("parsePlan rejects malformed dispatch", () => {
+  for (const dispatch of ["no", {}, [null], [{code: 1}], [{code: "c1", focus: 3}], [{code: "c1", focus: "x", subagents: {}}], [{code: "c1", focus: "x", subagents: [null]}], [{code: "c1", focus: "x", subagents: [{role: 1, task: "t"}]}]]) {
+    assert.equal(
+      parsePlan(JSON.stringify({families: [], priority: [], dispatch}), new Set(["c1"])),
+      null,
+      JSON.stringify(dispatch),
+    );
+  }
+});

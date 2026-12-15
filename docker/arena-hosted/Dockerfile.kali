@@ -119,6 +119,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/run_bounded /usr/local/bin/run_bounded \
     && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
     && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
+    && ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent \
     && node --check /opt/arena/agent.mjs \
     && command -v pi && pi --version \
     # The check imports pwntools and friends; keep it from writing the bytecode

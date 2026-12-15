@@ -13,7 +13,9 @@ Cyber Arena（夺旗猫）Hosted 模式的在线驱动已迁移为独立的 Type
 - `worker.mts`：`pi --mode rpc` 子进程管理。JSONL 按 LF 分帧，超长行整行丢弃并丢弃残余直到换行；进程组 SIGTERM/SIGKILL 回收；worker 状态、轮次与交接动作。
 - `prompts.mts`：初始 prompt、brief、续轮与收尾交接 prompt。所有外部文本（statement、notes、board、commander 摘要）都有长度上限并明确标为不可信。
 - `notes.mts`：共享 notes 目录的安全读写。通过目录 fd 的 `/proc/self/fd` 路径打开文件，要求普通文件、硬链接数为 1、不跟符号链接；读取有字节和字符上限；发布摘要使用临时文件加原子重命名，替换目标符号链接而不写穿。
-- `commander.mts`：有界 commander（ADR 0004）。一次只调用一个 OpenAI 兼容模型，输出严格 JSON 校验，丢弃未知/重复 code，对已知凭据值与 flag/凭据形态文本脱敏；只生成队列排序建议和 `_commander.md` 摘要，不提交、不验证、不关闭、不停止任何东西。
+- `commander.mts`：有界 commander（ADR 0004）。一次只调用一个 OpenAI 兼容模型，输出严格 JSON 校验，丢弃未知/重复 code，对已知凭据值与 flag/凭据形态文本脱敏；生成队列排序、family tactics、每题的 `focus` + 最多两个子 Agent `{role, task}` dispatch 建议和 `_commander.md` 摘要，不提交、不验证、不关闭、不停止任何东西。driver 会把有界 dispatch 建议注入活跃 worker 的 steer（标注为不可信建议）。
+- `blackboard.mts`：结构化黑板与复盘编译器。解析 worker 四段笔记（Confirmed Facts / Ruled Out / Current Hypothesis / Next Concrete Step），生成脱敏有界的 `_blackboard.md`、同类题目经验摘要和 `_retrospective.md`（已解经验 + 未解题的下次运行 next-run plan），并按代码/方向提取上一轮 retrospective 供新 brief 和 commander 使用。
+- `docker/arena-hosted/bin/arena_subagent`：主 worker 的隔离子 Agent 派发器。用同一模型和共享工作区启动一个独立 `pi --mode rpc` 子进程，但移除 solver token/base URL 与提交入口，禁止嵌套派发，受容器级槽位上限（默认 2）和超时进程组回收约束；报告写入 `_subagents/` 并把不可信纯文本返回父 worker。
 - `http.mts`：带超时、响应字节上限与中止信号的 HTTP 请求；不跟随重定向；错误信息不含 URL、请求体或响应体。
 - `config.mts` 与 `util.mts`：环境变量解析（非法时间参数回退默认值）、路径与日志脱敏、单调时钟与内存危险边界辅助。
 
@@ -22,7 +24,8 @@ Cyber Arena（夺旗猫）Hosted 模式的在线驱动已迁移为独立的 Type
 - **控制调用串行**：`start`、`close`、`finish` 经同一个 promise 队列依次发出，`finish` 始终排在此前所有控制调用之后。
 - **主循环不被阻塞**：所有 solver 调用异步执行；进度轮询同一时间只有一个在飞；commander 请求同样在后台进行并可被截止时间中止，过期结果被丢弃且不再发起新调用。
 - **槽位与队列公平**：从未尝试的题目排在重试过的题目之前；轮换不消耗失败重试次数；`409 environment_limit` 不消耗重试；冷却中的题目在有新鲜候选时不会被重新选中。
-- **凭据不进日志**：日志经 `commanderSecrets(env)` 的 `MODEL_API_KEY` / `ARENA_SOLVER_TOKEN` / `BENCHMARK_TOKEN` 值脱敏，并按 flag/凭据模式脱敏；解析错误不回显响应体。
+- **凭据不进日志**：日志经 `commanderSecrets(env)` 的 `MODEL_API_KEY` / `ARENA_SOLVER_TOKEN` / `BENCHMARK_TOKEN` 值脱敏，并按 flag/凭据模式脱敏；解析错误不回显响应体。子 Agent 环境过滤 solver/base URL 与提交变量。
+- **黑板/复盘**：每次换手、solve handoff 与结束都会由驱动合并生成 `_blackboard.md`、`_retrospective.md`；worker brief 自动带上有界黑板、同方向情报和上一轮 retrospective，下一轮运行无需人工搬运。
 
 ## 构建与验证
 
@@ -37,11 +40,12 @@ npm run check
 
 测试分布：
 
-- `tests/hosted/commander.test.mts`：脱敏、计划校验、排序、prompt 边界、模型 HTTP 调用（本地服务器覆盖 URL 归一化、HTTP 错误不泄露响应体、不跟随重定向与过大响应拒绝）。
+- `tests/hosted/commander.test.mts`：脱敏、计划校验（含 dispatch 校验/脱敏）、排序、prompt 边界、模型 HTTP 调用（本地服务器覆盖 URL 归一化、HTTP 错误不泄露响应体、不跟随重定向与过大响应拒绝）。
+- `tests/hosted/blackboard.test.mts`：四段笔记解析、黑板合并/脱敏、同方向情报、复盘与上一轮摘要提取。
 - `tests/hosted/unit.test.mts`：字段别名与完成判定、分类/排序/窗口/冷却、brief 注入与边界、notes 安全读取与原子发布、solver 前缀回退/401 不回退/超大响应/重定向拒绝、Pi 参数与 JSONL 分帧、交接状态机、时间环境变量回退。
 - `tests/hosted/loop.test.mts`：真实驱动主循环配合假 solver 与假 Pi RPC 进程，覆盖启动失败与 finish 语义、符号链接生命周期摘要、进度轮询和 start 不阻塞 worker、启动失败先 close 再重试、会话重启失败不消耗 challenge 重试、控制调用串行且 finish 最后、容量 409 与普通失败、轮换不消耗重试、commander 失效/超时/成功/已解题目摘要进入新 brief、旋转题目不抢占未尝试题目。
 - `tests/hosted/cli.test.mts`：打包产物的 CLI 入口与导出行为（缺少凭据时失败退出、导入不启动驱动）。
-- `tests/test_arena_hosted_driver.py`：Python 侧保留镜像、prompt、playbook、bounded 工具包装、selfcheck、Dockerfile 与 entrypoint 的静态契约测试。
+- `tests/test_arena_hosted_driver.py`：Python 侧保留镜像、prompt、playbook、bounded 工具包装、`arena_subagent` 的凭据清理/报告/超时/禁止嵌套测试、selfcheck、Dockerfile 与 entrypoint 的静态契约测试。
 - `tests/test_harness_integrity.py`：保留 Python Arena adapter 与打包 TypeScript 驱动 `completed()` 的完成判定一致性测试（通过 Node 调用 `agent.mjs`）。
 
 镜像构建（仓库根目录为上下文）：

@@ -829,3 +829,97 @@ test("rotated challenge does not preempt untried ones", async (t) => {
   assert.ok(starts.length >= 3, JSON.stringify(starts));
   assert.equal(new Set(starts.slice(0, 3)).size, 3, JSON.stringify(starts.slice(0, 5)));
 });
+
+test("blackboard and retrospective compile structured notes for sharing", async (t) => {
+  const tmp = tempDir(t);
+  const notesDir = join(tmp, "notes");
+  mkdirSync(notesDir, {recursive: true});
+  writeFileSync(
+    join(notesDir, "c1.md"),
+    "# c1\n## Confirmed Facts\n- endpoint /v1 leaks version\n" +
+      "## Ruled Out\n- /admin 404\n## Next Concrete Step\n- fuzz parameter id\n",
+  );
+  writeFileSync(
+    join(notesDir, "c2.md"),
+    "# c2\n## Confirmed Facts\n- pwn offset 40\n" +
+      "## Current Hypothesis\n- ret2libc\n## Next Concrete Step\n- run ropper\n",
+  );
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1"), challenge("c2")],
+    wall: 2,
+    env: {ARENA_PARALLEL: "2"},
+  });
+  assert.equal(result.code, 0);
+  const board = readFileSync(join(notesDir, "_blackboard.md"), "utf8");
+  assert.match(board, /Shared blackboard/);
+  assert.match(board, /### c1/);
+  assert.match(board, /endpoint \/v1 leaks version/);
+  assert.match(board, /next step: fuzz parameter id/);
+  const retro = readFileSync(join(notesDir, "_retrospective.md"), "utf8");
+  assert.match(retro, /Next-run plan/);
+  assert.match(retro, /### c1/);
+  assert.match(retro, /### c2/);
+  assert.match(retro, /no structured note|next concrete step/);
+  const messages = readFileSync(join(tmp, "messages.jsonl"), "utf8");
+  assert.match(messages, /Shared blackboard/);
+  assert.match(messages, /endpoint \/v1 leaks version/);
+});
+
+test("prior-run retrospective is loaded into the next brief", async (t) => {
+  const tmp = tempDir(t);
+  const prior = join(tmp, "prior.md");
+  writeFileSync(
+    prior,
+    "# Attempt retrospective\n## Next-run plan (unsolved first)\n" +
+      "### c1 — Challenge c1 [general] (flags 0/1, attempts 1)\n" +
+      "- confirmed facts: port 9000 is open\n- next concrete step: send payload\n",
+  );
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 2,
+    env: {ARENA_PARALLEL: "1", ARENA_PRIOR_SUMMARY: prior},
+  });
+  assert.equal(result.code, 0);
+  const messages = readFileSync(join(tmp, "messages.jsonl"), "utf8");
+  assert.match(messages, /Prior-run retrospective/);
+  assert.match(messages, /port 9000 is open/);
+  assert.match(messages, /send payload/);
+});
+
+test("commander dispatch steers an active worker and enters digest", async (t) => {
+  const tmp = tempDir(t);
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 3,
+    env: {
+      ARENA_PARALLEL: "1",
+      MODEL_BASE_URL: "http://model/v1",
+      MODEL_API_KEY: "test-key",
+      MODEL_NAME: "test-model",
+    },
+    config: {
+      commanderEnabled: true,
+      commanderIntervalSeconds: 0.1,
+      commanderTimeoutSeconds: 1.0,
+    },
+    commanderCallModel: () =>
+      JSON.stringify({
+        families: [],
+        priority: ["c1"],
+        dispatch: [
+          {code: "c1", focus: "focus the id parameter", subagents: [{role: "web", task: "test sqli"}]},
+        ],
+      }),
+  });
+  assert.equal(result.code, 0);
+  const digest = readFileSync(join(result.notesDir, "_commander.md"), "utf8");
+  assert.match(digest, /Dispatch directives/);
+  assert.match(digest, /focus the id parameter/);
+  const messages = readFileSync(join(tmp, "messages.jsonl"), "utf8");
+  assert.match(messages, /Commander dispatch/);
+  assert.match(messages, /focus the id parameter/);
+  assert.ok(result.logs.join("\n").includes("dispatch advice updated"));
+});

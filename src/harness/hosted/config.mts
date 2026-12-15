@@ -10,6 +10,7 @@ export const DEFAULT_MATERIALS_DIR = "/work/materials";
 export const DEFAULT_KNOWLEDGE_DIR = "/opt/arena/knowledge";
 export const DEFAULT_PLAYBOOK_DIR = "/opt/arena/playbooks";
 export const DEFAULT_PROMPT_FILE = "/opt/arena/prompt.md";
+export const DEFAULT_PRIOR_NOTES_DIR = "/opt/arena/prior-notes";
 export const DEFAULT_HELP_FILE = "/challenge/cyber_arena_help.md";
 export const DEFAULT_WALL_TIME_SECONDS = 17_400;
 export const FINAL_RESERVE_SECONDS = 300;
@@ -38,6 +39,9 @@ export const LOW_POINTS = 100;
 export const MAX_SHARED_NOTES = 12;
 export const MAX_FAMILY_CHARS = 3000;
 export const MAX_BOARD_CHARS = 1500;
+export const MAX_BLACKBOARD_CHARS = 2400;
+export const MAX_RETROSPECTIVE_BRIEF_CHARS = 1600;
+export const MAX_PRIOR_RETROSPECTIVE_CHARS = 8000;
 export const ROTATE_DIFFICULTY_SECONDS: Readonly<Record<string, number>> = {
   easy: 600.0,
   medium: 1200.0,
@@ -72,6 +76,10 @@ export function promptFile(env: NodeJS.ProcessEnv): string {
 
 export function helpFile(env: NodeJS.ProcessEnv): string {
   return env.CYBER_ARENA_HELP_SOURCE ?? DEFAULT_HELP_FILE;
+}
+
+export function priorNotesDir(env: NodeJS.ProcessEnv): string {
+  return env.ARENA_PRIOR_NOTES_DIR ?? DEFAULT_PRIOR_NOTES_DIR;
 }
 
 export function commanderSecrets(env: NodeJS.ProcessEnv): string[] {

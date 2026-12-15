@@ -300,3 +300,29 @@ namespaces skipped). Full Python suite: 772 passed, coverage 80.51% (floor
 78%); `ruff check .` and the architecture/docs/metrics gates pass. Python
 package metrics are 42 modules / 18,435 lines. Remaining: top-level Python
 callers and the async/SDK adapter body; delete `benchmark.py` after those move.
+
+### BEN-13/BEN-14 follow-up · 2026-12-16 (blackboard, army hierarchy, sub-agents, retrospective)
+
+The hosted Arena solver now runs the bounded three-level hierarchy end to end:
+- Commander plan extends to bounded `dispatch` directives (`focus` and up to two
+  `{role, task}` sub-agent orders per challenge); driver validates codes/fields,
+  redacts them, writes them into `_commander.md` and steers active workers with
+  labelled untrusted advice. The commander still cannot submit, verify,
+  start/close, rotate or stop anything (ADR 0004 updated).
+- `docker/arena-hosted/bin/arena_subagent` dispatches isolated focused child Pi
+  RPC workers from a main worker with solver credentials/submission endpoints
+  removed, no nested dispatch, container-wide slot cap, timeout process-group
+  kill, and reports under `/work/notes/_subagents/`; reports are untrusted input.
+- `src/harness/hosted/blackboard.mts` parses four-section worker notes and the
+  driver publishes redacted bounded `_blackboard.md` for cross-worker
+  similar-direction intel, plus `_retrospective.md` with solved lessons and an
+  explicit next-run plan for unsolved challenges at handoff/rotation/attempt end.
+- A later run reads a bounded prior retrospective from `ARENA_PRIOR_SUMMARY`,
+  `ARENA_PRIOR_NOTES_DIR` or the notes directory and injects the relevant
+  extract into the worker brief and commander prompt.
+- Verification: `npm run test:coverage` 484 tests (469 pass, 15 namespace
+  skips), 97.67% lines / 91.83% branches; `tests/hosted/blackboard.test.mts`,
+  commander dispatch tests, loop integration tests and
+  `tests/test_arena_hosted_driver.py` cover note parsing/redaction, shared
+  intel, prior-run loading, dispatch steering, subagent credential scrub/report/
+  timeout/nesting refusal and Dockerfile/PATH install.

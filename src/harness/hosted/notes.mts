@@ -19,10 +19,12 @@ import {
   helpFile,
   MAX_NOTES_CHARS,
   MAX_PLAYBOOK_CHARS,
+  MAX_PRIOR_RETROSPECTIVE_CHARS,
   MAX_PROMPT_CHARS,
   MAX_SHARED_NOTES,
   notesDir,
   playbookDir,
+  priorNotesDir,
 } from "./config.mts";
 import type {Logger} from "./config.mts";
 import {
@@ -38,8 +40,12 @@ function procPath(directory: number, name: string): string {
 }
 
 function openNotesDirectory(env: NodeJS.ProcessEnv): number {
+  return openDirectory(notesDir(env));
+}
+
+function openDirectory(directory: string): number {
   return openSync(
-    notesDir(env),
+    directory,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY,
   );
 }
@@ -58,6 +64,16 @@ export function readSharedText(
   options: ReadSharedOptions = {},
 ): string {
   const env = options.env ?? process.env;
+  return readSharedTextFrom(notesDir(env), name, limit, options);
+}
+
+function readSharedTextFrom(
+  directoryPath: string,
+  name: string,
+  limit: number,
+  options: ReadSharedOptions = {},
+): string {
+  const env = options.env ?? process.env;
   if (limit <= 0 || !name || basename(name) !== name || name === "." || name === "..") {
     return "";
   }
@@ -69,7 +85,7 @@ export function readSharedText(
   let offset = 0;
   let byteLimit = 0;
   try {
-    const directory = openNotesDirectory(env);
+    const directory = openDirectory(directoryPath);
     try {
       const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
       const descriptor = openSync(procPath(directory, name), flags);
@@ -155,6 +171,44 @@ export function publishNote(name: string, text: string, env: NodeJS.ProcessEnv):
 
 export function writeCommanderDigest(digest: string, env: NodeJS.ProcessEnv): void {
   publishNote("_commander.md", digest, env);
+}
+
+export function writeBlackboard(text: string, env: NodeJS.ProcessEnv): void {
+  publishNote("_blackboard.md", text, env);
+}
+
+export function writeRetrospective(text: string, env: NodeJS.ProcessEnv): void {
+  publishNote("_retrospective.md", text, env);
+}
+
+/** Read a bounded prior-run retrospective, never following symlinks. */
+export function readPriorRetrospective(
+  env: NodeJS.ProcessEnv,
+  limit: number = MAX_PRIOR_RETROSPECTIVE_CHARS,
+): string {
+  const direct = (env.ARENA_PRIOR_SUMMARY ?? "").trim();
+  if (direct) {
+    const separator = direct.lastIndexOf("/");
+    if (separator > 0) {
+      const directory = direct.slice(0, separator) || "/";
+      const name = direct.slice(separator + 1);
+      const text = readSharedTextFrom(directory, name, limit, {
+        env,
+        marker: "[earlier retrospective omitted]",
+        tail: true,
+      });
+      if (text) return text;
+    }
+  }
+  for (const directory of [notesDir(env), priorNotesDir(env)]) {
+    const text = readSharedTextFrom(directory, "_retrospective.md", limit, {
+      env,
+      marker: "[earlier retrospective omitted]",
+      tail: true,
+    });
+    if (text) return text;
+  }
+  return "";
 }
 
 export function recordLifecycle(

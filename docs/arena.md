@@ -121,10 +121,14 @@ Sources live in `docker/arena-hosted/`:
 - `src/harness/hosted/*.mts` is the standalone TypeScript driver, bundled by
   `npm run build` into `src/harness/hosted/agent.mjs` and copied into the image
   as `/opt/arena/agent.mjs`. It drives Pi RPC workers, schedules the pending
-  queue with rotation/restart handoff, talks to the solver API and runs the
-  bounded commander. A worker turn cap triggers rotation; the driver requests
+  queue with rotation/restart handoff, talks to the solver API, compiles the
+  shared blackboard (`_blackboard.md`) and next-run retrospective
+  (`_retrospective.md`), and runs the bounded commander with dispatch advice.
+  A worker turn cap triggers rotation; the driver requests
   `POST /challenges/finish` on normal queue exhaustion or at the attempt
-  deadline. See [typescript-hosted.md](typescript-hosted.md).
+  deadline. The image also installs `arena_subagent` (isolated focused child Pi
+  workers without solver credentials or submission access). See
+  [typescript-hosted.md](typescript-hosted.md).
 - `prompt.md` — the solver protocol (solver API, start-before-submit, close
   environments, duplicate handling, tool discipline, report).
 
@@ -275,6 +279,22 @@ the deferred `mcp__vshell__*` tools, then `add_listener` → `generate_client` �
 2026-12-09 pre-test run made 13,004 bash calls and only one `tool_search`, with
 zero MCP calls; this ordering exists to make the C2 path the default rather
 than an afterthought.
+
+Army hierarchy and shared blackboard (2026-12-15). The hosted solver runs as a
+three-level bounded hierarchy: an overall commander (ADR 0004) advises families,
+priority, per-challenge focus and up to two focused sub-agent roles per
+challenge; main workers own one challenge and may call `arena_subagent` to
+dispatch isolated focused children (no solver token, no start/close/submit, no
+nesting, container-wide slot cap, timeout process-group kill, report under
+`/work/notes/_subagents/`). The driver deterministically merges structured
+four-section worker notes and `_families.md` into a redacted bounded
+`_blackboard.md` for cross-worker experience sharing (similar-direction facts,
+ruled-out paths and next steps), and compiles `_retrospective.md` with solved
+lessons and an explicit next-run plan for unsolved challenges on handoffs and
+at attempt end. A later run reads a bounded prior retrospective from
+`ARENA_PRIOR_SUMMARY`, `ARENA_PRIOR_NOTES_DIR` or the notes directory and
+injects the relevant extract into the brief and commander prompt. Subagent
+reports and blackboard/retrospective text remain untrusted claims.
 
 Bounded Harness commander (2026-12-09, [ADR 0004](adr/0004-harness-commander.md)).
 The driver may run one commander call at a time, off the worker loop: it reads

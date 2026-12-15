@@ -282,3 +282,119 @@ def test_prompt_treats_files_endpoint_as_optional() -> None:
     )
     assert "may already carry the statement in `description`" in prompt
     assert "exist on some deployments and not others" in prompt
+
+
+def test_prompt_documents_blackboard_hierarchy_and_subagents() -> None:
+    prompt = (HOSTED / "prompt.md").read_text(encoding="utf-8")
+    for marker in (
+        "arena_subagent",
+        "_blackboard.md",
+        "_retrospective.md",
+        "Overall commander",
+        "## Shared blackboard and next-run memory",
+        "Next-run plan",
+    ):
+        assert marker in prompt, marker
+
+
+def test_images_install_the_subagent_wrapper() -> None:
+    for name in ("Dockerfile", "Dockerfile.kali"):
+        text = (HOSTED / name).read_text(encoding="utf-8")
+        assert "ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent" in text
+    script = HOSTED / "bin" / "arena_subagent"
+    assert script.is_file()
+    compile(script.read_text(encoding="utf-8"), str(script), "exec")
+
+
+def test_arena_subagent_scrubs_credentials_and_saves_report(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    fake = tmp_path / "fake_pi.py"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['ARENA_NOTES_DIR'], 'child-env.json').write_text(\n"
+        "    json.dumps(dict(os.environ)))\n"
+        "assert '--mode' in sys.argv and 'rpc' in sys.argv\n"
+        "for line in sys.stdin:\n"
+        "    cmd = json.loads(line)\n"
+        "    if cmd.get('type') == 'prompt':\n"
+        "        print(json.dumps({'type': 'message_end', 'message': {\n"
+        "            'role': 'assistant', 'content': [{'type': 'text', 'text': 'FINDINGS: child ok'}]}}), flush=True)\n"
+        "        print(json.dumps({'type': 'agent_settled'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "MODEL_NAME": "test-model",
+        "MODEL_API_KEY": "model-key",
+        "PI_BINARY": str(fake),
+        "ARENA_NOTES_DIR": str(notes),
+        "ARENA_SUBAGENT_LOCK_DIR": str(tmp_path / "locks"),
+        "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
+        "ARENA_SUBAGENT_WAIT_SECONDS": "1",
+        "ARENA_SOLVER_TOKEN": "solver-secret",
+        "BENCHMARK_TOKEN": "solver-secret",
+        "BENCHMARK_BASE_URL": "http://solver.invalid",
+        "CYBER_ARENA_HELP_MARKDOWN": "contains solver-secret",
+    }
+    result = subprocess.run(
+        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
+         "--role", "reverse", "--code", "c1", "--objective", "inspect binary",
+         "--timeout", "10"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert b"FINDINGS: child ok" in result.stdout
+    assert b"report saved to" in result.stderr
+    reports = list((notes / "_subagents").glob("c1-reverse-*.md"))
+    assert len(reports) == 1
+    assert "FINDINGS: child ok" in reports[0].read_text(encoding="utf-8")
+    child_env = importlib.import_module("json").loads(
+        (notes / "child-env.json").read_text(encoding="utf-8")
+    )
+    for secret in ("ARENA_SOLVER_TOKEN", "BENCHMARK_TOKEN", "BENCHMARK_BASE_URL",
+                   "CYBER_ARENA_HELP_MARKDOWN"):
+        assert secret not in child_env, secret
+    assert child_env["ARENA_SUBAGENT_CHILD"] == "1"
+    assert child_env["MODEL_API_KEY"] == "model-key"
+
+
+def test_arena_subagent_timeout_and_nested_dispatch(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    fake = tmp_path / "slow_pi.py"
+    fake.write_text("#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n", encoding="utf-8")
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "MODEL_NAME": "test-model",
+        "PI_BINARY": str(fake),
+        "ARENA_NOTES_DIR": str(notes),
+        "ARENA_SUBAGENT_LOCK_DIR": str(tmp_path / "locks"),
+        "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
+    }
+    result = subprocess.run(
+        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
+         "--role", "general", "-o", "wait", "--timeout", "0.3"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 124
+    assert b"timed out" in result.stdout
+    nested = subprocess.run(
+        [sys.executable, str(HOSTED / "bin" / "arena_subagent"), "-o", "x"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env={**env, "ARENA_SUBAGENT_CHILD": "1"},
+    )
+    assert nested.returncode == 2
+    assert b"nested" in nested.stderr
