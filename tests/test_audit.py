@@ -417,3 +417,52 @@ def test_audit_treats_successful_tool_exits_as_execution_not_claims(
     assert not any(
         issue.code == "claim_without_linked_evidence" for issue in report.issues
     )
+
+def test_audit_rejects_non_boolean_result_fields(tmp_path: Path) -> None:
+    """The Python legacy audit shares the TypeScript saved-result contract."""
+    base = {
+        "run_id": "run_audit",
+        "status": "finished",
+        "success": True,
+        "score": 1.0,
+    }
+    for field, value in (
+        ("success", 1),
+        ("score", "1"),
+        ("status", 1),
+        ("metrics", []),
+    ):
+        directory = tmp_path / field
+        result = {**base, field: value}
+        _write_run(
+            directory,
+            result=result,
+            events=[
+                _event(
+                    "run.finished",
+                    {key: result[key] for key in ("status", "success", "score")},
+                    "end",
+                )
+            ],
+        )
+        report = audit_run(directory)
+        assert report.status == "contradictory", (field, report.issues)
+        issues = [item for item in report.issues if item.code == "invalid_result_field"]
+        assert [(item.field, item.severity) for item in issues] == [(field, "error")]
+
+
+def test_audit_does_not_equate_boolean_and_numeric_success(tmp_path: Path) -> None:
+    result = {"run_id": "run_audit", "status": "finished", "success": True, "score": 1.0}
+    _write_run(
+        tmp_path,
+        result=result,
+        events=[
+            _event("run.finished", {"status": "finished", "success": 1, "score": 1.0}, "end")
+        ],
+    )
+    report = audit_run(tmp_path)
+    assert report.status == "contradictory"
+    assert any(
+        item.code == "terminal_result_mismatch" and item.field == "success"
+        for item in report.issues
+    )

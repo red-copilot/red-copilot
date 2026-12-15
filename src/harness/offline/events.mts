@@ -1,7 +1,8 @@
 /** Offline review of an exported CSV. No handler can control a running task. */
-import {parse} from "csv-parse/sync";
-import {readLocalText} from "./files.mts";
-import {ReportError} from "./metrics.mts";
+import {parse} from "csv-parse";
+import {pipeline} from "node:stream/promises";
+import {openLocalReadStream} from "./files.mts";
+import {ReportError} from "./contract.mts";
 
 const columns = ["时间","事件类型","关联题目","题目编码","附加信息"];
 const maxRecords = 100_000;
@@ -30,13 +31,43 @@ function seconds(value: string) {
   return ms / 1000;
 }
 
-function medianSorted(values: readonly number[]) {
-  if (!values.length) return null;
-  const mid = Math.floor(values.length / 2);
-  return values.length % 2 ? values[mid]! : (values[mid-1]! + values[mid]!) / 2;
+function select(values: number[], index: number): number {
+  let left = 0;
+  let right = values.length - 1;
+  while (left < right) {
+    const pivot = values[(left + right) >> 1]!;
+    let low = left;
+    let high = right;
+    while (low <= high) {
+      while (values[low]! < pivot) low++;
+      while (values[high]! > pivot) high--;
+      if (low <= high) {
+        const swap = values[low]!;
+        values[low] = values[high]!;
+        values[high] = swap;
+        low++;
+        high--;
+      }
+    }
+    if (index <= high) right = high;
+    else if (index >= low) left = low;
+    else break;
+  }
+  return values[index]!;
 }
 
-export function summarizeExport(path: string) {
+/** Average O(n) selection instead of sorting the full array for one median. */
+function median(values: readonly number[]): number | null {
+  if (!values.length) return null;
+  const copy = [...values];
+  const mid = Math.floor(copy.length / 2);
+  if (copy.length % 2) return select(copy, mid);
+  const lower = select(copy, mid - 1);
+  const upper = select(copy, mid);
+  return (lower + upper) / 2;
+}
+
+export async function summarizeExport(path: string) {
   const subjects = new Map<string, Subject>();
   const durations: number[] = [], gaps: number[] = [];
   let records = 0, starts = 0, scoreEvents = 0, failedAnswers = 0, otherEvents = 0;
@@ -100,8 +131,8 @@ export function summarizeExport(path: string) {
   }
 
   try {
-    parse(readLocalText(path), {
-      skip_empty_lines:true, max_record_size:64 * 1024,
+    const parser = parse({
+      bom:true, skip_empty_lines:true, max_record_size:64 * 1024,
       cast(value, context) {
         if (context.index >= columns.length) invalid();
         // Keep the title and free-form detail out of the reducer entirely.
@@ -109,13 +140,12 @@ export function summarizeExport(path: string) {
       },
       on_record(row: string[]) { accept(row); return null; },
     });
+    await pipeline(openLocalReadStream(path), parser);
   } catch (error) {
     if (error instanceof ReportError) throw error;
     invalid();
   }
   if (records === 0) invalid();
-  durations.sort((a,b) => a - b);
-  gaps.sort((a,b) => a - b);
 
   const all = [...subjects.values()];
   const noScore = all.filter(x => !x.scored);
@@ -130,14 +160,15 @@ export function summarizeExport(path: string) {
     subjects_started:all.length, subjects_with_score:all.length-noScore.length,
     score_events:scoreEvents, failed_answer_events:failedAnswers, other_events:otherEvents,
     duration:{
-      median_seconds:medianSorted(durations), max_seconds:durations.at(-1) ?? null,
+      median_seconds:median(durations),
+      max_seconds:durations.length ? durations.reduce((a, b) => (a > b ? a : b)) : null,
       exactly_600s:durations.filter(d => d === 600).length,
       within_600_plus_minus_30s:durations.filter(d => Math.abs(d - 600) <= 30).length,
       above_630s:durations.filter(d => d > 630).length,
     },
     restarts:{
       count:gaps.length, subjects_restarted:all.filter(x => x.starts > 1).length,
-      median_gap_seconds:medianSorted(gaps),
+      median_gap_seconds:median(gaps),
       within_30s:gaps.filter(g => g <= 30).length,
       subjects_with_short_gap:all.filter(x => x.shortGap).length,
     },

@@ -6,6 +6,10 @@ import {fileURLToPath} from "node:url";
 
 const binary = fileURLToPath(new URL("../run.sh", import.meta.url));
 const sha = s => createHash("sha256").update(s).digest("hex");
+const canIsolate = spawnSync("/usr/bin/unshare", ["-Ur", "true"], {encoding:"utf8"}).status === 0;
+function isolated(name, fn) {
+  return test(name, {skip: canIsolate ? false : "unprivileged user/network namespaces unavailable"}, fn);
+}
 function run(challenges) {
   const input = JSON.stringify({version:1, challenges});
   const result = spawnSync(binary, ["-"], {input, encoding:"utf8", timeout:10000});
@@ -16,7 +20,7 @@ function puzzle(text, id = "demo") {
   return {id, text};
 }
 
-test("TypeScript selects successive codecs, digest confirms only the expected answer", () => {
+isolated("TypeScript selects successive codecs, digest confirms only the expected answer", () => {
   const answer = "flag{离线测试}";
   const text = Buffer.from(Buffer.from(answer).toString("hex")).toString("base64");
   const report = run([{id:"test", text, answerSha256:sha(answer)}]);
@@ -25,7 +29,7 @@ test("TypeScript selects successive codecs, digest confirms only the expected an
   assert.deepEqual(report.results[0].answers[0].steps, ["base64", "hex"]);
 });
 
-test("unconfirmed answers, conflicting answers and unsolved puzzles stay distinct", () => {
+isolated("unconfirmed answers, conflicting answers and unsolved puzzles stay distinct", () => {
   const a = "flag{one}";
   const b = "flag{two}";
   const report = run([
@@ -38,7 +42,7 @@ test("unconfirmed answers, conflicting answers and unsolved puzzles stay distinc
   assert.equal(report.results[4].answers[0].value, b);
 });
 
-test("input cannot supply commands, hosts, paths, duplicate IDs or excess data", () => {
+isolated("input cannot supply commands, hosts, paths, duplicate IDs or excess data", () => {
   for (const tasks of [
     [{...puzzle("hello"), command:"noop"}], [{...puzzle("x"), url:"https://example.invalid"}],
     [{...puzzle("hello"), file:"x"}], [puzzle("x"),puzzle("y")], [puzzle("x".repeat(4097))],
@@ -50,7 +54,7 @@ test("input cannot supply commands, hosts, paths, duplicate IDs or excess data",
   }
 });
 
-test("demo runs disconnected with all expected answers", () => {
+isolated("demo runs disconnected with all expected answers", () => {
   const run = spawnSync(binary, ["--demo"], {encoding:"utf8"});
   assert.equal(run.status, 0, run.stderr);
   const report = JSON.parse(run.stdout);
@@ -60,7 +64,7 @@ test("demo runs disconnected with all expected answers", () => {
     ["base64","hex","rot13","reverse","binary","decimal","base32","percent"]);
 });
 
-test("HTML, UTF-16 escapes, escaped bytes and ASCII85 are decoded as data", () => {
+isolated("HTML, UTF-16 escapes, escaped bytes and ASCII85 are decoded as data", () => {
   const inputs = ["flag&#123;hello&#125;", "flag\\u007b\\ud83c\\udf1f\\u007d",
     "\\x66\\x6c\\x61\\x67\\x7bhello\\x7d", "<~Ao(mgHY?u,Ci=_~>"];
   const report = run(inputs.map((s,i) => puzzle(s, "p"+i)));
@@ -69,7 +73,7 @@ test("HTML, UTF-16 escapes, escaped bytes and ASCII85 are decoded as data", () =
   assert.equal(report.results[1].answers[0].value, "flag{🌟}");
 });
 
-test("identical inputs share transformations but never another puzzle's verification", () => {
+isolated("identical inputs share transformations but never another puzzle's verification", () => {
   const text = Buffer.from("flag{one} flag{two}").toString("base64");
   const report = run(["one","two","absent"].map((id) =>
     ({text, id, answerSha256:sha("flag{"+id+"}")})));
@@ -80,12 +84,12 @@ test("identical inputs share transformations but never another puzzle's verifica
   assert.equal(report.results[1].answers[0].value, "flag{two}");
 });
 
-test("a direct match needs no Python adapter", () => {
+isolated("a direct match needs no Python adapter", () => {
   const report = run([puzzle("flag{one}")]);
   assert.equal(report.stats.adapterStarts, 0);
 });
 
-test("five layers are processed and the sixth is explicitly bounded", () => {
+isolated("five layers are processed and the sixth is explicitly bounded", () => {
   let x = "flag{five}";
   for (let i = 0; i < 5; i++) x = Buffer.from(x).toString("base64");
   const report = run([puzzle(x, "five"), puzzle(Buffer.from(x).toString("base64"), "six")]);
@@ -95,13 +99,13 @@ test("five layers are processed and the sixth is explicitly bounded", () => {
   assert.ok(report.results[1].textsChecked <= 48);
 });
 
-test("plain UTF-8 text on stdin needs no JSON", () => {
+isolated("plain UTF-8 text on stdin needs no JSON", () => {
   const r = spawnSync(binary, ["--text", "-"], {input:"synt{grfg}\n", encoding:"utf8"});
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).results[0].answers[0].value, "flag{test}");
 });
 
-test("non-regular files, invalid UTF-8 and truncated JSON produce no answers", () => {
+isolated("non-regular files, invalid UTF-8 and truncated JSON produce no answers", () => {
   for (const [args, input] of [[["/dev/null"], ""], [["-"],Buffer.from([255])], [["-"],"{"]]) {
     const result = spawnSync(binary, args, {input});
     assert.equal(result.status, 2);
@@ -109,7 +113,7 @@ test("non-regular files, invalid UTF-8 and truncated JSON produce no answers", (
   }
 });
 
-test("the bundled text solver runs without permission to spawn a decoder", () => {
+isolated("the bundled text solver runs without permission to spawn a decoder", () => {
   const entry = fileURLToPath(new URL("../agent.mjs", import.meta.url));
   const fixture = fileURLToPath(new URL("../demo.json", import.meta.url));
   const r = spawnSync(process.execPath, [
@@ -119,7 +123,7 @@ test("the bundled text solver runs without permission to spawn a decoder", () =>
   assert.equal(JSON.parse(r.stdout).verified, 6);
 });
 
-test("strict bytes, padding and Unicode checks reject partially valid input", () => {
+isolated("strict bytes, padding and Unicode checks reject partially valid input", () => {
   const inputs = [
     Buffer.from("flag{good}").toString("base64").slice(0, -1),
     "102,108,97,103,123,321,125", "flag%7B%c0%af%7D", "flag\\u007b\\ud800\\u007d",
@@ -130,7 +134,7 @@ test("strict bytes, padding and Unicode checks reject partially valid input", ()
   }
 });
 
-test("named HTML entities, percent literals and URL-safe Base64 retain Unicode", () => {
+isolated("named HTML entities, percent literals and URL-safe Base64 retain Unicode", () => {
   const inputs = [
     "flag&lbrace;A&amp;B&rbrace;", "flag%7B75%🌟%7D",
     Buffer.from("flag{🌟}").toString("base64url"), "flag\\x7B\\xe4\\xbd\\xa0\\x7D",

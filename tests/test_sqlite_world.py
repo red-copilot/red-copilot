@@ -585,3 +585,17 @@ def test_integrity_reads_one_committed_revision_during_external_write(tmp_path, 
     assert report["ok"], report["issues"]
     assert report["revision"] == report["event_count"] == 1
     assert writer.revision == 2
+
+def test_replay_streams_events_without_materializing_the_event_list(tmp_path, monkeypatch):
+    store = SQLiteWorldRepository(tmp_path / "world.db")
+    store.upsert("entity", {"id": "a", "type": "test", "attributes": {"v": 1}})
+    store.upsert("entity", {"id": "b", "type": "test"})
+    store.remove("entity", "a")
+    expected = store.replay()
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("replay must not materialize events()")
+
+    monkeypatch.setattr(store, "events", fail)
+    assert store.replay() == expected
+    assert [event.object["id"] for event in store.iter_events()] == ["a", "b", "a"]

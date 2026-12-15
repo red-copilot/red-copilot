@@ -28,6 +28,7 @@ Python 适配层仅向子进程传递运行目录和临时目录设置，超时�
 - `evidence.mts` 按命题和引用复核裁决。基准任务的成功结论必须能追溯到成功评估。提交回执本身不足以支持该结论。
 - `replay.mts` 校验终止事件以及结果中的状态、成本、分数和提交次数。
 - `contract.mts` 定义事件和报告契约。输出使用 `harness/audit/v1`，只含摘要、计数和问题字段，不复述事件载荷。
+- 结果字段契约来自 `offline/contract.mts`：`success` 为数字、`score` 为非数值或非有限值、`status` 非字符串、`metrics` 非对象时报告 `invalid_result_field`（错误级，退出码 1），不做隐式类型转换。Python 旧版审计对同一契约返回相同的 `invalid_result_field`，且布尔值与数字不再互相视为相等。
 
 报告只说明本地输入之间的一致性。原始生产者身份及记录真实性需要独立验证。该工具无在线控制、提交或判分权限，不改变 Python 写入路径或 Hosted 驱动。
 
@@ -41,5 +42,9 @@ npm run check
 编辑 `.mts` 源文件后运行 `npm run build` 生成随包发布的 `engine.mjs`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs` 确认构建产物与仓库一致后提交。完整仓库还提供跨语言回归测试。
 
 ```sh
-python -m pytest tests/test_typescript_integrity.py tests/test_core_arena.py tests/test_audit.py
+python -m pytest tests/test_typescript_contract.py tests/test_typescript_integrity.py tests/test_core_arena.py tests/test_audit.py
 ```
+
+`tests/test_typescript_contract.py` 是跨语言一致性回归：同一份合法/非法结果分别交给 Python 旧版审计与 TypeScript 离线报告，要求两者接受或拒绝的字段、状态和退出码一致。
+
+当前 TypeScript 行覆盖率（`npm run test:coverage`，整体门槛 95%）：整体 95.24%，`integrity/audit.mts` 94.97%，`integrity/replay.mts` 100%，`integrity/accounting.mts` 100%，`integrity/evidence.mts` 97.27%。

@@ -400,6 +400,26 @@ function replay(rows, result, report) {
   return report;
 }
 
+// src/harness/offline/contract.mts
+function record(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function resultContractIssue(result) {
+  if (result.success != null && typeof result.success !== "boolean") {
+    return { field: "success", message: "Invalid success field" };
+  }
+  if (result.score != null && (typeof result.score !== "number" || !Number.isFinite(result.score))) {
+    return { field: "score", message: "Invalid score field" };
+  }
+  if (result.status != null && typeof result.status !== "string") {
+    return { field: "status", message: "Invalid status field" };
+  }
+  if (result.metrics != null && !record(result.metrics)) {
+    return { field: "metrics", message: "Invalid metrics object" };
+  }
+  return null;
+}
+
 // src/harness/integrity/audit.mts
 var names = ["result.json", "core.db", "core.db-wal"];
 function identity(info) {
@@ -410,9 +430,11 @@ function stat(path) {
 }
 var InputError = class extends Error {
   file;
-  constructor(file, code) {
+  field;
+  constructor(file, code, field = null) {
     super(code);
     this.file = file;
+    this.field = field;
   }
 };
 function terminalValue(key, value, context) {
@@ -466,6 +488,8 @@ function copyInputs(root, temp, report) {
         } catch {
           throw new InputError(name, "invalid_json_shape");
         }
+        const issue2 = resultContractIssue(result);
+        if (issue2 !== null) throw new InputError(name, "invalid_result_field", issue2.field);
         if (typeof result.run_id !== "string" || !result.run_id || result.run_id.length > 512) {
           throw new InputError(name, "run_id_missing");
         }
@@ -515,7 +539,10 @@ function auditDirectory(directory) {
       return issue(report, "audit_engine_failed", "core.db", null, "warning");
     }
   } catch (error) {
-    if (error instanceof InputError) return issue(report, error.message, error.file, null, "warning");
+    if (error instanceof InputError) {
+      const severity = error.message === "invalid_result_field" ? "error" : "warning";
+      return issue(report, error.message, error.file, error.field, severity);
+    }
     return issue(report, "input_read_error", "core.db", null, "warning");
   } finally {
     if (temp) rmSync(temp, { recursive: true, force: true });

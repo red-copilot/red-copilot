@@ -24,6 +24,15 @@ def _write_text_fsync(path: Path, data: str) -> None:
         os.fsync(handle.fileno())
 
 
+def _iter_event_lines(path: Path) -> Iterator[WorldEvent]:
+    """Parse one JSONL event per non-blank line without loading the file."""
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if text:
+                yield WorldEvent.model_validate_json(text)
+
+
 class SQLiteWorldRepository:
     """Transactional event-sourced WorldRepository backed by SQLite/WAL."""
 
@@ -192,12 +201,13 @@ class SQLiteWorldRepository:
             setattr(view, name, dict(getattr(snapshot, name)))
         return view
 
-    def events(
+    def iter_events(
         self,
         *,
         limit: int | None = None,
         after_sequence: int | None = None,
-    ) -> list[WorldEvent]:
+    ) -> Iterator[WorldEvent]:
+        """Yield events one at a time while the cursor stays inside one snapshot."""
         query = "SELECT payload_json FROM world_events"
         params: list[object] = []
         if after_sequence is not None:
@@ -208,8 +218,16 @@ class SQLiteWorldRepository:
             query += " LIMIT ?"
             params.append(limit)
         with self._connect() as connection:
-            rows = connection.execute(query, params).fetchall()
-        return [WorldEvent.model_validate_json(row["payload_json"]) for row in rows]
+            for row in connection.execute(query, params):
+                yield WorldEvent.model_validate_json(row["payload_json"])
+
+    def events(
+        self,
+        *,
+        limit: int | None = None,
+        after_sequence: int | None = None,
+    ) -> list[WorldEvent]:
+        return list(self.iter_events(limit=limit, after_sequence=after_sequence))
 
     def sequenced_events(
         self,
@@ -234,7 +252,8 @@ class SQLiteWorldRepository:
         ]
 
     def replay(self) -> WorldSnapshot:
-        return self._reducer.replay(self.events())
+        # Stream rows instead of materializing every event payload at once.
+        return self._reducer.replay(self.iter_events())
 
     def append(
         self,
@@ -393,17 +412,15 @@ class SQLiteWorldRepository:
         with self._lock:
             if self.revision != 0 or not self.export_event_path.is_file():
                 return
-            lines = [
-                line
-                for line in self.export_event_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
             # Validate the whole legacy file before touching the store so a
-            # malformed tail cannot leave a half-imported World. Appends are
-            # idempotent by event id, which also makes a cross-process retry
-            # safe even though the revision check is outside their transaction.
-            events = [WorldEvent.model_validate_json(line) for line in lines]
-            for event in events:
+            # malformed tail cannot leave a half-imported World. Both passes
+            # stream the file line by line so a large export is never loaded
+            # into memory as one list. Appends are idempotent by event id, which
+            # also makes a cross-process retry safe even though the revision
+            # check is outside their transaction.
+            for _ in _iter_event_lines(self.export_event_path):
+                pass
+            for event in _iter_event_lines(self.export_event_path):
                 self.append(event)
 
     def _write_exports(self) -> None:
@@ -416,21 +433,18 @@ class SQLiteWorldRepository:
                 self.snapshot_path.suffix + ".tmp"
             )
             try:
-                rows = connection.execute(
-                    "SELECT payload_json FROM world_events ORDER BY sequence"
-                ).fetchall()
-                events = [
-                    WorldEvent.model_validate_json(row["payload_json"])
-                    for row in rows
-                ]
                 snapshot = self._load_snapshot(connection)
 
                 # Make both files durable before publishing either one, then
                 # fsync the directory so the renames themselves survive a crash.
-                _write_text_fsync(
-                    temp_events,
-                    "".join(event.model_dump_json() + "\n" for event in events),
-                )
+                with open(temp_events, "w", encoding="utf-8") as events_file:
+                    for row in connection.execute(
+                        "SELECT payload_json FROM world_events ORDER BY sequence"
+                    ):
+                        event = WorldEvent.model_validate_json(row["payload_json"])
+                        events_file.write(event.model_dump_json() + "\n")
+                    events_file.flush()
+                    os.fsync(events_file.fileno())
                 _write_text_fsync(
                     temp_snapshot,
                     json.dumps(
@@ -488,15 +502,13 @@ class SQLiteWorldRepository:
                     issues.append("snapshot_mismatch")
         if self.export_event_path.exists():
             try:
-                exported_events = [
-                    WorldEvent.model_validate_json(line)
-                    for line in self.export_event_path.read_text(encoding="utf-8").splitlines()
-                    if line.strip()
-                ]
+                replayed_export = WorldSnapshot()
+                for event in _iter_event_lines(self.export_event_path):
+                    self._reducer.apply(replayed_export, event)
             except (OSError, ValueError):
                 issues.append("event_export_corrupt")
             else:
-                if self._reducer.replay(exported_events) != materialized:
+                if replayed_export != materialized:
                     issues.append("event_export_mismatch")
         return {
             "ok": not issues,

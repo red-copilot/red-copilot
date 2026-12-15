@@ -1,4 +1,5 @@
-import {closeSync, constants, fstatSync, lstatSync, openSync, readSync} from "node:fs";
+import {closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readSync} from "node:fs";
+import type {ReadStream} from "node:fs";
 import {ReportError} from "./metrics.mts";
 
 const maxBytes = 16 * 1024 * 1024;
@@ -26,4 +27,20 @@ export function readLocalText(path: string): string {
   } finally {
     closeSync(fd);
   }
+}
+
+
+/** Open a regular non-symlink input as a bounded stream without loading it all. */
+export function openLocalReadStream(path: string): ReadStream {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd, {bigint: true});
+    if (!info.isFile() || info.size > BigInt(maxBytes)) {
+      throw new ReportError("Expected a regular file of at most 16 MiB");
+    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return createReadStream(path, {fd, autoClose: true, highWaterMark: 64 * 1024});
 }

@@ -169,3 +169,42 @@ remaining Python callers before deleting `core.py`. The CI workflow update that
 adds Node setup and `npm run check` remains unpushed because the available PAT
 lacks workflow write scope; local `npm run typecheck`, `npm run build`, bundle
 diff checks and the TypeScript/Python test suites were run instead.
+
+
+### QA-04 follow-up · 2026-12-15 (offline contract and coverage)
+
+P0 offline-contract fix: one saved-result Schema now lives in
+`src/harness/offline/contract.mts` and is used by the TypeScript report,
+comparison and ledger-audit readers; Python's legacy audit (`audit.py`) applies
+the same field checks and strict boolean/numeric comparison. A numeric
+`"success": 1` is no longer treated as `True`: both languages report
+`invalid_result_field` (field `success`, error severity, exit 1/contradictory).
+Cross-language regression tests in `tests/test_typescript_contract.py` compare
+Python `audit_run` with the packaged TypeScript `report` entry on valid and
+malformed results, and `tests/test_typescript_integrity.py` checks the numeric
+success case on a core ledger.
+
+P2 data-processing fixes: CSV event exports are parsed as a stream with bounded
+file opening (`openLocalReadStream`) instead of reading the whole file; medians
+use average O(n) quickselect instead of sorting; World replay/import/export and
+integrity replay stream events (see WLD-03 follow-up, 16.285 -> 0.170 MiB traced
+peak, 98.96% lower). The build now also writes
+`src/harness/typescript-sources.json` (source and bundle hashes), checked by the
+Python suite.
+
+Coverage: added `tests/integrity/audit.test.mts` (9 end-to-end audit cases),
+expanded `tests/integrity/core.test.mts` accounting branches, added
+`tests/offline/units.test.mts`, `tests/hosted/http.test.mts`,
+`tests/hosted/worker.test.mts`, `tests/hosted/util.test.mts` and core edge
+tests. Measured with `npm run test:coverage` (Node built-in V8 coverage over the
+built `.mjs` modules, excluding `engine.mjs` and generated bundles): overall
+line coverage 95.24% (gate 95%), `integrity/audit.mts` 94.97% (target >=90%),
+`integrity/replay.mts` 100%, `integrity/accounting.mts` 100%,
+`integrity/evidence.mts` 97.27%, integrity total 97.88%. Python suite: 771
+passed, coverage 81.28% (floor 78%); `ruff check .` and the mypy gate clean.
+`npm run check` ran 170 TypeScript tests (155 passed; 15 namespace-isolation
+tests skip when unprivileged user/network namespaces are unavailable on the
+host); `npm run test:coverage` ran 157 tests with 2 isolation skips and passed
+the 95% line gate at 95.24%. The `.github` workflow update remains unpushed
+because the available PAT lacks workflow write scope; the local
+`ci/typescript-check` branch carries the workflow change.

@@ -17,18 +17,26 @@ import {
 } from "../../src/harness/core/events.mts";
 import type {NewEvent} from "../../src/harness/core/events.mts";
 import {
+  Amounts,
   Effects,
   InvalidTransition,
   intentDigest,
 } from "../../src/harness/core/effect.mts";
 import {EventLog} from "../../src/harness/core/log.mts";
+import {ValueError} from "../../src/harness/core/events.mts";
 import {
   VerdictAuthority,
   VerdictStatus,
+  claimFromPayload,
+  evidenceFromPayload,
+  observationFromPayload,
+  validateAuthority,
+  verdictAsPayload,
+  verdictFromPayload,
 } from "../../src/harness/core/evidence.mts";
 import {stopDecision} from "../../src/harness/core/law.mts";
 import {CoreLoop} from "../../src/harness/core/loop.mts";
-import {buildView} from "../../src/harness/core/view.mts";
+import {buildView, context, openUnknown, remainingFraction} from "../../src/harness/core/view.mts";
 
 function tempDir(t: {after(fn: () => void): void}): string {
   const dir = mkdtempSync(join(tmpdir(), "core-"));
@@ -367,4 +375,238 @@ test("core loop records claims, admits effects, closes on verdict and bounds con
   });
   assert.equal(wallLoop.decision(200).reason, "deadline_exceeded");
   wallLog.close();
+});
+
+test("event validation covers identifiers, canonical JSON and trust tiers", () => {
+  assert.equal(canonicalJson({z: [true, false, null, "t"], a: 1.5, "é": {}}),
+    '{"a":1.5,"z":[true,false,null,"t"],"é":{}}');
+  assert.throws(() => canonicalJson({x: Number.NaN}), /Out of range/);
+  assert.throws(() => canonicalJson({x: 1n}), /not JSON serializable/);
+  assert.equal(trustTier("lease.issued"), "control");
+  assert.equal(trustTier("hint.recorded"), "control");
+  assert.equal(trustTier("observation.recorded"), "observation");
+  assert.equal(trustTier("evidence.recorded"), "evidence");
+  assert.equal(trustTier("verdict.recorded"), "verdict");
+  assert.equal(trustTier("claim.recorded"), "claim");
+  assert.equal(trustTier("action.intent"), "claim");
+  for (const bad of [
+    {kind: "made.up", producer: "harness", run_id: "r", payload: {}},
+    {kind: "run.opened", producer: "", run_id: "r", payload: {}},
+    {kind: "run.opened", producer: "harness", run_id: "", payload: {}},
+    {kind: "run.opened", producer: "harness", run_id: "r", payload: []},
+    {kind: "run.opened", producer: "agent:x", run_id: "r", payload: {}},
+    {kind: "run.opened", producer: "harness", run_id: "r", payload: {}, attempt_id: ""},
+  ]) {
+    assert.throws(() => normalizeNewEvent(bad as never), Error);
+  }
+  const normalized = normalizeNewEvent({
+    kind: "run.opened", producer: "harness", run_id: "r", payload: {a: 1},
+    attempt_id: "a", causation_id: "c", correlation_id: "x", occurred_at: "now",
+  });
+  assert.equal(normalized.attempt_id, "a");
+  assert.equal(normalized.occurred_at, "now");
+  assert.equal(normalized.event_id, null);
+});
+
+test("evidence parsing, authority validation and plain-object observations", () => {
+  assert.deepEqual(claimFromPayload({claim_id: "c", producer: "p", text: "t"}), {
+    claim_id: "c", producer: "p", text: "t",
+  });
+  assert.deepEqual(claimFromPayload({}), {claim_id: "", producer: "", text: ""});
+  const observation = observationFromPayload({
+    observation_id: "o", producer: "p", kind: "k", payload: {x: 1},
+  });
+  assert.deepEqual(observation.payload, {x: 1});
+  assert.deepEqual(observationFromPayload({payload: 5}).payload, {value: 5});
+  assert.deepEqual(evidenceFromPayload({
+    evidence_id: "e", proposition: "p", observations: ["o"], producer: "h", supports: true,
+  }), {evidence_id: "e", proposition: "p", observations: ["o"], producer: "h", supports: true});
+  assert.deepEqual(evidenceFromPayload({observations: "bad"}).observations, []);
+  const verdict = verdictFromPayload({
+    verdict_id: "v", proposition: "p", status: "refuted", evidence: ["e"],
+    authority: "a", reason: "r",
+  });
+  assert.equal(verdict.status, "refuted");
+  assert.equal(verdictFromPayload({status: "bogus"}).status, "inconclusive");
+  assert.deepEqual(verdictAsPayload(verdict), {
+    verdict_id: "v", proposition: "p", status: "refuted", evidence: ["e"],
+    authority: "a", reason: "r",
+  });
+  assert.throws(() => new VerdictAuthority(""), ValueError);
+  assert.throws(() => new VerdictAuthority("a", []), ValueError);
+  assert.throws(() => validateAuthority("a", [1]), /producers must be strings/);
+  const authority = new VerdictAuthority("a", ["harness.verifier", "harness.verifier"]);
+  assert.equal(authority.producers.size, 1);
+  const obs = {observation_id: "o", producer: "harness.verifier", kind: "k", payload: {}};
+  const ev = {evidence_id: "e", proposition: "p", observations: ["o"],
+    producer: "harness.verifier", supports: true};
+  assert.equal(authority.decide("p", [ev], {"o": obs}).status, "verified");
+  assert.equal(authority.decide("q", [ev], {"o": obs}).reason, "no_evidence");
+  assert.equal(authority.decide("p", [{...ev, observations: []}], {"o": obs}).reason,
+    "evidence_without_observation");
+  assert.equal(authority.decide("p", [{...ev, observations: ["x"]}], {"o": obs}).reason,
+    "missing_observation:x");
+  assert.throws(() => authority.decide("p", [ev], {"o": {...obs, producer: "agent:1"}}),
+    TrustViolation);
+  assert.throws(() => authority.decide("", [ev], {"o": obs}), ValueError);
+  const contradiction = authority.decide("p", [ev, {...ev, evidence_id: "f", supports: false}],
+    {"o": obs});
+  assert.equal(contradiction.reason, "contradictory");
+  assert.equal(contradiction.status, "inconclusive");
+});
+
+test("loop covers invalid input, refusals, settle branches and hints", (t) => {
+  const dir = tempDir(t);
+  const log = new EventLog(join(dir, "core.db"), "run-1");
+  const effects = new Effects(log, {tokens: 10});
+  const loop = new CoreLoop({
+    log, effects, objective: "obj", max_consecutive_refusals: 2, started: 100,
+  });
+  loop.open(100);
+  const lease = loop.lease_id as string;
+  assert.equal(loop.ingest({type: "", data: {}}, 100).denial, null);
+  assert.equal(loop.ingest({type: "x", data: null}, 100).denial, null);
+  assert.equal(loop.ingest({type: "action.intent", data: {effect: ""}, event_id: "i0"}, 100).denial,
+    "invalid_intent");
+  assert.equal(loop.ingest({type: "action.intent", data: {effect: "shell", payload: []}, event_id: "i1"}, 100).denial,
+    "invalid_intent");
+  assert.equal(loop.ingest({type: "action.intent", data: {effect: "shell", requested: {"widgets": 1}}, event_id: "i2"}, 100).denial,
+    "invalid_intent");
+  loop.ingest({type: "model.usage", data: {tokens: -1}, event_id: "u1"}, 100);
+  loop.ingest({type: "provider.refusal", data: {}, event_id: "r1"}, 100);
+  assert.equal(loop.decision(100).reason, "within_bounds");
+  loop.ingest({type: "provider.refusal", data: {}, event_id: "r2"}, 100);
+  assert.equal(loop.decision(100).reason, "provider_refusal");
+  loop.ingest({type: "tool.result", data: {}, event_id: "t0"}, 100);
+  loop.ingest({type: "tool.result", data: {action_id: "missing"}, event_id: "t1"}, 100);
+  assert.equal(loop.decision(100).reason, "within_bounds");
+  const admission = effects.admit(lease, "shell", {
+    payload: {cmd: "x"}, requested: {tokens: 1}, now: 100,
+  });
+  const actionId = admission.action_id as string;
+  loop.ingest({type: "tool.result", data: {action_id: actionId, timed_out: true}, event_id: "t2"}, 100);
+  assert.equal(effects.action(actionId).state, "unknown");
+  const other = effects.admit(lease, "shell", {
+    payload: {cmd: "y"}, requested: {tokens: 1}, now: 100,
+  });
+  loop.ingest({type: "tool.result", data: {
+    action_id: other.action_id, error: "boom", severity: "unsafe",
+  }, event_id: "t3"}, 100);
+  assert.equal(loop.decision(100).reason, "unsafe_unknown");
+  loop.operatorHint("try this", "h1");
+  assert.throws(() => loop.operatorHint("", "h2"), ValueError);
+
+  loop.recordObservation("o", "harness.verifier", "kind", {x: 1});
+  loop.recordEvidence("e", "obj", ["o"], "harness.verifier", true);
+  const authority = new VerdictAuthority("harness.verifier");
+  const verdict = authority.decide("obj", [{
+    evidence_id: "e", proposition: "obj", observations: ["o"],
+    producer: "harness.verifier", supports: true,
+  }], new Map([["o", {observation_id: "o", producer: "harness.verifier", kind: "kind", payload: {x: 1}}]]));
+  assert.throws(() => loop.recordVerdict(verdict), TrustViolation);
+  assert.equal(loop.deliverPrepare().message.type, "core.context");
+  loop.deliverCommit(1);
+  assert.equal(loop.stats().delivered, 1);
+  assert.equal(loop.terminate("done").terminal_reason, "done");
+  assert.equal(loop.terminate("other").terminal_reason, "done");
+  assert.equal(loop.decision(1000).reason, "unsafe_unknown");
+  const cancelled = new CoreLoop({log, effects, started: 0});
+  assert.equal(cancelled.decision(0, true).reason, "cancelled");
+  log.close();
+});
+
+test("view rendering includes claims, observations, actions and truncation", (t) => {
+  const dir = tempDir(t);
+  const log = new EventLog(join(dir, "core.db"), "run-view");
+  const effects = new Effects(log, {tokens: 100});
+  const loop = new CoreLoop({log, effects, context_chars: 500, run_id: "run-view"});
+  loop.open(1);
+  loop.ingest({type: "claim", data: {text: "hello"}, event_id: "c1"}, 1);
+  loop.recordObservation("o1", "harness.verifier", "http", {status: 200});
+  loop.recordEvidence("e1", "p", ["o1"], "harness.verifier", true);
+  const view = buildView(log.records(), effects, "run-view");
+  assert.equal(view.claims.length, 1);
+  assert.equal(view.observations.length, 1);
+  assert.equal(view.evidence.length, 1);
+  assert.equal(view.actions.length, 0);
+  const text = (
+    // Use view.context through the loop's deliver interface.
+    loop.deliverPrepare().message.data["text"] as string
+  );
+  assert.match(text, /http/);
+  assert.match(text, /none recorded/);
+  assert.match(text, /sha256:/);
+  const context = buildView(log.records(), effects, "run-view");
+  assert.equal(context.claims[0]?.text.startsWith("sha256:"), true);
+  log.close();
+});
+
+test("view helpers render actions, verdict, remaining budget and unknown states", (t) => {
+  const dir = tempDir(t);
+  const log = new EventLog(join(dir, "core.db"), "view");
+  const effects = new Effects(log, {tokens: 10});
+  const loop = new CoreLoop({log, effects, authority: new VerdictAuthority("harness.verifier"),
+    objective: "p", started: 1});
+  loop.open(1);
+  const lease = effects.issueLease("a", {effects: ["shell"]});
+  const admission = effects.admit(lease.lease_id, "shell", {
+    payload: {cmd: "id"}, requested: {tokens: 4},
+  });
+  effects.markUnknown(admission.action_id as string, "lost", "unsafe");
+  loop.recordObservation("o", "harness.verifier", "k", {value: 1});
+  loop.recordEvidence("e", "p", ["o"], "harness.verifier", true);
+  const authority = new VerdictAuthority("harness.verifier");
+  loop.recordVerdict(authority.decide("p", [{
+    evidence_id: "e", proposition: "p", observations: ["o"],
+    producer: "harness.verifier", supports: true,
+  }], new Map([["o", {observation_id: "o", producer: "harness.verifier", kind: "k", payload: {value: 1}}]])));
+  const view = loop.view();
+  assert.equal(openUnknown(view).length, 1);
+  assert.equal(remainingFraction(view), 0.6);
+  const text = context(view, 8000);
+  assert.match(text, /severity=unsafe/);
+  assert.match(text, /## verdict/);
+  assert.match(text, /4 reserved/);
+  assert.equal(remainingFraction({...view, limits: new Amounts()}), 1);
+  log.close();
+});
+
+test("log supports read-only reads, paginated records and explicit verification", (t) => {
+  const dir = tempDir(t);
+  const path = join(dir, "core.db");
+  const log = new EventLog(path, "run-1");
+  log.append(claim("c1"));
+  log.append(claim("c2", "two"));
+  log.append(claim("c3", "three"));
+  assert.deepEqual(log.records({sinceSeq: 1, limit: 1}).map((e) => e.event_id), ["c2"]);
+  assert.equal(log.head()[0], 3);
+  log.verify(log.records());
+  log.close();
+  const readOnly = new EventLog(path, "run-1", true);
+  assert.equal(readOnly.records().length, 3);
+  assert.throws(() => readOnly.append(claim("c4")), Error);
+  readOnly.close();
+});
+
+test("effect rejects unknown leases, invalid severities and duplicate settlements", (t) => {
+  const dir = tempDir(t);
+  const log = new EventLog(join(dir, "core.db"), "r");
+  const effects = new Effects(log);
+  assert.equal(effects.admit("missing", "x", {now: 1}).reason, "unknown_lease");
+  assert.throws(() => effects.issueLease("a", {effects: []}), ValueError);
+  const lease = effects.issueLease("a", {effects: ["*"], now: 10});
+  assert.equal(lease.lease_id, "lease_a_10000");
+  assert.throws(() => effects.issueLease("a", {lease_id: lease.lease_id, now: 10}), InvalidTransition);
+  const admission = effects.admit(lease.lease_id, "x", {now: 10});
+  const id = admission.action_id as string;
+  assert.throws(() => effects.markUnknown(id, "x", "bad"), ValueError);
+  effects.markUnknown(id, "x");
+  assert.equal(effects.markUnknown(id, "y").state, "unknown");
+  assert.throws(() => effects.markDispatched(id), InvalidTransition);
+  assert.throws(() => effects.reconcile(id, "nope"), ValueError);
+  effects.reconcile(id, "applied", {tokens: 1});
+  assert.equal(effects.action(id).state, "reconciled");
+  effects.reconcile(id, "applied", {tokens: 99});
+  assert.equal(effects.charged.tokens, 1);
+  log.close();
 });

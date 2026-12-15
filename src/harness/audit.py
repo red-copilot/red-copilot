@@ -173,14 +173,32 @@ def _reject_json_constant(value: str) -> None:
 
 
 def _same(a: Any, b: Any) -> bool:
-    if (
-        isinstance(a, (int, float))
-        and not isinstance(a, bool)
-        and isinstance(b, (int, float))
-        and not isinstance(b, bool)
-    ):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return math.isclose(float(a), float(b), rel_tol=1e-9, abs_tol=1e-9)
     return a == b
+
+
+def _result_contract_issue(result: dict[str, Any]) -> str | None:
+    """Same saved-result field contract as the TypeScript offline schema."""
+    success = result.get("success")
+    if success is not None and not isinstance(success, bool):
+        return "success"
+    score = result.get("score")
+    if score is not None and (
+        isinstance(score, bool)
+        or not isinstance(score, (int, float))
+        or not math.isfinite(float(score))
+    ):
+        return "score"
+    status = result.get("status")
+    if status is not None and not isinstance(status, str):
+        return "status"
+    metrics = result.get("metrics")
+    if metrics is not None and not isinstance(metrics, dict):
+        return "metrics"
+    return None
 
 
 def _read_evidence_artifact(root: Path, reference: str) -> bytes:
@@ -547,6 +565,15 @@ def audit_run(run_dir: str | Path) -> AuditReport:
                 "warning",
                 "result.json",
                 field="schema_version",
+            )
+        invalid_field = _result_contract_issue(result)
+        if invalid_field is not None:
+            _add(
+                issues,
+                "invalid_result_field",
+                "error",
+                "result.json",
+                field=invalid_field,
             )
         if not terminal:
             _add(issues, "terminal_event_missing", "warning", "trace.jsonl")

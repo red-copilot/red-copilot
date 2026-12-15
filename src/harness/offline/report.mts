@@ -1,8 +1,10 @@
 import {lstatSync} from "node:fs";
 import {join, resolve} from "node:path";
 import {readLocalText} from "./files.mts";
-import {projectResult, record, ReportError, TEXT_MEASUREMENT} from "./metrics.mts";
-import type {Fields, Projection} from "./metrics.mts";
+import {projectResult} from "./metrics.mts";
+import {record, ReportError, TEXT_MEASUREMENT} from "./contract.mts";
+import type {Fields} from "./contract.mts";
+import type {Projection} from "./metrics.mts";
 
 export function readResult(directory: string) {
   const root = resolve(directory);

@@ -52,3 +52,14 @@ Source: [the 2026-10 frontier audit](../frontier-audit-2026-10.md), defects D3/D
 
 **Non-goals:** full causal simulator, mandatory graph planner, vector database without measured value.
 
+
+### WLD-03 follow-up · 2026-12-15
+
+`SQLiteWorldRepository.replay()` now streams events through `iter_events()` instead of
+materializing the full event list. Legacy JSONL import (two validation/append passes), export
+writing and `integrity_check()` event-export replay also stream line by line, and the reducer
+accepts any `Iterable`. Measured with 10,000 events over 100 state objects in three paired
+runs: old full-list replay peaked at 16.285 MiB traced allocation; streaming replay peaked at
+0.170 MiB (98.96% lower), with identical final `WorldSnapshot`. Evidence:
+`tests/test_sqlite_world.py::test_replay_streams_events_without_materializing_the_event_list`
+plus the existing transaction/reopen/replay/integrity tests.

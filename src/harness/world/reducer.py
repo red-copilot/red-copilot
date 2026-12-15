@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from .models import (
     KIND_COLLECTIONS,
     ActionRecord,
@@ -63,7 +65,7 @@ class WorldReducer:
         snapshot.revision += 1
         return snapshot
 
-    def replay(self, events: list[WorldEvent]) -> WorldSnapshot:
+    def replay(self, events: Iterable[WorldEvent]) -> WorldSnapshot:
         snapshot = WorldSnapshot()
         for event in events:
             self.apply(snapshot, event)

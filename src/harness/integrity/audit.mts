@@ -9,6 +9,7 @@ import {digest} from "./ledger.mts";
 import {fields, InvalidLedger, issue, MAX_BYTES, MAX_EVENTS, reportFor} from "./contract.mts";
 import type {Artifact, Fields, Report} from "./contract.mts";
 import {replay} from "./replay.mts";
+import {resultContractIssue} from "../offline/contract.mts";
 
 const names: readonly Artifact[] = ["result.json", "core.db", "core.db-wal"];
 
@@ -22,9 +23,11 @@ function stat(path: string) {
 
 class InputError extends Error {
   file: Artifact;
-  constructor(file: Artifact, code: string) {
+  field: string | null;
+  constructor(file: Artifact, code: string, field: string | null = null) {
     super(code);
     this.file = file;
+    this.field = field;
   }
 }
 
@@ -79,6 +82,8 @@ function copyInputs(root: string, temp: string, report: Report): Fields {
         }
         try { result = fields(decoded); }
         catch { throw new InputError(name, "invalid_json_shape"); }
+        const issue = resultContractIssue(result);
+        if (issue !== null) throw new InputError(name, "invalid_result_field", issue.field);
         if (typeof result.run_id !== "string" || !result.run_id || result.run_id.length > 512) {
           throw new InputError(name, "run_id_missing");
         }
@@ -134,7 +139,10 @@ export function auditDirectory(directory: string): Report {
       return issue(report, "audit_engine_failed", "core.db", null, "warning");
     }
   } catch (error) {
-    if (error instanceof InputError) return issue(report, error.message, error.file, null, "warning");
+    if (error instanceof InputError) {
+      const severity = error.message === "invalid_result_field" ? "error" : "warning";
+      return issue(report, error.message, error.file, error.field, severity);
+    }
     return issue(report, "input_read_error", "core.db", null, "warning");
   } finally {
     if (temp) rmSync(temp, {recursive:true, force:true});

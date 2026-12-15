@@ -1,13 +1,15 @@
 /** A projection of saved measurements. Nothing here issues a verdict. */
-export const TEXT_MEASUREMENT = "harness/offline-ctf/v1";
-export type Fields = Record<string, unknown>;
-type SavedResult = Fields & {run_id:string; metrics?:Fields | null};
+import {
+  ReportError,
+  id,
+  record,
+  TEXT_MEASUREMENT,
+  validateResultContract,
+} from "./contract.mts";
+import type {Fields, SavedResult} from "./contract.mts";
 
-export function record(value: unknown): value is Fields {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
-
-export class ReportError extends Error {}
+export {ReportError, TEXT_MEASUREMENT, resultContractIssue, validateResultContract} from "./contract.mts";
+export type {Fields, SavedResult} from "./contract.mts";
 
 function metric(value: unknown, kind: "count" | "measurement" = "count"): number | null {
   if (value == null) return null;
@@ -18,28 +20,9 @@ function metric(value: unknown, kind: "count" | "measurement" = "count"): number
   return value;
 }
 
-function id(value: unknown) {
-  if (typeof value !== "string" || !value.trim() || value.length > 512 || /\p{C}/u.test(value)) {
-    throw new ReportError("Missing or invalid run or task identity");
-  }
-  return value;
-}
-
-function validateResult(result: unknown): asserts result is SavedResult {
-  if (!record(result)) throw new ReportError("Expected a saved run");
-  id(result.run_id);
-  const version = result.schema_version;
-  if (version != null && version !== TEXT_MEASUREMENT &&
-      version !== "harness/result/v1" && version !== "harness/result/v2") {
-    throw new ReportError("Unsupported result version");
-  }
-  if (result.metrics != null && !record(result.metrics)) throw new ReportError("Invalid metrics object");
-}
-
 function summarize(result: SavedResult) {
   const m = result.metrics ?? {};
   const success = result.success ?? null;
-  if (success !== null && typeof success !== "boolean") throw new ReportError("Invalid success field");
   if (result.schema_version === TEXT_MEASUREMENT) {
     const total = metric(result.total), verified = metric(result.verified);
     if (!total || total > 16 || verified === null || verified > total ||
@@ -104,7 +87,7 @@ function identity(result: Fields) {
 
 /** All renderers consume the same validated projection, including --full. */
 export function projectResult(result: unknown) {
-  validateResult(result);
+  validateResultContract(result);
   return {result, task:identity(result), summary:summarize(result)};
 }
 

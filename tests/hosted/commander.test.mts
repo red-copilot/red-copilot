@@ -262,3 +262,29 @@ test("callModel rejects malformed and empty completions", async (t) => {
     (error: unknown) => error instanceof CommanderError && error.message.includes("no content"),
   );
 });
+
+test("parsePlan rejects malformed families and reorder handles empty codes", () => {
+  assert.equal(
+    parsePlan('{"families":[{"name":"x","tactics":"y","codes":[1]}],"priority":[]}', new Set(["c1"])),
+    null,
+  );
+  assert.equal(
+    parsePlan('{"families":[{"name":"x","tactics":"y","codes":"c1"}],"priority":[]}', new Set(["c1"])),
+    null,
+  );
+  const plan = parsePlan(
+    JSON.stringify({
+      families: [{name: "  ", tactics: "x", codes: ["c1"]}],
+      priority: ["c1", "c1", "missing"],
+    }),
+    new Set(["c1"]),
+  );
+  assert.ok(plan !== null);
+  assert.deepEqual(plan.families, []);
+  assert.deepEqual(plan.priority, ["c1"]);
+  const entries = [{code: ""}, {code: "c1"}, {code: "c1"}, {code: "c2"}];
+  assert.deepEqual(
+    reorderEntries(entries, ["c2"]).map((entry) => entry["code"]),
+    ["c2", "c1"],
+  );
+});

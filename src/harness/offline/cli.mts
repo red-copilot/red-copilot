@@ -1,7 +1,8 @@
 import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {summarizeExport} from "./events.mts";
-import {compare, ReportError} from "./metrics.mts";
+import {compare} from "./metrics.mts";
+import {ReportError} from "./contract.mts";
 import {fullReport, readResult} from "./report.mts";
 
 const usage = `Usage: npm start -- COMMAND [ARGS]
@@ -15,7 +16,7 @@ function* results(paths: string[]) {
   for (const path of paths) yield readResult(path);
 }
 
-function main([command, ...args]: string[]): number {
+async function main([command, ...args]: string[]): Promise<number> {
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(usage + "\n");
     return 0;
@@ -37,7 +38,7 @@ function main([command, ...args]: string[]): number {
     return 0;
   }
   let output;
-  if (command === "events" && args.length === 1) output = summarizeExport(args[0]!);
+  if (command === "events" && args.length === 1) output = await summarizeExport(args[0]!);
   else if (command === "report" && args.length === 1) output = readResult(args[0]!).summary;
   else if (command === "compare" && args.length >= 2 && args.length <= 32) output = compare(results(args));
   else throw new ReportError(usage);
@@ -46,7 +47,7 @@ function main([command, ...args]: string[]): number {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
   process.stderr.write(message + "\n");

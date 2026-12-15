@@ -131,3 +131,14 @@ def test_adapter_rejects_bad_reply(tmp_path: Path, mode: str, monkeypatch):
     report = audit.audit_run(tmp_path)
     assert report.status == "incomplete"
     assert report.issues[0].code == "audit_engine_failed"
+
+
+def test_contract_rejects_numeric_success_for_core_ledger(tmp_path: Path):
+    result = _fixture(tmp_path)
+    result["success"] = 1
+    (tmp_path / "result.json").write_text(json.dumps(result))
+    report = audit.audit_run(tmp_path)
+    assert report.status == "contradictory"
+    assert [(item.code, item.field) for item in report.issues] == [
+        ("invalid_result_field", "success")
+    ]

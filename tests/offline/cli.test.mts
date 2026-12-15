@@ -6,12 +6,14 @@ import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 
 const cli = resolve("src/harness/offline/engine.mjs");
+const canIsolate = spawnSync("/usr/bin/unshare", ["-Ur", "true"], {encoding:"utf8"}).status === 0;
+const isolationSkip = {skip: canIsolate ? false : "unprivileged user/network namespaces unavailable"};
 function run(...args: string[]) {
   return spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", cli, ...args],
     {encoding:"utf8", timeout:10000, env:{}, input:"synt{grfg}\n"});
 }
 
-test("the root CLI routes text through the network-isolated launcher", () => {
+test("the root CLI routes text through the network-isolated launcher", isolationSkip, () => {
   const r = run("solve", "--text", "-");
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).results[0].answers[0].value, "flag{test}");
@@ -97,7 +99,9 @@ test("malformed reports fail closed without printing file contents", t => {
   reject();
   for (const data of ["private-note", "[]", '{"run_id":"r","metrics":{"total_tokens":false}}',
     '{"run_id":"r","metrics":{"cost_usd":1e999}}', '{"run_id":"r","metrics":{"duration_ms":-1}}',
-    '{"run_id":"r","success":"yes"}', '{"metrics":{}}', '{"run_id":"r","metrics":[]}']) {
+    '{"run_id":"r","success":"yes"}', '{"run_id":"r","success":1}',
+    '{"run_id":"r","score":"1"}', '{"run_id":"r","status":1}',
+    '{"metrics":{}}', '{"run_id":"r","metrics":[]}']) {
     writeFileSync(path, data);
     reject();
   }
@@ -109,7 +113,7 @@ test("malformed reports fail closed without printing file contents", t => {
   reject();
 });
 
-test("three isolated measurements feed comparison without persisting puzzle answers", t => {
+test("three isolated measurements feed comparison without persisting puzzle answers", isolationSkip, t => {
   const root = mkdtempSync(join(tmpdir(), "offline-"));
   t.after(() => rmSync(root, {recursive:true, force:true}));
   const dirs = ["a", "b", "c"].map(name => {
@@ -148,7 +152,8 @@ test("full and summary reports apply the same checks to measurements and run ide
   const root = mkdtempSync(join(tmpdir(), "offline-"));
   t.after(() => rmSync(root, {recursive:true, force:true}));
   for (const invalid of [
-    {success:"true"}, {schema_version:"harness/result/v99", task_id:"same"},
+    {success:"true"}, {success:1}, {score:"1"}, {status:1},
+    {schema_version:"harness/result/v99", task_id:"same"},
     {task_id:"one", case_id:"two", metrics:{total_tokens:10}},
     {metrics:{first_submission_ms:-1}}, {metrics:{submitted_at_fraction:2}},
     {metrics:{submissions_attempted:0, first_submission_ms:25}},

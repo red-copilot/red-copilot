@@ -4,6 +4,14 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// node_modules/csv-parse/lib/index.js
+import { Transform } from "stream";
+
+// node_modules/csv-parse/lib/utils/is_object.js
+var is_object = function(obj) {
+  return typeof obj === "object" && obj !== null && !Array.isArray(obj);
+};
+
 // node_modules/csv-parse/lib/api/CsvError.js
 var CsvError = class _CsvError extends Error {
   constructor(code, message, options, ...contexts) {
@@ -20,11 +28,6 @@ var CsvError = class _CsvError extends Error {
       }
     }
   }
-};
-
-// node_modules/csv-parse/lib/utils/is_object.js
-var is_object = function(obj) {
-  return typeof obj === "object" && obj !== null && !Array.isArray(obj);
 };
 
 // node_modules/csv-parse/lib/api/normalize_columns_array.js
@@ -1475,42 +1478,131 @@ var transform = function(original_options = {}) {
   };
 };
 
-// node_modules/csv-parse/lib/sync.js
-var parse = function(data, opts = {}) {
-  if (typeof data === "string") {
-    data = Buffer.from(data);
+// node_modules/csv-parse/lib/index.js
+var Parser = class extends Transform {
+  constructor(opts = {}) {
+    super({ ...{ readableObjectMode: true }, ...opts, encoding: null });
+    this.api = transform({
+      on_skip: (err, chunk) => {
+        this.emit("skip", err, chunk);
+      },
+      ...opts
+    });
+    this.state = this.api.state;
+    this.options = this.api.options;
+    this.info = this.api.info;
   }
-  const records = opts && opts.objname ? {} : [];
-  const parser = transform(opts);
-  const push = (record2) => {
-    if (parser.options.objname === void 0) records.push(record2);
-    else {
-      records[record2[0]] = record2[1];
+  // Implementation of `Transform._transform`
+  _transform(buf, _, callback) {
+    if (this.state.stop === true) {
+      return;
     }
-  };
-  const close = () => {
-  };
-  const error = parser.parse(data, true, push, close);
-  if (error !== void 0) throw error;
-  return records;
+    const err = this.api.parse(
+      buf,
+      false,
+      (record2) => {
+        this.push(record2);
+      },
+      () => {
+        this.push(null);
+        this.end();
+        this.on("end", this.destroy);
+      }
+    );
+    if (err !== void 0) {
+      this.state.stop = true;
+    }
+    callback(err);
+  }
+  // Implementation of `Transform._flush`
+  _flush(callback) {
+    if (this.state.stop === true) {
+      return;
+    }
+    const err = this.api.parse(
+      void 0,
+      true,
+      (record2) => {
+        this.push(record2);
+      },
+      () => {
+        this.push(null);
+        this.on("end", this.destroy);
+      }
+    );
+    callback(err);
+  }
 };
+var parse = function() {
+  let data, options, callback;
+  for (const i in arguments) {
+    const argument = arguments[i];
+    const type = typeof argument;
+    if (data === void 0 && (typeof argument === "string" || Buffer.isBuffer(argument))) {
+      data = argument;
+    } else if (options === void 0 && is_object(argument)) {
+      options = argument;
+    } else if (callback === void 0 && type === "function") {
+      callback = argument;
+    } else {
+      throw new CsvError(
+        "CSV_INVALID_ARGUMENT",
+        ["Invalid argument:", `got ${JSON.stringify(argument)} at index ${i}`],
+        options || {}
+      );
+    }
+  }
+  const parser = new Parser(options);
+  if (callback) {
+    const records = options === void 0 || options.objname === void 0 ? [] : {};
+    parser.on("readable", function() {
+      let record2;
+      while ((record2 = this.read()) !== null) {
+        if (options === void 0 || options.objname === void 0) {
+          records.push(record2);
+        } else {
+          records[record2[0]] = record2[1];
+        }
+      }
+    });
+    parser.on("error", function(err) {
+      callback(err, void 0, parser.api.__infoDataSet());
+    });
+    parser.on("end", function() {
+      callback(void 0, records, parser.api.__infoDataSet());
+    });
+  }
+  if (data !== void 0) {
+    const writer = function() {
+      parser.write(data);
+      parser.end();
+    };
+    if (typeof setImmediate === "function") {
+      setImmediate(writer);
+    } else {
+      setTimeout(writer, 0);
+    }
+  }
+  return parser;
+};
+
+// src/harness/offline/events.mts
+import { pipeline } from "node:stream/promises";
 
 // src/harness/offline/files.mts
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 
-// src/harness/offline/metrics.mts
+// src/harness/offline/contract.mts
 var TEXT_MEASUREMENT = "harness/offline-ctf/v1";
-function record(value) {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+var RESULT_VERSIONS = [
+  "harness/result/v1",
+  "harness/result/v2",
+  TEXT_MEASUREMENT
+];
 var ReportError = class extends Error {
 };
-function metric(value, kind = "count") {
-  if (value == null) return null;
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER || kind === "count" && !Number.isInteger(value)) {
-    throw new ReportError("Invalid numeric metric");
-  }
-  return value;
+function record(value) {
+  return !!value && typeof value === "object" && !Array.isArray(value);
 }
 function id(value) {
   if (typeof value !== "string" || !value.trim() || value.length > 512 || new RegExp("\\p{C}", "u").test(value)) {
@@ -1518,19 +1610,43 @@ function id(value) {
   }
   return value;
 }
-function validateResult(result) {
+function resultContractIssue(result) {
+  if (result.success != null && typeof result.success !== "boolean") {
+    return { field: "success", message: "Invalid success field" };
+  }
+  if (result.score != null && (typeof result.score !== "number" || !Number.isFinite(result.score))) {
+    return { field: "score", message: "Invalid score field" };
+  }
+  if (result.status != null && typeof result.status !== "string") {
+    return { field: "status", message: "Invalid status field" };
+  }
+  if (result.metrics != null && !record(result.metrics)) {
+    return { field: "metrics", message: "Invalid metrics object" };
+  }
+  return null;
+}
+function validateResultContract(result) {
   if (!record(result)) throw new ReportError("Expected a saved run");
   id(result.run_id);
   const version = result.schema_version;
-  if (version != null && version !== TEXT_MEASUREMENT && version !== "harness/result/v1" && version !== "harness/result/v2") {
+  if (version != null && !RESULT_VERSIONS.includes(version)) {
     throw new ReportError("Unsupported result version");
   }
-  if (result.metrics != null && !record(result.metrics)) throw new ReportError("Invalid metrics object");
+  const issue = resultContractIssue(result);
+  if (issue !== null) throw new ReportError(issue.message);
+}
+
+// src/harness/offline/metrics.mts
+function metric(value, kind = "count") {
+  if (value == null) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > Number.MAX_SAFE_INTEGER || kind === "count" && !Number.isInteger(value)) {
+    throw new ReportError("Invalid numeric metric");
+  }
+  return value;
 }
 function summarize(result) {
   const m = result.metrics ?? {};
   const success = result.success ?? null;
-  if (success !== null && typeof success !== "boolean") throw new ReportError("Invalid success field");
   if (result.schema_version === TEXT_MEASUREMENT) {
     const total = metric(result.total), verified = metric(result.verified);
     if (!total || total > 16 || verified === null || verified > total || success === true !== (verified === total)) {
@@ -1589,7 +1705,7 @@ function identity(result) {
   return null;
 }
 function projectResult(result) {
-  validateResult(result);
+  validateResultContract(result);
   return { result, task: identity(result), summary: summarize(result) };
 }
 function distribution(values) {
@@ -1658,6 +1774,19 @@ function readLocalText(path) {
     closeSync(fd);
   }
 }
+function openLocalReadStream(path) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    if (!info.isFile() || info.size > BigInt(maxBytes)) {
+      throw new ReportError("Expected a regular file of at most 16 MiB");
+    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+  return createReadStream(path, { fd, autoClose: true, highWaterMark: 64 * 1024 });
+}
 
 // src/harness/offline/events.mts
 var columns = ["\u65F6\u95F4", "\u4E8B\u4EF6\u7C7B\u578B", "\u5173\u8054\u9898\u76EE", "\u9898\u76EE\u7F16\u7801", "\u9644\u52A0\u4FE1\u606F"];
@@ -1672,12 +1801,40 @@ function seconds(value) {
   if (!Number.isFinite(ms) || new Date(ms).toISOString() !== iso) invalid();
   return ms / 1e3;
 }
-function medianSorted(values) {
-  if (!values.length) return null;
-  const mid = Math.floor(values.length / 2);
-  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+function select(values, index) {
+  let left = 0;
+  let right = values.length - 1;
+  while (left < right) {
+    const pivot = values[left + right >> 1];
+    let low = left;
+    let high = right;
+    while (low <= high) {
+      while (values[low] < pivot) low++;
+      while (values[high] > pivot) high--;
+      if (low <= high) {
+        const swap = values[low];
+        values[low] = values[high];
+        values[high] = swap;
+        low++;
+        high--;
+      }
+    }
+    if (index <= high) right = high;
+    else if (index >= low) left = low;
+    else break;
+  }
+  return values[index];
 }
-function summarizeExport(path) {
+function median(values) {
+  if (!values.length) return null;
+  const copy = [...values];
+  const mid = Math.floor(copy.length / 2);
+  if (copy.length % 2) return select(copy, mid);
+  const lower = select(copy, mid - 1);
+  const upper = select(copy, mid);
+  return (lower + upper) / 2;
+}
+async function summarizeExport(path) {
   const subjects = /* @__PURE__ */ new Map();
   const durations = [], gaps = [];
   let records = 0, starts = 0, scoreEvents = 0, failedAnswers = 0, otherEvents = 0;
@@ -1742,7 +1899,8 @@ function summarizeExport(path) {
     }
   }
   try {
-    parse(readLocalText(path), {
+    const parser = parse({
+      bom: true,
       skip_empty_lines: true,
       max_record_size: 64 * 1024,
       cast(value, context) {
@@ -1754,13 +1912,12 @@ function summarizeExport(path) {
         return null;
       }
     });
+    await pipeline(openLocalReadStream(path), parser);
   } catch (error) {
     if (error instanceof ReportError) throw error;
     invalid();
   }
   if (records === 0) invalid();
-  durations.sort((a, b) => a - b);
-  gaps.sort((a, b) => a - b);
   const all = [...subjects.values()];
   const noScore = all.filter((x) => !x.scored);
   const maxima = noScore.flatMap((x) => x.longest === null ? [] : [x.longest]);
@@ -1783,8 +1940,8 @@ function summarizeExport(path) {
     failed_answer_events: failedAnswers,
     other_events: otherEvents,
     duration: {
-      median_seconds: medianSorted(durations),
-      max_seconds: durations.at(-1) ?? null,
+      median_seconds: median(durations),
+      max_seconds: durations.length ? durations.reduce((a, b) => a > b ? a : b) : null,
       exactly_600s: durations.filter((d) => d === 600).length,
       within_600_plus_minus_30s: durations.filter((d) => Math.abs(d - 600) <= 30).length,
       above_630s: durations.filter((d) => d > 630).length
@@ -1792,7 +1949,7 @@ function summarizeExport(path) {
     restarts: {
       count: gaps.length,
       subjects_restarted: all.filter((x) => x.starts > 1).length,
-      median_gap_seconds: medianSorted(gaps),
+      median_gap_seconds: median(gaps),
       within_30s: gaps.filter((g) => g <= 30).length,
       subjects_with_short_gap: all.filter((x) => x.shortGap).length
     },
@@ -1880,7 +2037,7 @@ var usage = `Usage: npm start -- COMMAND [ARGS]
 function* results(paths) {
   for (const path of paths) yield readResult(path);
 }
-function main([command, ...args]) {
+async function main([command, ...args]) {
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(usage + "\n");
     return 0;
@@ -1901,7 +2058,7 @@ function main([command, ...args]) {
     return 0;
   }
   let output;
-  if (command === "events" && args.length === 1) output = summarizeExport(args[0]);
+  if (command === "events" && args.length === 1) output = await summarizeExport(args[0]);
   else if (command === "report" && args.length === 1) output = readResult(args[0]).summary;
   else if (command === "compare" && args.length >= 2 && args.length <= 32) output = compare(results(args));
   else throw new ReportError(usage);
@@ -1909,7 +2066,7 @@ function main([command, ...args]) {
   return 0;
 }
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   const message = error instanceof ReportError ? error.message : "Could not read a valid result.json";
   process.stderr.write(message + "\n");

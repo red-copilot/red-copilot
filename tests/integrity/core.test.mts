@@ -121,3 +121,67 @@ test("conflicting votes require an inconclusive verdict", () => {
   book.accept(decision("inconclusive", ["yes", "no"], "contradictory"));
   assert.equal(book.finish().score, 0);
 });
+
+test("accounting covers dispatch, unknown, reconcile and unlinked debits", () => {
+  const book = new Accounting();
+  const ev = (kind: Kind, payload: Fields, id = "evt", cause: string | null = null): LedgerEvent =>
+    ({kind, payload, producer: authority, id, cause});
+  book.accept(ev("claim.recorded", {agent_type: "model.usage"}, "usage"));
+  book.accept(ev("lease.issued", {lease_id: "L"}));
+  assert.throws(() => book.accept(ev("lease.issued", {lease_id: "L"})), InvalidLedger);
+  assert.throws(
+    () => book.accept(ev("action.admitted", {action_id: "a", lease_id: "missing", reserved: {}})),
+    InvalidLedger,
+  );
+  book.accept(ev("action.admitted", {action_id: "a", lease_id: "L", reserved: {tokens: 4}}));
+  book.accept(ev("budget.reserved", {action_id: "a", amounts: {tokens: 4}}));
+  assert.throws(
+    () => book.accept(ev("action.admitted", {action_id: "a", lease_id: "L", reserved: {}})),
+    InvalidLedger,
+  );
+  book.accept(ev("action.dispatched", {action_id: "a"}));
+  assert.throws(() => book.accept(ev("action.dispatched", {action_id: "a"})), InvalidLedger);
+  assert.throws(
+    () => book.accept(ev("action.unknown", {action_id: "a", severity: "weird"})),
+    InvalidLedger,
+  );
+  book.accept(ev("action.unknown", {action_id: "a", severity: "benign"}));
+  assert.throws(
+    () => book.accept(ev("action.reconciled", {action_id: "a", outcome: "nope"})),
+    InvalidLedger,
+  );
+  assert.throws(
+    () => book.accept(ev("action.settled", {action_id: "a", actual: {}})),
+    InvalidLedger,
+  );
+  book.accept(ev("action.reconciled", {action_id: "a", outcome: "not_applied"}));
+  book.accept(ev("budget.released", {action_id: "a", amounts: {tokens: 4}}));
+  assert.throws(
+    () => book.accept(ev("action.reconciled", {action_id: "a", outcome: "not_applied"})),
+    InvalidLedger,
+  );
+  assert.throws(
+    () => book.accept(ev("budget.charged", {action_id: "a", amounts: {tokens: 1}})),
+    InvalidLedger,
+  );
+  assert.throws(
+    () => book.accept(ev("budget.charged", {action_id: null, amounts: {tokens: 1}}, "d0", "missing")),
+    InvalidLedger,
+  );
+  book.accept(ev("budget.charged", {action_id: null, amounts: {tokens: 1}}, "d1", null));
+  book.accept(ev("budget.charged", {action_id: null, amounts: {tokens: 2}}, "d2", "usage"));
+  assert.throws(
+    () => book.accept(ev("budget.charged", {action_id: null, amounts: {tokens: 2}}, "d3", "usage")),
+    InvalidLedger,
+  );
+  assert.equal(book.finish().tokens, 3);
+
+  const pending = new Accounting();
+  pending.accept(ev("lease.issued", {lease_id: "L"}));
+  pending.accept(ev("action.admitted", {action_id: "a", lease_id: "L", reserved: {tokens: 1}}));
+  assert.throws(() => pending.finish(), InvalidLedger);
+  assert.throws(
+    () => pending.accept(ev("budget.released", {action_id: "a", amounts: {tokens: 1}})),
+    InvalidLedger,
+  );
+});

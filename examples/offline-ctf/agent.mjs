@@ -4,7 +4,7 @@
 import { createHash as createHash2, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
-// src/harness/offline/metrics.mts
+// src/harness/offline/contract.mts
 var TEXT_MEASUREMENT = "harness/offline-ctf/v1";
 
 // src/harness/offline/ctf/input.mts
@@ -12,26 +12,26 @@ import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 function requireValid(ok, message) {
   if (!ok) throw new Error(message);
 }
-function record(value, keys) {
+function record2(value, keys) {
   requireValid(value && typeof value === "object" && !Array.isArray(value), "\u9700\u8981 JSON \u5BF9\u8C61");
   requireValid(Object.keys(value).every((k) => keys.includes(k)), "\u9898\u5305\u5305\u542B\u4E0D\u652F\u6301\u7684\u5B57\u6BB5");
   return value;
 }
 function parsePuzzles(raw) {
-  const batch = record(JSON.parse(raw), ["version", "challenges"]);
+  const batch = record2(JSON.parse(raw), ["version", "challenges"]);
   requireValid(batch.version === 1, "\u4EC5\u652F\u6301\u7248\u672C 1");
   const items = batch.challenges;
   requireValid(Array.isArray(items) && items.length > 0 && items.length <= 16, "\u9898\u6570\u987B\u4E3A 1 \u5230 16");
   const used = /* @__PURE__ */ new Set();
   return items.map((item) => {
-    const { id, text, prefix, answerSha256 } = record(item, ["id", "text", "prefix", "answerSha256"]);
+    const { id: id2, text, prefix, answerSha256 } = record2(item, ["id", "text", "prefix", "answerSha256"]);
     requireValid(
-      typeof id === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(id) && !used.has(id),
+      typeof id2 === "string" && /^[a-zA-Z0-9_-]{1,48}$/.test(id2) && !used.has(id2),
       "\u9898\u53F7\u65E0\u6548\u6216\u91CD\u590D"
     );
-    used.add(id);
+    used.add(id2);
     requireValid(typeof text === "string" && text.trim() && Buffer.byteLength(text) <= 4096 && !/[\uD800-\uDFFF]/u.test(text), "\u9898\u9762\u987B\u4E3A 1 \u5230 4096 \u5B57\u8282\u7684\u6709\u6548\u6587\u672C");
-    const puzzle = { id, text: text.trim() };
+    const puzzle = { id: id2, text: text.trim() };
     if (prefix !== void 0) {
       requireValid(
         typeof prefix === "string" && /^[a-zA-Z][a-zA-Z0-9_]{0,23}$/.test(prefix),

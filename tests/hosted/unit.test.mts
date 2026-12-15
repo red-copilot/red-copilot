@@ -1005,3 +1005,34 @@ test("worker commands are json line delimited", () => {
   assert.ok(steer["id"]);
   assert.ok(abort["id"]);
 });
+
+test("solver wrappers call raw operations and classify capacity errors", async () => {
+  const calls: string[] = [];
+  const raw = (method: string, path: string) => {
+    calls.push(`${method} ${path}`);
+    if (path === "/challenges") return '{"items":[{"unique_code":"c1"}]}';
+    if (path.startsWith("/challenges/start")) return 'null';
+    if (path.startsWith("/challenges/close")) return "";
+    return "{}";
+  };
+  const solver = new Solver({env: {}, raw, log: () => undefined});
+  assert.deepEqual((await solver.challenges()).map(codeOf), ["c1"]);
+  assert.deepEqual(await solver.start("a b"), {});
+  await solver.close("a/b");
+  assert.equal(await solver.finish(), "{}");
+  assert.deepEqual(calls, [
+    "GET /challenges",
+    "POST /challenges/start?unique_code=a%20b&wait=0",
+    "POST /challenges/close?unique_code=a%2Fb",
+    "POST /challenges/finish",
+  ]);
+  assert.equal(isCapacityError("HTTP 409 environment_limit"), true);
+  assert.equal(isCapacityError(new SolverError("environment_limit")), true);
+  assert.equal(isCapacityError(new Error("nope")), false);
+  assert.equal(isCapacityError("other"), false);
+  assert.equal(flagTotal({flags: "2"}), 2);
+  assert.equal(correctCount({correctFlagCount: "1"}), 1);
+  assert.equal(pointsOf({score: "50"}), 50);
+  assert.equal(nameOf({title: "T"}), "T");
+  assert.equal(nameOf({}), "");
+});
