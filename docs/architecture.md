@@ -49,7 +49,9 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
   a versioned JSON report. No code on the control spine consumes this report.
 - `audit.py` validates engine responses, exposes the Python CLI contract and reads
   legacy trace-only runs.
-- `runtime/`: application-level composition, solver initialization, run state.
+- `runtime/`: TypeScript lifecycle, result finalization, executor planning, checkpoint/recovery,
+  objective evidence and summary projections (`runtime/*.mts`, bundled as `runtime/engine.mjs`),
+  with `runtime.py` as the transitional Python RPC adapter and the remaining solver composition.
 - `core/`: the single core spine. One append-only log, one effect-admission port, one typed
   evidence/verdict port, one pure stop law, one loop and one read model. It imports only the
   standard library and itself, so it cannot become a hidden second write path; adapters depend on

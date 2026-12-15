@@ -29,7 +29,7 @@ FORBIDDEN_EXTERNAL = {
 # reachable from these roots must be added here deliberately, which forces a
 # reviewer to justify how it improves the feedback loop.
 SPINE_ROOTS = (
-    "harness.runtime.bootstrap",
+    "harness.runtime",
     "harness.benchmark.runner",
     "harness.solver_loop",
 )
@@ -58,13 +58,6 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.pi_container",
         "harness.progress",
         "harness.runtime",
-        "harness.runtime.bootstrap",
-        "harness.runtime.checkpoint",
-        "harness.runtime.evidence",
-        "harness.runtime.executors",
-        "harness.runtime.lifecycle",
-        "harness.runtime.projections",
-        "harness.runtime.results",
         "harness.secureio",
         "harness.session",
         "harness.solver_loop",

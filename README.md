@@ -40,7 +40,7 @@ npm start --silent -- audit RUN_DIR
 ```
 
 [离线快速开始与架构说明](docs/typescript-offline.md) · [文本题输入格式](examples/offline-ctf/README.md) ·
-[账本审计](docs/typescript-integrity.md) · [托管驱动](docs/typescript-hosted.md) · [核心脊](docs/typescript-core.md) · [World 核心](docs/typescript-world.md)
+[账本审计](docs/typescript-integrity.md) · [托管驱动](docs/typescript-hosted.md) · [核心脊](docs/typescript-core.md) · [World 核心](docs/typescript-world.md) · [Runtime 核心](docs/typescript-runtime.md)
 
 TypeScript handles the core spine (event ledger, effect admission, evidence/verdict, stop law and loop),
 World state reducer/retrieval/context/store, offline text puzzles, exported event summaries, saved reports, run
@@ -419,7 +419,7 @@ Externally evaluated benchmarks may accept structured submissions through
 `HARNESS_FLAG=<flag>` as a compatibility fallback.
 
 Session checkpoints retain event IDs, budget totals, and pending tool actions. Recovery refuses to
-continue while an action is unresolved; `harness.runtime.checkpoint.reconcile_pending_actions()`
+continue while an action is unresolved; `harness.runtime.reconcile_pending_actions()`
 records an operator-supplied outcome and never reruns the interrupted tool. This provides safe
 accounting and reconciliation without claiming exactly-once execution.
 

@@ -10,7 +10,7 @@
 
 | 路径 | 位置 | 状态 |
 | --- | --- | --- |
-| v2 生产路径 | `harness.trace` → `harness.world` → `harness.progress` → `harness.runtime.checkpoint` → `result.json` | 全部 run 入口（`harness run`、`harness tsec`、`harness arena`）都在用 |
+| v2 生产路径 | `harness.trace` → `harness.world` → `harness.progress` → `harness.runtime` → `result.json` | 全部 run 入口（`harness run`、`harness tsec`、`harness arena`）都在用 |
 | 影子账本 | `harness.ledger` + `harness.kernel.appender`（每个 run 默认多写一份 `ledger.db`，并由 `ledger.project_records` 独立重算预算） | 默认开启，但没有任何读路径消费它 |
 | 未接线的动作权威 | `harness.kernel.action`（`ActionAuthority`，1040 行） | 只有测试引用，无生产消费者 |
 | 极简核心 | `harness.core`（单一日志 + 三端口 + 一个止损律 + 读模型） | 已实现、已测试，无生产消费者 |

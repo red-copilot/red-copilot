@@ -40,6 +40,15 @@ HISTORICAL_PATH_REFERENCES = frozenset(
         "src/harness/world/focus.py",
         "src/harness/world/reducer.py",
         "src/harness/world/retrieval.py",
+        # Runtime logic moved into src/harness/runtime/*.mts; the adapter is
+        # src/harness/runtime.py. Design docs still name the deleted modules.
+        "src/harness/runtime/bootstrap.py",
+        "src/harness/runtime/checkpoint.py",
+        "src/harness/runtime/evidence.py",
+        "src/harness/runtime/executors.py",
+        "src/harness/runtime/lifecycle.py",
+        "src/harness/runtime/projections.py",
+        "src/harness/runtime/results.py",
     }
 )
 
@@ -85,6 +94,15 @@ HISTORICAL_MODULE_REFERENCES = frozenset(
         "harness.kernel",
         "harness.kernel.action",
         "harness.kernel.appender",
+        # Runtime submodule imports are compatibility aliases over
+        # src/harness/runtime.py after the TypeScript Runtime migration.
+        "harness.runtime.bootstrap",
+        "harness.runtime.checkpoint",
+        "harness.runtime.evidence",
+        "harness.runtime.executors",
+        "harness.runtime.lifecycle",
+        "harness.runtime.projections",
+        "harness.runtime.results",
     }
 )
 

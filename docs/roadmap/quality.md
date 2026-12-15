@@ -221,3 +221,18 @@ and mypy clean; architecture/doc/metrics gates updated for the new adapter and
 re-measured ceiling (59 modules / 19,540 source lines). World has 8 TypeScript
 modules (~1,900 lines) versus 7 thin Python schema/adapter files (~1,100
 lines). Runtime and Benchmark remain the next migration slices.
+
+### QA-04 follow-up · 2026-12-15 (Runtime TypeScript core)
+
+Runtime logic moved from `src/harness/runtime/*.py` (8 files, 1,617 lines) to
+10 TypeScript modules under `src/harness/runtime/` (1,877 lines), bundled to
+`runtime/engine.mjs`; the old Python modules were deleted and
+`src/harness/runtime.py` is the transitional RPC adapter. `npm run check` runs
+197 TypeScript tests (182 passed, 15 isolation skips); `npm run test:coverage`
+reports 95.63% line coverage (gate 95%) over 184 tests (182 passed, 2 skips).
+Python package source is now 52 modules / 19,105 lines; full pytest reports 772
+passed and 80.76% coverage. The seven prebuilt TypeScript entries are listed in
+`src/harness/typescript-sources.json` and verified by
+`tests/test_typescript_contract.py`. Benchmark and top-level Python remain the
+next migration slices; the `.github` workflow update remains unpushed because
+the available PAT lacks workflow write scope.

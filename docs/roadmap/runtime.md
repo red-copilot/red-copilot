@@ -149,3 +149,24 @@ wall-clock saved.
 
 **Non-goals:** distributed workflow orchestrator, required DAG, reimplementation of Pi's internal reasoning loop.
 
+### RUN-01 / RUN-02 / RUN-04 follow-up · 2026-12-15 (TypeScript Runtime core)
+
+Runtime lifecycle, result finalization/metrics, executor planning, checkpoint
+recovery/reconciliation, objective evidence and summary projections moved from
+the eight `src/harness/runtime/*.py` files (1,617 lines) to
+`src/harness/runtime/*.mts` (10 modules, 1,877 lines), bundled to
+`runtime/engine.mjs`. The old Python files were deleted; `src/harness/runtime.py`
+is the transitional JSON-lines RPC adapter that retains the historical Python
+API, Pydantic checkpoint contract, POSIX locks and fsync plumbing.
+
+Evidence: 14 `node:test` cases in `tests/runtime/runtime.test.mts` cover the
+phase machine, result scanning/metrics/atomic publish, budget splitting,
+findings archive, checkpoint encode/migrate/trim/recovery/reconcile, evidence
+collision/validation, projections/summary bounds, seeding and RPC dispatch.
+`npm run check` ran 197 tests (182 passed, 15 namespace-isolation skips);
+`npm run test:coverage` ran 184 tests (182 passed, 2 skips) and reported 95.63%
+line coverage (gate 95%). Full Python suite: 772 passed, coverage 80.76%
+(floor 78%); `ruff check .`, the mypy gate on `runtime.py`, and the
+architecture/docs/metrics gates passed. Python source shrank to 52 modules /
+19,105 lines. Remaining: Benchmark and top-level Python callers, then delete
+the compatibility adapters and Python toolchain.

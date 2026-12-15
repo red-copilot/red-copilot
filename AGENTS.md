@@ -46,7 +46,7 @@ module:
   `starlette`, or `docker`. The check walks nested imports too, so a deferred import inside
   a function still fails.
 - The control spine's import closure is frozen. New modules reachable from
-  `runtime.bootstrap`, `benchmark.runner`, or `solver_loop` must be added to `CONTROL_SPINE`
+  `runtime`, `benchmark.runner`, or `solver_loop` must be added to `CONTROL_SPINE`
   in the test deliberately.
 - Removed subsystems (the test's `DELETED_SUBSYSTEMS` set: `harness.api`, `control_plane`,
   `queue`, `worker`, `coordination`, `otel`, `scoring`, `suite`, `evaluation`, `registry`, plus
@@ -62,7 +62,7 @@ module:
 - `ruff check .` - lint. `pytest -q` - full test suite; add
   `pytest tests/test_architecture.py -q` whenever you add, move, or delete a module.
   The blocking typecheck gate is
-  `mypy --check-untyped-defs src/harness/runtime/lifecycle.py src/harness/solver_policy.py src/harness/secureio.py`.
+  `mypy --check-untyped-defs src/harness/runtime.py src/harness/solver_policy.py src/harness/secureio.py`.
 - `harness run benchmarks/examples/hello/task.yaml --agent agents/examples/pi.yaml
   --seed 42` - run one task in the container Pi RPC path.
 - `harness validate`, `harness preflight` - check task and agent contracts.
@@ -148,7 +148,7 @@ Python 3.11+, 4-space indentation, `from __future__ import annotations`, and typ
 public signatures. Use `snake_case` for modules, functions, variables, `PascalCase` for
 classes, and `UPPER_SNAKE_CASE` for constants. Ruff is the primary enforced tool
 (`line-length = 100`, with `BLE` and `T20`, per `pyproject.toml`); a narrow blocking mypy
-gate covers `runtime/lifecycle.py`, `solver_policy.py` and `secureio.py`. No formatter is
+gate covers `runtime.py`, `solver_policy.py` and `secureio.py`. No formatter is
 enforced, so match surrounding style. YAML uses `apiVersion: harness/v1`; pydantic models
 are the authoritative contracts.
 
