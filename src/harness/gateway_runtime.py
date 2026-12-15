@@ -12,12 +12,12 @@ import uvicorn
 from .gateway import ModelPricing, create_gateway_app
 from .policy import load_policy
 from .trace import TraceRecorder
+from .ts_runtime import RpcClient
 
-
+_ENGINE = Path(__file__).resolve().with_name("gateway_runtime") / "engine.mjs"
+_client = RpcClient(_ENGINE, label="gateway runtime")
 class GatewayRuntimeError(RuntimeError):
     pass
-
-
 @dataclass(frozen=True)
 class GatewayConfig:
     policy_path: Path | None = None
@@ -25,82 +25,50 @@ class GatewayConfig:
     model_api_key: str | None = None
     input_price_per_million_usd: float = 0.0
     output_price_per_million_usd: float = 0.0
-
-
 class HostGatewayRuntime:
     """Host-side Gateway exposed to the Pi container through Docker."""
-
     def __init__(
-        self,
-        *,
-        config: GatewayConfig,
-        run_dir: Path,
-        task_dir: Path,
-        trace: TraceRecorder,
+        self, *, config: GatewayConfig, run_dir: Path, task_dir: Path, trace: TraceRecorder
     ) -> None:
-        self.config = config
-        self.run_dir = run_dir
-        self.task_dir = task_dir
-        self.trace = trace
-        self.usage_event_path = run_dir.parent / "gateway.events.jsonl"
+        self.config, self.run_dir, self.task_dir, self.trace = config, run_dir, task_dir, trace
+        plan = _client.call("runtime_plan", {
+            "run_dir": str(run_dir), "input_price": config.input_price_per_million_usd,
+            "output_price": config.output_price_per_million_usd})
+        self.usage_event_path = Path(str(plan["usage_event_path"]))
         self.token = secrets.token_urlsafe(32)
-        self.listen_host = "0.0.0.0"
+        self.listen_host = str(plan["listen_host"])
         self.port = self._pick_port(self.listen_host)
-        self.url = f"http://host.docker.internal:{self.port}"
-
+        labels = _client.call("runtime_labels", {"port": self.port})
+        self.url = str(labels["url"])
         app = create_gateway_app(
-            event_file=run_dir / "events.jsonl",
-            trusted_event_file=self.usage_event_path,
-            workspace=run_dir,
-            task_dir=task_dir,
-            policy=load_policy(config.policy_path),
-            gateway_token=self.token,
-            model_upstream=config.model_upstream,
-            model_api_key=config.model_api_key,
-            model_pricing=ModelPricing(
-                input_per_million_usd=config.input_price_per_million_usd,
-                output_per_million_usd=config.output_price_per_million_usd,
-            ),
-        )
+            event_file=Path(str(plan["event_file"])), trusted_event_file=self.usage_event_path,
+            workspace=run_dir, task_dir=task_dir, policy=load_policy(config.policy_path),
+            gateway_token=self.token, model_upstream=config.model_upstream,
+            model_api_key=config.model_api_key, model_pricing=ModelPricing(**plan["pricing"]))
         uvicorn_config = uvicorn.Config(
-            app,
-            host=self.listen_host,
-            port=self.port,
-            log_level="warning",
-            access_log=False,
-        )
+            app, host=self.listen_host, port=self.port, log_level="warning", access_log=False)
         self.server = uvicorn.Server(uvicorn_config)
         self.thread = threading.Thread(
-            target=self.server.run,
-            name=f"harness-gateway-{self.port}",
-            daemon=True,
-        )
-
+            target=self.server.run, name=str(labels["thread_name"]), daemon=True)
     @staticmethod
     def _pick_port(host: str) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind((host, 0))
             return int(sock.getsockname()[1])
-
     def start(self) -> None:
         self.thread.start()
-        deadline = time.monotonic() + 5
+        started_at = time.monotonic()
         while not self.server.started:
-            if not self.thread.is_alive():
-                raise GatewayRuntimeError("gateway server exited during startup")
-            if time.monotonic() >= deadline:
-                raise GatewayRuntimeError("gateway server startup timed out")
-            time.sleep(0.02)
-        self.trace.emit(
-            "gateway.started",
-            data={
-                "url": self.url,
-                "listen_host": self.listen_host,
-                "model_proxy": self.config.model_upstream is not None,
-                "policy": str(self.config.policy_path) if self.config.policy_path else "default",
-            },
-        )
-
+            state = _client.call("startup_state", {
+                "alive": self.thread.is_alive(), "elapsed": time.monotonic() - started_at})
+            if state.get("error"):
+                raise GatewayRuntimeError(str(state["error"]))
+            time.sleep(float(state["sleep"]))
+        policy_path = str(self.config.policy_path) if self.config.policy_path is not None else None
+        event = _client.call("started_event", {
+            "url": self.url, "listen_host": self.listen_host,
+            "model_upstream": self.config.model_upstream, "policy_path": policy_path})
+        self.trace.emit(str(event["type"]), data=dict(event["data"]))
     def stop(self) -> None:
         if not self.thread.is_alive():
             return
@@ -110,20 +78,8 @@ class HostGatewayRuntime:
             raise GatewayRuntimeError("gateway server did not stop cleanly")
         self.trace.emit("gateway.finished", data={"url": self.url})
 
-
 GatewayRuntime = HostGatewayRuntime
-
-
 def build_gateway_runtime(
-    *,
-    config: GatewayConfig,
-    run_dir: Path,
-    task_dir: Path,
-    trace: TraceRecorder,
+    *, config: GatewayConfig, run_dir: Path, task_dir: Path, trace: TraceRecorder
 ) -> GatewayRuntime:
-    return HostGatewayRuntime(
-        config=config,
-        run_dir=run_dir,
-        task_dir=task_dir,
-        trace=trace,
-    )
+    return HostGatewayRuntime(config=config, run_dir=run_dir, task_dir=task_dir, trace=trace)

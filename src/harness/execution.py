@@ -1,30 +1,22 @@
 from __future__ import annotations
 
 import shutil
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
+from .ts_runtime import RpcClient
 
+_ENGINE = Path(__file__).resolve().with_name("execution") / "engine.mjs"
+_client = RpcClient(_ENGINE, label="execution")
 @dataclass(frozen=True)
 class ExecutionCapabilities:
     docker: bool
     gvisor_runsc: bool
     pi: bool
     bwrap: bool
-
     @classmethod
     def detect(cls) -> ExecutionCapabilities:
-        docker = shutil.which("docker") is not None
-        return cls(
-            docker=docker,
-            gvisor_runsc=shutil.which("runsc") is not None,
-            pi=docker,
-            bwrap=shutil.which("bwrap") is not None,
-        )
-
+        available = {name: shutil.which(name) is not None for name in ("docker", "runsc", "bwrap")}
+        return cls(**_client.call("capabilities", {"available": available}))
     def as_dict(self) -> dict[str, bool]:
-        return {
-            "docker": self.docker,
-            "gvisor_runsc": self.gvisor_runsc,
-            "pi": self.pi,
-            "bwrap": self.bwrap,
-        }
+        return asdict(self)

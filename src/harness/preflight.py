@@ -12,237 +12,80 @@ from pydantic import BaseModel
 
 from .agent_workspace import validate_agent_task_inputs
 from .models import AgentSpec, TaskSpec
+from .ts_runtime import RpcClient
 
-
+_ENGINE = Path(__file__).resolve().with_name("preflight") / "engine.mjs"
+_client = RpcClient(_ENGINE, label="preflight")
 class PreflightCheck(BaseModel):
     name: str
     ok: bool
     detail: str
-
-
 class PreflightReport(BaseModel):
     ready: bool
     checks: list[PreflightCheck]
-
     def by_name(self, name: str) -> PreflightCheck:
         return next(check for check in self.checks if check.name == name)
-
-
 def _local_image_available(image: str) -> bool:
     docker = shutil.which("docker")
     if docker is None:
         return False
     try:
         result = subprocess.run(
-            [docker, "image", "inspect", image],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+            [docker, "image", "inspect", image], check=False, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return result.returncode == 0
-
-
 def run_preflight(
-    task: TaskSpec,
-    agent: AgentSpec,
-    *,
-    task_path: str | Path,
-    require_tsec: bool = False,
-    tsec_base_url_env: str = "BENCHMARK_BASE_URL",
-    tsec_token_env: str = "BENCHMARK_TOKEN",
-    gateway_enabled: bool = False,
-    model_upstream: str | None = None,
+    task: TaskSpec, agent: AgentSpec, *, task_path: str | Path, require_tsec: bool = False,
+    tsec_base_url_env: str = "BENCHMARK_BASE_URL", tsec_token_env: str = "BENCHMARK_TOKEN",
+    gateway_enabled: bool = False, model_upstream: str | None = None,
 ) -> PreflightReport:
     """Check only local prerequisites; this function never contacts a registry."""
     source = Path(task_path).resolve()
     task_root = source.parent
-    checks: list[PreflightCheck] = [
-        PreflightCheck(name="task_input", ok=source.is_file(), detail=str(source))
-    ]
-
+    manifest = task.environment.manifest
+    manifest_path = None
     if task.environment.provider == "docker-compose":
-        manifest = task.environment.manifest
         manifest_path = (task_root / manifest).resolve() if manifest else task_root
-        contained = manifest_path == task_root or task_root in manifest_path.parents
-        ok = bool(manifest and contained and manifest_path.is_file())
-        checks.append(
-            PreflightCheck(
-                name="environment_manifest",
-                ok=ok,
-                detail=str(manifest_path)
-                if ok
-                else "environment manifest is missing or outside task directory",
-            )
-        )
-
-    if task.verification.type == "python":
-        verifier = (task_root / task.verification.entrypoint).resolve()
-        contained = verifier == task_root or task_root in verifier.parents
-        ok = contained and verifier.is_file()
-        checks.append(
-            PreflightCheck(
-                name="verifier",
-                ok=ok,
-                detail=str(verifier)
-                if ok
-                else "Python verifier is missing or outside task directory",
-            )
-        )
-    else:
-        image = task.verification.image or ""
-        ok = _local_image_available(image)
-        checks.append(
-            PreflightCheck(
-                name="verifier_image",
-                ok=ok,
-                detail=(
-                    f"local image available: {image}"
-                    if ok
-                    else f"local image unavailable: {image}; build or load it before running"
-                ),
-            )
-        )
-
-    if require_tsec:
-        sdk_available = find_spec("tsec_benchmark") is not None
-        checks.append(
-            PreflightCheck(
-                name="tsec_sdk",
-                ok=sdk_available,
-                detail=(
-                    "tsec-benchmark SDK is installed"
-                    if sdk_available
-                    else 'tsec-benchmark SDK is unavailable; install red-harness with ".[tsec]"'
-                ),
-            )
-        )
-        base_url_present = bool(os.environ.get(tsec_base_url_env))
-        token_present = bool(os.environ.get(tsec_token_env))
-        checks.extend(
-            (
-                PreflightCheck(
-                    name="tsec_base_url",
-                    ok=base_url_present,
-                    detail=(
-                        f"{tsec_base_url_env} is configured"
-                        if base_url_present
-                        else f"{tsec_base_url_env} is missing"
-                    ),
-                ),
-                PreflightCheck(
-                    name="tsec_credential",
-                    ok=token_present,
-                    detail=(
-                        f"{tsec_token_env} is configured (value is not displayed)"
-                        if token_present
-                        else f"{tsec_token_env} is missing (value is not displayed)"
-                    ),
-                ),
-            )
-        )
-
-    image = agent.image or ""
-    available = _local_image_available(image)
-    checks.append(
-        PreflightCheck(
-            name="agent_image",
-            ok=available,
-            detail=(
-                f"local image available: {image}"
-                if available
-                else f"local image unavailable: {image}; build or load it before running"
-            ),
-        )
+    verifier_path = (
+        (task_root / task.verification.entrypoint).resolve()
+        if task.verification.type == "python" else None
     )
-
+    verifier_image = task.verification.image or ""
+    pi = agent.pi
+    passthrough = list(pi.env_passthrough) if pi is not None else []
     try:
-        validate_agent_task_inputs(
-            task_dir=task_root,
-            verifier_entrypoint=task.verification.entrypoint,
-        )
+        validate_agent_task_inputs(task_dir=task_root, verifier_entrypoint=task.verification.entrypoint)
+        input_error = None
     except (OSError, ValueError) as exc:
-        checks.append(
-            PreflightCheck(
-                name="agent_task_inputs",
-                ok=False,
-                detail=f"Agent task input snapshot is unsafe: {exc}",
-            )
-        )
-    else:
-        checks.append(
-            PreflightCheck(
-                name="agent_task_inputs",
-                ok=True,
-                detail="Agent task input tree is readable and within snapshot limits",
-            )
-        )
-
-    if not gateway_enabled and agent.pi is not None and agent.pi.provider:
-        key_names = {
-            "openai": "OPENAI_API_KEY",
-            "anthropic": "ANTHROPIC_API_KEY",
-            "google": "GEMINI_API_KEY",
-        }
-        key_name = key_names.get(agent.pi.provider.lower())
-        if key_name:
-            present = bool(agent.env.get(key_name, "").strip()) or (
-                key_name in agent.pi.env_passthrough
-                and bool(os.environ.get(key_name, "").strip())
-            )
-            checks.append(
-                PreflightCheck(
-                    name="model_credential",
-                    ok=present,
-                    detail=(
-                        f"{key_name} is available to the Pi container"
-                        if present
-                        else f"configure {key_name} in pi.env_passthrough or inject a Gateway"
-                    ),
-                )
-            )
-
-    profile = agent.network_profile
-    legacy_advisory = profile == "benchmark-only"
-    network_ready = True
-    topology_errors: list[str] = []
-    if profile in {"offline", "fully-offline"} and gateway_enabled:
-        network_ready = False
-        topology_errors.append("fully-offline networking cannot use a Gateway")
-    if profile == "target-only":
-        if task.environment.provider != "docker-compose":
-            network_ready = False
-            topology_errors.append("target-only requires a Docker Compose environment network")
-        if gateway_enabled:
-            network_ready = False
-            topology_errors.append("target-only networking cannot use a Gateway")
-    if gateway_enabled and not model_upstream:
-        network_ready = False
-        topology_errors.append("Pi Gateway mode requires --model-upstream for model access")
-    effective_network = (
-        "none"
-        if profile in {"offline", "fully-offline"}
-        else "environment (must be Docker-internal)"
-        if profile == "target-only"
-        else agent.network
-    )
-    network_detail = (
-        f"network_profile={profile}; configured_network={agent.network}; "
-        f"effective_agent_network={effective_network}; "
-        + (
-            "legacy profile is advisory and does not isolate public egress"
-            if legacy_advisory
-            else "strict network topology is checked at runtime; no connectivity probe performed"
-        )
-        + (f"; preflight errors: {'; '.join(topology_errors)}" if topology_errors else "")
-    )
-    checks.append(
-        PreflightCheck(
-            name="network_policy",
-            ok=network_ready,
-            detail=network_detail,
-        )
-    )
-    return PreflightReport(ready=all(check.ok for check in checks), checks=checks)
+        input_error = str(exc)
+    facts = {
+        "task_path": str(source), "task_root": str(task_root), "task_input_ok": source.is_file(),
+        "environment_provider": task.environment.provider, "environment_manifest": manifest,
+        "environment_manifest_path": str(manifest_path) if manifest_path is not None else None,
+        "environment_manifest_is_file": bool(manifest_path is not None and manifest_path.is_file()),
+        "verification_type": task.verification.type,
+        "verification_entrypoint": task.verification.entrypoint,
+        "verifier_path": str(verifier_path) if verifier_path is not None else None,
+        "verifier_is_file": bool(verifier_path is not None and verifier_path.is_file()),
+        "verifier_image": verifier_image,
+        "verifier_image_available": (
+            _local_image_available(verifier_image) if task.verification.type != "python" else False),
+        "require_tsec": require_tsec,
+        "tsec_sdk_available": bool(require_tsec and find_spec("tsec_benchmark") is not None),
+        "tsec_base_url_env": tsec_base_url_env,
+        "tsec_base_url_present": bool(require_tsec and os.environ.get(tsec_base_url_env)),
+        "tsec_token_env": tsec_token_env,
+        "tsec_token_present": bool(require_tsec and os.environ.get(tsec_token_env)),
+        "agent_image": agent.image or "",
+        "agent_image_available": _local_image_available(agent.image or ""),
+        "agent_task_inputs_error": input_error, "gateway_enabled": gateway_enabled,
+        "model_upstream": model_upstream, "pi_provider": pi.provider if pi is not None else None,
+        "agent_env_nonempty": [name for name, value in agent.env.items() if value.strip()],
+        "pi_env_passthrough": passthrough,
+        "passthrough_host_nonempty": [name for name in passthrough if os.environ.get(name, "").strip()],
+        "network_profile": agent.network_profile, "agent_network": agent.network,
+    }
+    report = _client.call("report", facts)
+    return PreflightReport(
+        ready=bool(report["ready"]), checks=[PreflightCheck(**item) for item in report["checks"]])
