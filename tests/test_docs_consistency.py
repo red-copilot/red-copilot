@@ -49,6 +49,19 @@ HISTORICAL_PATH_REFERENCES = frozenset(
         "src/harness/runtime/lifecycle.py",
         "src/harness/runtime/projections.py",
         "src/harness/runtime/results.py",
+        # Benchmark logic moved into src/harness/benchmark/*.mts; the adapter is
+        # src/harness/benchmark.py. Design docs still name the deleted modules.
+        "src/harness/benchmark/__init__.py",
+        "src/harness/benchmark/arena_adapter.py",
+        "src/harness/benchmark/arena_client.py",
+        "src/harness/benchmark/arena_runner.py",
+        "src/harness/benchmark/base.py",
+        "src/harness/benchmark/core_arena.py",
+        "src/harness/benchmark/core_session.py",
+        "src/harness/benchmark/protocol.py",
+        "src/harness/benchmark/runner.py",
+        "src/harness/benchmark/tsec_adapter.py",
+        "src/harness/benchmark/tsec_client.py",
     }
 )
 
@@ -103,6 +116,18 @@ HISTORICAL_MODULE_REFERENCES = frozenset(
         "harness.runtime.lifecycle",
         "harness.runtime.projections",
         "harness.runtime.results",
+        # Benchmark submodule imports are compatibility aliases over
+        # src/harness/benchmark.py after the TypeScript benchmark migration.
+        "harness.benchmark.arena_adapter",
+        "harness.benchmark.arena_client",
+        "harness.benchmark.arena_runner",
+        "harness.benchmark.base",
+        "harness.benchmark.core_arena",
+        "harness.benchmark.core_session",
+        "harness.benchmark.protocol",
+        "harness.benchmark.runner",
+        "harness.benchmark.tsec_adapter",
+        "harness.benchmark.tsec_client",
     }
 )
 

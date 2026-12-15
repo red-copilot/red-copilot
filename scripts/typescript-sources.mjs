@@ -13,6 +13,7 @@ const bundles = [
   "src/harness/core/engine.mjs",
   "src/harness/world/engine.mjs",
   "src/harness/runtime/engine.mjs",
+  "src/harness/benchmark/engine.mjs",
 ];
 
 function walk(dir) {

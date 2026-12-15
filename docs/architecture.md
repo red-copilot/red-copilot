@@ -59,9 +59,10 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 - `world/`: TypeScript reducer, retrieval, focus, context projection and SQLite event store
   (`world/*.mts`, bundled as `world/engine.mjs`), with thin Python schema/adapter modules.
   No benchmark or HTTP dependencies.
-- `benchmark/`: externally provisioned challenge lifecycle, submissions and adapters.
-  `core_session.py` translates Pi events into core events and `core_arena.py` drives one Arena case
-  on the core; `arena_runner.py` composes them.
+- `benchmark/`: externally provisioned challenge lifecycle, submissions and adapters. Pure rules
+  (Pi-to-core mapping, Arena/TSec parsing, targets/budgets/sweep summaries and metric folds) live in
+  `benchmark/*.mts`, bundled as `benchmark/engine.mjs`; `benchmark.py` is the transitional adapter
+  that keeps async orchestration, HTTP/SDK clients and the legacy submodule import aliases.
 - `agent.py`, `session.py`, `pi_*.py`: agent/session integration and infrastructure.
 - `tool_adapter.py`: domain-neutral async tool plugin contract; concrete tools are explicitly selected by application composition and remain subject to Gateway authorization.
 - `solver_loop.py`, `solver_policy.py`: the interactive solver loop and the pure external stop

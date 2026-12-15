@@ -81,4 +81,4 @@ npm run pack:offline
 
 `npm run test:coverage` 运行全部 TypeScript 测试并要求整体行覆盖率不低于 95%。`npm run build` 同时刷新 `src/harness/typescript-sources.json`（源码与五个预编译入口的哈希清单），`tests/test_typescript_contract.py` 在 Python 套件中校验清单与仓库文件一致。
 
-修改 `.mts` 源码后运行 `npm run build`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs src/harness/world/engine.mjs src/harness/runtime/engine.mjs` 确认预编译入口与源码一致（当前为七个入口：integrity、offline、ctf、hosted、core、world、runtime）。共用一份 TypeScript 配置和依赖锁文件。`dist/harness-offline.tar.gz` 按文件清单打包源码、测试、许可证、示例和预编译文件，排除本地运行目录与配置。
+修改 `.mts` 源码后运行 `npm run build`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs src/harness/world/engine.mjs src/harness/runtime/engine.mjs src/harness/benchmark/engine.mjs` 确认预编译入口与源码一致（当前为八个入口：integrity、offline、ctf、hosted、core、world、runtime、benchmark）。共用一份 TypeScript 配置和依赖锁文件。`dist/harness-offline.tar.gz` 按文件清单打包源码、测试、许可证、示例和预编译文件，排除本地运行目录与配置。

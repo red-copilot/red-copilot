@@ -30,6 +30,8 @@
     "src/harness/world/**/*.mts",
     "tests/world/**/*.mts",
     "src/harness/runtime/**/*.mts",
-    "tests/runtime/**/*.mts"
+    "tests/runtime/**/*.mts",
+    "src/harness/benchmark/**/*.mts",
+    "tests/benchmark/**/*.mts"
   ]
 }

@@ -33,7 +33,7 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run check
 ```
 
-`npm run build` 生成七个随仓库发布的入口。提交或合并前运行 `npm run check`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs src/harness/world/engine.mjs src/harness/runtime/engine.mjs` 确认七个入口都与源码一致。
+`npm run build` 生成八个随仓库发布的入口。提交或合并前运行 `npm run check`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs src/harness/world/engine.mjs src/harness/runtime/engine.mjs src/harness/benchmark/engine.mjs` 确认八个入口都与源码一致。
 
 测试分布：
 

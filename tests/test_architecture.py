@@ -30,7 +30,7 @@ FORBIDDEN_EXTERNAL = {
 # reviewer to justify how it improves the feedback loop.
 SPINE_ROOTS = (
     "harness.runtime",
-    "harness.benchmark.runner",
+    "harness.benchmark",
     "harness.solver_loop",
 )
 CONTROL_SPINE: frozenset[str] = frozenset(
@@ -40,9 +40,7 @@ CONTROL_SPINE: frozenset[str] = frozenset(
         "harness.agent",
         "harness.agent_events",
         "harness.agent_workspace",
-        "harness.benchmark.base",
-        "harness.benchmark.protocol",
-        "harness.benchmark.runner",
+        "harness.benchmark",
         "harness.budget",
         # The single core is on the spine deliberately: the Arena path reaches
         # it through benchmark.core_session / core_arena / arena_runner, and

@@ -280,3 +280,23 @@ Hosted verification is outstanding.
 
 **Non-goals:** hiding task-specific heuristics in the universal solver; evaluation that relies on unverified Agent self-reports.
 
+### BEN TypeScript benchmark core follow-up · 2026-12-15
+
+Benchmark's pure decision rules moved from the eleven `src/harness/benchmark/*.py`
+modules (5,061 lines) into six `src/harness/benchmark/*.mts` modules (1,830
+lines), bundled to `benchmark/engine.mjs`: Pi-to-core event translation,
+Arena metadata/download/submission/evaluation parsing, objective/targets/
+competition selection and provider guard, TSec flag extraction, case budgets,
+resume/sweep selection, sweep summaries and objective/evaluation builders,
+plus runner metric folds and executor summaries. The old Python module files
+were deleted; `src/harness/benchmark.py` is the transitional adapter carrying
+async orchestration, Python HTTP/SDK clients and the historical submodule
+aliases used by existing callers and monkeypatch tests.
+
+Evidence: 6 `node:test` cases in `tests/benchmark/benchmark.test.mts`; the
+TypeScript coverage gate runs 190 tests (188 passed, 2 namespace-isolation
+skips) at 95.92% line coverage. `npm run check` runs 203 tests (188 passed, 15
+namespaces skipped). Full Python suite: 772 passed, coverage 80.51% (floor
+78%); `ruff check .` and the architecture/docs/metrics gates pass. Python
+package metrics are 42 modules / 18,435 lines. Remaining: top-level Python
+callers and the async/SDK adapter body; delete `benchmark.py` after those move.

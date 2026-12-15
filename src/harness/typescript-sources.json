@@ -1,6 +1,12 @@
 {
   "version": 1,
   "sources": {
+    "src/harness/benchmark/arena_logic.mts": "371ccd233f83986fd6381e8eb15d00f861afc30602f64304371996ab6615141d",
+    "src/harness/benchmark/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
+    "src/harness/benchmark/core_session.mts": "fbfbcf320ecf2441e9cee825c35de9a3c17c934902d02e7a3432deeea9ede2dc",
+    "src/harness/benchmark/rpc.mts": "d8613b00e967b43b69fe634318d4d5cd470ea7f09b6554d970cfc211f6ab1f42",
+    "src/harness/benchmark/runner_logic.mts": "11ed8b65e9855dc9d382e5f3354c398ccbb4d72f852c544a1d678a913a89f0b0",
+    "src/harness/benchmark/tsec_logic.mts": "a88791fcec6aa16131dd9369185fee8fbe8c0652491a12aae7961b93195d706e",
     "src/harness/core/cli.mts": "50f2c5c90483e51767b8b24efe3df6439e747eb316d78832901a4f913719a9fb",
     "src/harness/core/effect.mts": "4a266553a3837488cfd4d06bf68e9205a6cb98808085ee2ede2e6c78b8db782f",
     "src/harness/core/events.mts": "bfdab5b16da51a5c7c69a7c1c02f455f5102d342ec926d64a903cf2ed97646eb",
@@ -65,6 +71,7 @@
     "src/harness/hosted/agent.mjs": "0b03db7029e2c330f22c290e11874bb8cb6d66ab3d5ffbbb69fac8d6b156c1d5",
     "src/harness/core/engine.mjs": "3a9e1c33639ea1927e0883bf31018c524bafdfe46216a7beab51f9a424952423",
     "src/harness/world/engine.mjs": "cdca4f960d6f019ff0f4b0692bac66f0d04124d284f30d5e49ab0b472b2fa19a",
-    "src/harness/runtime/engine.mjs": "8aa5c6c9764f2269f24aa04d252312ed4847519eed1ce75100c3ce12ab76d43c"
+    "src/harness/runtime/engine.mjs": "8aa5c6c9764f2269f24aa04d252312ed4847519eed1ce75100c3ce12ab76d43c",
+    "src/harness/benchmark/engine.mjs": "cfe8634bda425cd37c094c9bc33e2e071da8502130938af1319756cdbc111dde"
   }
 }

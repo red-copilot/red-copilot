@@ -236,3 +236,17 @@ passed and 80.76% coverage. The seven prebuilt TypeScript entries are listed in
 `tests/test_typescript_contract.py`. Benchmark and top-level Python remain the
 next migration slices; the `.github` workflow update remains unpushed because
 the available PAT lacks workflow write scope.
+
+### QA-04 follow-up · 2026-12-15 (Benchmark TypeScript core)
+
+Benchmark pure rules moved into six TypeScript modules under
+`src/harness/benchmark/` (1,830 lines, bundled as `benchmark/engine.mjs`);
+the eleven old Python module files were deleted and `src/harness/benchmark.py`
+is the transitional adapter for async orchestration/HTTP/SDK clients.
+`npm run check` runs 203 tests (188 passed, 15 isolation skips);
+`npm run test:coverage` runs 190 tests (188 passed, 2 skips) with 95.92% line
+coverage (gate 95%). Python package source is 42 modules / 18,435 lines; full
+pytest reports 772 passed / 80.51% coverage. The source/bundle manifest now
+tracks eight prebuilt TypeScript entries. Top-level Python and the benchmark
+adapter body remain the next migration slices; `.github` workflow update still
+awaits a token with workflow write scope.

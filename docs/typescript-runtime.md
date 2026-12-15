@@ -29,7 +29,7 @@ npm run build
 npm run test:coverage
 ```
 
-`scripts/typescript-sources.mjs` 将 `src/harness/runtime/engine.mjs` 纳入源码/构建哈希清单，`tests/test_typescript_contract.py` 校验其与七个预编译入口一致。
+`scripts/typescript-sources.mjs` 将 `src/harness/runtime/engine.mjs` 纳入源码/构建哈希清单，`tests/test_typescript_contract.py` 校验其与八个预编译入口一致。
 
 测试：
 

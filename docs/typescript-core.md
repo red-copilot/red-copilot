@@ -29,12 +29,12 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run build
 ```
 
-提交或合并前运行 `npm run check`，并确认七个构建入口（离线、完整性、CTF、托管驱动、核心、世界、运行时）与源码一致：
+提交或合并前运行 `npm run check`，并确认八个构建入口（离线、完整性、CTF、托管驱动、核心、世界、运行时、基准）与源码一致：
 
 ```sh
 git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs \
   examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs \
-  src/harness/world/engine.mjs src/harness/runtime/engine.mjs
+  src/harness/world/engine.mjs src/harness/runtime/engine.mjs src/harness/benchmark/engine.mjs
 ```
 
 测试分布：
