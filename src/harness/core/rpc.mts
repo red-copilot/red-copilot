@@ -25,7 +25,7 @@ import {
   remainingFraction,
 } from "./view.mts";
 import type {RunView} from "./view.mts";
-import {isRecord} from "./util.mts";
+import {WIRE_SCHEMA, isRecord} from "./util.mts";
 
 export class RpcError extends Error {
   readonly errorName: string;
@@ -148,6 +148,8 @@ export class RpcEngine {
     switch (op) {
       case "ping":
         return {ok: true};
+      case "wire.schema":
+        return WIRE_SCHEMA;
       case "log.open": {
         const log = new EventLog(
           String(data["path"]),

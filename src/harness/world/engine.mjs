@@ -1145,6 +1145,31 @@ function renderBody(snapshot, query, config) {
   kept.push(marker);
   return kept.join("\n") + "\n";
 }
+function configureContext(input) {
+  const config = {
+    max_observations: input.max_observations,
+    max_failures: input.max_failures,
+    max_ruled_out: input.max_ruled_out,
+    max_relations: input.max_relations,
+    max_chars: input.max_chars,
+    focus_max_chars: input.focus_max_chars,
+    focus_claim_threshold: input.focus_claim_threshold,
+    focus_enabled: input.focus_enabled,
+    retriever_limits: input.retriever_limits
+  };
+  const budget = input.token_budget;
+  if (budget !== null && budget !== void 0) {
+    if (!(budget >= 1)) {
+      const error = new Error("token_budget must be a positive number of tokens");
+      error.name = "ValueError";
+      throw error;
+    }
+    const totalChars = budget * CHARS_PER_TOKEN;
+    config.focus_max_chars = Math.min(config.focus_max_chars, Math.floor(totalChars / 4));
+    config.max_chars = Math.min(config.max_chars, totalChars - config.focus_max_chars);
+  }
+  return config;
+}
 function render(snapshot, config, options) {
   const body = renderBody(snapshot, options.query ?? null, config);
   const blocks = [];
@@ -1611,6 +1636,8 @@ var RpcEngine = class {
         this.store(data).compact();
         return null;
       }
+      case "context.configure":
+        return configureContext(data["config"]);
       case "estimate_tokens":
         return estimateTokens(String(data["text"] ?? ""));
       default:

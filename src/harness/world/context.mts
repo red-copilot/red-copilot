@@ -570,6 +570,33 @@ function renderBody(snapshot: Snapshot, query: string | null | undefined, config
   return kept.join("\n") + "\n";
 }
 
+
+export function configureContext(input: RenderConfig & {token_budget?: number | null}): RenderConfig {
+  const config: RenderConfig = {
+    max_observations: input.max_observations,
+    max_failures: input.max_failures,
+    max_ruled_out: input.max_ruled_out,
+    max_relations: input.max_relations,
+    max_chars: input.max_chars,
+    focus_max_chars: input.focus_max_chars,
+    focus_claim_threshold: input.focus_claim_threshold,
+    focus_enabled: input.focus_enabled,
+    retriever_limits: input.retriever_limits,
+  };
+  const budget = input.token_budget;
+  if (budget !== null && budget !== undefined) {
+    if (!(budget >= 1)) {
+      const error = new Error("token_budget must be a positive number of tokens");
+      error.name = "ValueError";
+      throw error;
+    }
+    const totalChars = budget * CHARS_PER_TOKEN;
+    config.focus_max_chars = Math.min(config.focus_max_chars, Math.floor(totalChars / 4));
+    config.max_chars = Math.min(config.max_chars, totalChars - config.focus_max_chars);
+  }
+  return config;
+}
+
 export interface RenderOptions {
   query?: string | null;
   focus?: FocusSetData | null;

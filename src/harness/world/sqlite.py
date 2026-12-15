@@ -5,6 +5,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 from pydantic import BaseModel
 from ..secureio import fsync_directory
 from ..world_engine import _KIND_MODELS, _client
@@ -23,15 +24,10 @@ class SQLiteWorldRepository:
         self.snapshot_path = self.db_path.with_name("world.snapshot.json")
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        opened = _client.call(
-            "store.open",
-            {
-                "db_path": str(self.db_path),
-                "export_event_path": str(self.export_event_path),
-                "snapshot_path": str(self.snapshot_path),
-                "snapshot_interval": snapshot_interval,
-            },
-        )
+        opened = _client.call("store.open", {
+            "db_path": str(self.db_path), "export_event_path": str(self.export_event_path),
+            "snapshot_path": str(self.snapshot_path), "snapshot_interval": snapshot_interval,
+        })
         self._handle = int(opened["store_id"])
         self._import_legacy_jsonl_if_needed()
         self._snapshot_cache = self.snapshot
@@ -48,9 +44,8 @@ class SQLiteWorldRepository:
         # Test/backup helper; production writes go through the TypeScript store.
         with closing(sqlite3.connect(self.db_path, timeout=5.0, isolation_level=None)) as db, db:
             db.row_factory = sqlite3.Row
-            db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA busy_timeout=5000")
-            db.execute("PRAGMA synchronous=FULL")
+            for pragma in ("foreign_keys=ON", "busy_timeout=5000", "synchronous=FULL"):
+                db.execute(f"PRAGMA {pragma}")
             yield db
     @property
     def snapshot(self) -> WorldSnapshot:
@@ -65,15 +60,17 @@ class SQLiteWorldRepository:
             snapshot = self._load_snapshot(None)
             self._snapshot_cache = snapshot
             return snapshot
+    def _store(self, op: str, **args: Any) -> Any:
+        return _client.call(f"store.{op}", {"store_id": self._handle, **args})
     @property
     def revision(self) -> int:
         return self._current_revision(None)
     def _current_revision(self, connection: sqlite3.Connection | None = None) -> int:
         del connection
-        return int(_client.call("store.revision", {"store_id": self._handle}))
+        return int(self._store("revision"))
     def _load_snapshot(self, connection: sqlite3.Connection | None = None) -> WorldSnapshot:
         del connection
-        return WorldSnapshot.model_validate(_client.call("store.snapshot", {"store_id": self._handle}))
+        return WorldSnapshot.model_validate(self._store("snapshot"))
     @staticmethod
     def _snapshot_view(snapshot: WorldSnapshot) -> WorldSnapshot:
         """Detach the collections without re-copying every record."""
@@ -84,34 +81,23 @@ class SQLiteWorldRepository:
     def iter_events(
         self, *, limit: int | None = None, after_sequence: int | None = None
     ) -> Iterator[WorldEvent]:
-        for _sequence, event in self.sequenced_events(
-            limit=limit, after_sequence=after_sequence
-        ):
+        for _sequence, event in self.sequenced_events(limit=limit, after_sequence=after_sequence):
             yield event
     def events(
         self, *, limit: int | None = None, after_sequence: int | None = None
     ) -> list[WorldEvent]:
-        raw = _client.call(
-            "store.events",
-            {"store_id": self._handle, "limit": limit, "after_sequence": after_sequence},
-        )
+        raw = self._store("events", limit=limit, after_sequence=after_sequence)
         return [WorldEvent.model_validate_json(item) for item in raw]
     def sequenced_events(
         self, *, limit: int | None = None, after_sequence: int | None = None
     ) -> list[tuple[int, WorldEvent]]:
-        raw = _client.call(
-            "store.sequenced_events",
-            {"store_id": self._handle, "limit": limit, "after_sequence": after_sequence},
-        )
+        raw = self._store("sequenced_events", limit=limit, after_sequence=after_sequence)
         return [
-            (int(sequence), WorldEvent.model_validate_json(payload))
-            for sequence, payload in raw
+            (int(sequence), WorldEvent.model_validate_json(payload)) for sequence, payload in raw
         ]
     def replay(self) -> WorldSnapshot:
-        return WorldSnapshot.model_validate(_client.call("store.replay", {"store_id": self._handle}))
-    def append(
-        self, event: WorldEvent, *, expected_revision: int | None = None
-    ) -> WorldSnapshot:
+        return WorldSnapshot.model_validate(self._store("replay"))
+    def append(self, event: WorldEvent, *, expected_revision: int | None = None) -> WorldSnapshot:
         object_id = event.object.get("id")
         if not isinstance(object_id, str) or not object_id:
             raise ValueError("world events require object.id")
@@ -119,21 +105,12 @@ class SQLiteWorldRepository:
         reduced = _client.call("reduce", {"event": ws_event})
         if event.op != "remove":
             _KIND_MODELS[event.kind].model_validate(reduced["object"])
-        result = _client.call(
-            "store.append",
-            {
-                "store_id": self._handle,
-                "event": ws_event,
-                "payload_json": event.model_dump_json(),
-                "expected_revision": expected_revision,
-            },
-        )
+        result = self._store("append", event=ws_event, payload_json=event.model_dump_json(), expected_revision=expected_revision)
         if result.get("duplicate"):
             snapshot = self._load_snapshot(None)
             self._snapshot_cache = snapshot
             return self._snapshot_view(snapshot)
-        new_revision = int(result["revision"])
-        previous_revision = int(result["previous_revision"])
+        new_revision, previous_revision = int(result["revision"]), int(result["previous_revision"])
         cached = self._snapshot_cache
         if cached is not None and cached.revision == previous_revision:
             candidate = cached.model_copy(deep=False)
@@ -152,31 +129,17 @@ class SQLiteWorldRepository:
             self.flush()
         return self._snapshot_view(candidate)
     def upsert(
-        self,
-        kind: WorldObjectKind,
-        obj: BaseModel | dict,
-        *,
-        actor: str = "harness",
-        source_event_id: str | None = None,
-        expected_revision: int | None = None,
+        self, kind: WorldObjectKind, obj: BaseModel | dict, *, actor: str = "harness",
+        source_event_id: str | None = None, expected_revision: int | None = None,
     ) -> WorldSnapshot:
         data = obj.model_dump(mode="json") if isinstance(obj, BaseModel) else dict(obj)
         return self.append(
-            WorldEvent(
-                kind=kind,
-                op="upsert",
-                object=data,
-                actor=actor,
-                source_event_id=source_event_id,
-            ),
+            WorldEvent(kind=kind, op="upsert", object=data, actor=actor,
+                       source_event_id=source_event_id),
             expected_revision=expected_revision,
         )
     def remove(
-        self,
-        kind: WorldObjectKind,
-        object_id: str,
-        *,
-        actor: str = "harness",
+        self, kind: WorldObjectKind, object_id: str, *, actor: str = "harness",
         expected_revision: int | None = None,
     ) -> WorldSnapshot:
         return self.append(
@@ -188,23 +151,15 @@ class SQLiteWorldRepository:
             if self.revision != 0 or not self.export_event_path.is_file():
                 return
             # Validate the whole legacy file before touching the store.
-            with self.export_event_path.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    if line.strip():
-                        WorldEvent.model_validate_json(line)
-            with self.export_event_path.open("r", encoding="utf-8") as handle:
-                for line in handle:
-                    if line.strip():
-                        self.append(WorldEvent.model_validate_json(line))
+            events = [WorldEvent.model_validate_json(line) for line in self.export_event_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            for event in events:
+                self.append(event)
     def _write_exports(self) -> None:
-        data = _client.call("store.export_data", {"store_id": self._handle})
+        data = self._store("export_data")
         temp_events = self.export_event_path.with_suffix(self.export_event_path.suffix + ".tmp")
         temp_snapshot = self.snapshot_path.with_suffix(self.snapshot_path.suffix + ".tmp")
         try:
-            for path, text in (
-                (temp_events, data["events_text"]),
-                (temp_snapshot, data["snapshot_text"]),
-            ):
+            for path, text in ((temp_events, data["events_text"]), (temp_snapshot, data["snapshot_text"])):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(text)
                     handle.flush()
@@ -219,14 +174,8 @@ class SQLiteWorldRepository:
         """Write current event and snapshot exports at a checkpoint boundary."""
         self._write_exports()
     def integrity_check(self) -> dict[str, object]:
-        report = _client.call("store.integrity", {"store_id": self._handle})
-        return {
-            "ok": bool(report["ok"]),
-            "sqlite": list(report["sqlite"]),
-            "revision": int(report["revision"]),
-            "event_count": int(report["event_count"]),
-            "issues": list(report["issues"]),
-        }
+        report = self._store("integrity")
+        return {"ok": bool(report["ok"]), "sqlite": list(report["sqlite"]), "revision": int(report["revision"]), "event_count": int(report["event_count"]), "issues": list(report["issues"])}
     def backup_to(self, destination: Path) -> Path:
         """Create a transactionally consistent SQLite backup for restore/testing."""
         destination = Path(destination)
@@ -243,7 +192,7 @@ class SQLiteWorldRepository:
     def compact(self) -> dict[str, object]:
         """Reclaim SQLite pages without deleting event or provenance history."""
         self.flush()
-        _client.call("store.compact", {"store_id": self._handle})
+        self._store("compact")
         report = self.integrity_check()
         if not report["ok"]:
             raise ValueError(f"World compaction failed integrity verification: {report['issues']}")

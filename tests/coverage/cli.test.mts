@@ -110,6 +110,14 @@ test("world RPC engine covers every operation", (t) => {
   assert.ok(Object.keys(retrieved).length > 0);
   assert.ok(Object.values(retrieved).every(Array.isArray));
   assert.equal((engine.handle("focus", {snapshot, request: {reference: ""}}) as Fields)["reference"], "");
+  assert.equal(
+    (engine.handle("context.configure", {config: {
+      max_observations: 20, max_failures: 10, max_ruled_out: 10, max_relations: 20,
+      max_chars: 1000, focus_max_chars: 200, focus_claim_threshold: 0.7,
+      focus_enabled: true, retriever_limits: {}, token_budget: null,
+    }}) as Fields)["max_chars"],
+    1000,
+  );
   assert.equal(typeof engine.handle("render", {
     snapshot,
     config: {
@@ -169,6 +177,7 @@ test("core RPC engine covers operations, handles and errors", (t) => {
     }
   };
   assert.deepEqual(engine.handle("ping", {}), {ok: true});
+  assert.ok(Array.isArray((engine.handle("wire.schema", {}) as Fields)["Amounts"]));
   const log = engine.handle("log.open", {path: join(dir, "core.db"), run_id: "r", read_only: false}) as Fields;
   const logId = log["log_id"];
   const newEvent = {kind: "run.opened", producer: "harness", run_id: "r", payload: {}};

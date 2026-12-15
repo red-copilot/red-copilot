@@ -10,13 +10,9 @@ from .repository import WorldRepository
 MAX_POLL_CHUNK_BYTES = 1024 * 1024
 class WorldInboxCursor(JsonlCursor):
     """Incrementally validate and apply untrusted world-state JSONL submissions."""
-    def __init__(
-        self, path: Path, store: WorldRepository, *, actor: str = "agent"
-    ) -> None:
+    def __init__(self, path: Path, store: WorldRepository, *, actor: str = "agent") -> None:
         super().__init__(path)
-        self.store = store
-        self.actor = actor
-        self.line_number = 0
+        self.store, self.actor, self.line_number = store, actor, 0
     def poll(self) -> IngestReport:
         report = IngestReport()
         for line in self._lines(MAX_POLL_CHUNK_BYTES):
@@ -25,8 +21,7 @@ class WorldInboxCursor(JsonlCursor):
             if not raw:
                 continue
             try:
-                submission = WorldSubmission.model_validate_json(raw)
-                self._apply(submission)
+                self._apply(WorldSubmission.model_validate_json(raw))
                 report.accepted += 1
             except (ValidationError, ValueError, TypeError, json.JSONDecodeError) as exc:
                 report.rejected += 1
@@ -39,9 +34,5 @@ class WorldInboxCursor(JsonlCursor):
                 raise ValueError("remove submissions require object.id")
             self.store.remove(submission.kind, object_id, actor=self.actor)
             return
-        self.store.upsert(
-            submission.kind,
-            submission.object,
-            actor=self.actor,
-            source_event_id=submission.source_event_id,
-        )
+        self.store.upsert(submission.kind, submission.object, actor=self.actor,
+                          source_event_id=submission.source_event_id)
