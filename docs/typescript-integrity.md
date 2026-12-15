@@ -38,7 +38,7 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run check
 ```
 
-编辑 `.mts` 源文件后运行 `npm run build` 生成随包发布的 `engine.mjs`。CI 检查构建产物与仓库一致。完整仓库还提供跨语言回归测试。
+编辑 `.mts` 源文件后运行 `npm run build` 生成随包发布的 `engine.mjs`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs` 确认构建产物与仓库一致后提交。完整仓库还提供跨语言回归测试。
 
 ```sh
 python -m pytest tests/test_typescript_integrity.py tests/test_core_arena.py tests/test_audit.py
