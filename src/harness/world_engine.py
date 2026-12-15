@@ -5,16 +5,10 @@ The reducer, retrieval, focus and context projection implementations live in
 keeps the historical Python data classes and call surface for existing Python
 callers; all ranking and rendering decisions are made by the TypeScript engine.
 """
-
 from __future__ import annotations
-
-from .ts_runtime import RpcClient
-
-import json
 from typing import Any, Iterable
-
 from pydantic import BaseModel, ConfigDict, Field
-
+from .ts_runtime import RpcClient
 from .world.models import (
     KIND_COLLECTIONS,
     ActionRecord,
@@ -30,90 +24,47 @@ from .world.models import (
     WorldEvent,
     WorldSnapshot,
 )
-
 DEFAULT_FOCUS_CLAIM_THRESHOLD = 0.7
 DEFAULT_MAX_ESTABLISHED = 8
 DEFAULT_MAX_UNKNOWNS = 5
 CHARS_PER_TOKEN = 4
-
 _KIND_MODELS = {
-    "entity": Entity,
-    "relation": Relation,
-    "observation": Observation,
-    "artifact": Artifact,
-    "capability": Capability,
-    "hypothesis": Hypothesis,
-    "goal": Goal,
-    "action": ActionRecord,
-    "constraint": Constraint,
-    "failure": Failure,
+    "entity": Entity, "relation": Relation, "observation": Observation, "artifact": Artifact,
+    "capability": Capability, "hypothesis": Hypothesis, "goal": Goal, "action": ActionRecord,
+    "constraint": Constraint, "failure": Failure,
 }
-
 _KIND_WEIGHTS: dict[str, float] = {
-    "goals": 5.0,
-    "constraints": 4.0,
-    "capabilities": 3.5,
-    "hypotheses": 3.0,
-    "failures": 2.5,
-    "observations": 2.0,
-    "entities": 2.0,
-    "actions": 1.5,
-    "artifacts": 1.5,
-    "relations": 1.0,
+    "goals": 5.0, "constraints": 4.0, "capabilities": 3.5, "hypotheses": 3.0,
+    "failures": 2.5, "observations": 2.0, "entities": 2.0, "actions": 1.5,
+    "artifacts": 1.5, "relations": 1.0,
 }
-
 _DEFAULT_LIMITS: dict[str, int] = {
-    "goals": 8,
-    "constraints": 12,
-    "capabilities": 16,
-    "hypotheses": 12,
-    "failures": 10,
-    "observations": 24,
-    "entities": 20,
-    "actions": 16,
-    "artifacts": 16,
-    "relations": 20,
+    "goals": 8, "constraints": 12, "capabilities": 16, "hypotheses": 12, "failures": 10,
+    "observations": 24, "entities": 20, "actions": 16, "artifacts": 16, "relations": 20,
 }
-
 _ENGINE = __file__.rsplit("/", 1)[0] + "/world/engine.mjs"
-
-
 def _world_conflict(message: str) -> Exception:
     from .world.repository import WorldConflictError
-
     return WorldConflictError(message)
-
-
 _client = RpcClient(
     _ENGINE,
     label="World core",
-    errors={
-        "ValueError": ValueError,
-        "ValidationError": ValueError,
-        "WorldConflictError": _world_conflict,
-    },
+    errors={"ValueError": ValueError, "ValidationError": ValueError, "WorldConflictError": _world_conflict},
 )
-
-
+_call = _client.call
 def estimate_tokens(text: str) -> int:
     if not text:
         return 0
-    return int(_client.call("estimate_tokens", {"text": text}))
-
-
+    return int(_call("estimate_tokens", {"text": text}))
 class FocusRequest(BaseModel):
     model_config = ConfigDict(frozen=True)
-
     reference: str = ""
     subgoal: str | None = None
     claim_threshold: float = Field(default=DEFAULT_FOCUS_CLAIM_THRESHOLD, ge=0.0, le=1.0)
     max_established: int = Field(default=DEFAULT_MAX_ESTABLISHED, ge=1)
     max_unknowns: int = Field(default=DEFAULT_MAX_UNKNOWNS, ge=1)
-
-
 class FocusItem(BaseModel):
     model_config = ConfigDict(frozen=True)
-
     id: str
     kind: str
     type: str
@@ -123,24 +74,18 @@ class FocusItem(BaseModel):
     confidence: float | None = None
     score: float = 0.0
     reason: str = ""
-
-
 class FocusSet(BaseModel):
     model_config = ConfigDict(frozen=True)
-
     reference: str = ""
     subgoal: str | None = None
     established: list[FocusItem] = Field(default_factory=list)
     unknowns: list[FocusItem] = Field(default_factory=list)
     next_focus: FocusItem | None = None
     missing: list[str] = Field(default_factory=list)
-
-
 class WorldReducer:
     def apply(self, snapshot: WorldSnapshot, event: WorldEvent) -> WorldSnapshot:
-        result = _client.call("reduce", {"event": event.model_dump(mode="json")})
-        kind = str(result["kind"])
-        op = str(result["op"])
+        result = _call("reduce", {"event": event.model_dump(mode="json")})
+        kind, op = str(result["kind"]), str(result["op"])
         payload = dict(result["object"])
         object_id = payload.get("id")
         if not isinstance(object_id, str) or not object_id:
@@ -152,83 +97,46 @@ class WorldReducer:
             collection[object_id] = _KIND_MODELS[kind].model_validate(payload)
         snapshot.revision += 1
         return snapshot
-
     def replay(self, events: Iterable[WorldEvent]) -> WorldSnapshot:
         snapshot = WorldSnapshot()
         for event in events:
             self.apply(snapshot, event)
         return snapshot
-
-
 class WorldRetriever:
     KIND_WEIGHTS = _KIND_WEIGHTS
     DEFAULT_LIMITS = _DEFAULT_LIMITS
-
     def __init__(self, *, limits: dict[str, int] | None = None) -> None:
         self.limits = {**self.DEFAULT_LIMITS, **(limits or {})}
-        self._record_tokens: dict[int, tuple[Any, frozenset[str]]] = {}
-
-    @staticmethod
-    def _serialized(item: Any) -> str:
-        return json.dumps(
-            item.model_dump(mode="json", exclude_none=True),
-            ensure_ascii=False,
-            sort_keys=True,
-            default=str,
-        )
-
     def retrieve(
-        self,
-        snapshot: WorldSnapshot,
-        *,
-        query: str | None = None,
+        self, snapshot: WorldSnapshot, *, query: str | None = None
     ) -> dict[str, list[Any]]:
-        ids = _client.call(
+        ids = _call(
             "retrieve",
-            {
-                "snapshot": snapshot.model_dump(mode="json"),
-                "query": query,
-                "limits": self.limits,
-            },
+            {"snapshot": snapshot.model_dump(mode="json"), "query": query, "limits": self.limits},
         )
         output: dict[str, list[Any]] = {}
         for kind, kind_ids in ids.items():
             collection = getattr(snapshot, kind)
-            output[kind] = [
-                collection[item_id] for item_id in kind_ids if item_id in collection
-            ]
+            output[kind] = [collection[i] for i in kind_ids if i in collection]
         return output
-
-
 class FocusBuilder:
-    def __init__(self) -> None:
-        self._record_text: dict[tuple[str, int], Any] = {}
-
     def build(self, snapshot: WorldSnapshot, request: FocusRequest) -> FocusSet:
-        data = _client.call(
+        data = _call(
             "focus",
             {
                 "snapshot": snapshot.model_dump(mode="json"),
                 "request": request.model_dump(mode="json"),
             },
         )
-        established = [FocusItem.model_validate(item) for item in data["established"]]
-        unknowns = [FocusItem.model_validate(item) for item in data["unknowns"]]
-        next_focus = (
-            FocusItem.model_validate(data["next_focus"])
-            if data.get("next_focus") is not None
-            else None
-        )
+        next_focus = data.get("next_focus")
         return FocusSet(
             reference=request.reference,
             subgoal=request.subgoal,
-            established=established,
-            unknowns=unknowns,
-            next_focus=next_focus,
+            established=[FocusItem.model_validate(i) for i in data["established"]],
+            unknowns=[FocusItem.model_validate(i) for i in data["unknowns"]],
+            next_focus=None if next_focus is None else FocusItem.model_validate(next_focus),
             missing=list(data.get("missing", [])),
         )
-
-
 class WorldContextBuilder:
     def __init__(
         self,
@@ -267,13 +175,8 @@ class WorldContextBuilder:
                 "relations": max_relations,
             }
         )
-
     def build_focus(
-        self,
-        snapshot: WorldSnapshot,
-        *,
-        reference: str,
-        subgoal: str | None = None,
+        self, snapshot: WorldSnapshot, *, reference: str, subgoal: str | None = None
     ) -> FocusSet:
         return self.focus_builder.build(
             snapshot,
@@ -283,7 +186,6 @@ class WorldContextBuilder:
                 claim_threshold=self.focus_claim_threshold,
             ),
         )
-
     def render(
         self,
         snapshot: WorldSnapshot,
@@ -301,7 +203,7 @@ class WorldContextBuilder:
         if telemetry is not None:
             options["telemetry"] = list(telemetry)
         return str(
-            _client.call(
+            _call(
                 "render",
                 {
                     "snapshot": snapshot.model_dump(mode="json"),
