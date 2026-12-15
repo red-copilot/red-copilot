@@ -1,12 +1,9 @@
 """Agent session contracts with phase and record logic in the TypeScript engine."""
 from __future__ import annotations
 from .ts_runtime import RpcClient
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from enum import StrEnum
-from pathlib import Path
-from typing import Any, Literal, Protocol
-from .agent import AgentResult
+from collections.abc import AsyncIterator; from dataclasses import dataclass  # noqa: E702
+from enum import StrEnum; from pathlib import Path  # noqa: E702
+from typing import Any, Literal, Protocol; from .agent import AgentResult  # noqa: E702
 from .secureio import open_regular_file
 _ENGINE = Path(__file__).resolve().with_name("session") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="session")
@@ -26,18 +23,12 @@ class AgentSession(Protocol):
     async def close(self, reason: str) -> None: ...
     async def result(self) -> AgentResult: ...
 class SessionPhase(StrEnum):
-    CREATED = "created"
-    STARTED = "started"
-    PROMPTING = "prompting"
-    SETTLED = "settled"
-    CRASHED = "crashed"
-    CLOSED = "closed"
+    CREATED = "created"; STARTED = "started"; PROMPTING = "prompting"  # noqa: E702
+    SETTLED = "settled"; CRASHED = "crashed"; CLOSED = "closed"  # noqa: E702
 class SessionPhaseTracker:
     """Pure session phase machine; callers own the side effects."""
     def __init__(self, *, trace: Any = None, actor: str = "harness") -> None:
-        self._phase = SessionPhase.CREATED
-        self._trace = trace
-        self._actor = actor
+        self._phase = SessionPhase.CREATED; self._trace = trace; self._actor = actor  # noqa: E702
     @property
     def phase(self) -> SessionPhase:
         return self._phase
@@ -60,12 +51,10 @@ def feedback_record(observation: AgentObservation) -> str:
     return str(_client.call("feedback_record", {"type": observation.type, "data": observation.data}))
 def control_record(reason: str) -> str:
     return str(_client.call("control_record", {"reason": reason}))
+def _append_line(path: Path, line: str) -> int:
+    with open_regular_file(path, "a") as handle:
+        handle.write(line); handle.flush(); return handle.tell()  # noqa: E702
 def append_feedback(path: Path, line: str) -> int:
-    with open_regular_file(path, "a") as handle:
-        handle.write(line)
-        handle.flush()
-        return handle.tell()
+    return _append_line(path, line)
 def append_control(path: Path, line: str) -> None:
-    with open_regular_file(path, "a") as handle:
-        handle.write(line)
-        handle.flush()
+    _append_line(path, line)

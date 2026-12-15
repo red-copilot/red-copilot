@@ -1,18 +1,14 @@
 """Usage accounting and soft ceiling decisions backed by the budget TypeScript engine."""
 from __future__ import annotations
 from .ts_runtime import RpcClient, SerializationError
-import time
-from collections.abc import Mapping
-from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import Any
-from .models import BudgetSpec
+import time; from collections.abc import Mapping  # noqa: E702
+from dataclasses import asdict, dataclass; from pathlib import Path  # noqa: E702
+from typing import Any; from .models import BudgetSpec  # noqa: E702
 from .trace import TraceRecorder
 FINALIZE_GRACE_SECONDS = 180
 USAGE_DIMENSION_SOURCES: dict[str, tuple[str, str]] = {
     "max_tokens": ("total_tokens", "tokens"), "max_model_calls": ("model_calls", "model_calls"),
-    "max_tool_calls": ("tool_calls", "tool_calls"), "max_cost_usd": ("cost_usd", "cost_usd"),
-}
+    "max_tool_calls": ("tool_calls", "tool_calls"), "max_cost_usd": ("cost_usd", "cost_usd")}
 USAGE_DIMENSIONS = tuple(USAGE_DIMENSION_SOURCES)
 _ENGINE = Path(__file__).resolve().with_name("budget") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="budget")
@@ -30,12 +26,8 @@ def exceeded_usage_dimension(usage: Mapping[str, float], limits: Mapping[str, fl
     return _client.call("exceeded_usage_dimension", {"usage": dict(usage), "limits": dict(limits)})
 @dataclass
 class UsageMetrics:
-    input_tokens: int = 0
-    output_tokens: int = 0
-    total_tokens: int = 0
-    model_calls: int = 0
-    tool_calls: int = 0
-    cost_usd: float = 0.0
+    input_tokens: int = 0; output_tokens: int = 0; total_tokens: int = 0  # noqa: E702
+    model_calls: int = 0; tool_calls: int = 0; cost_usd: float = 0.0  # noqa: E702
     def as_dict(self) -> dict[str, int | float]:
         return asdict(self)
 def charge_usage_event(metrics: UsageMetrics, event_type: str, data: Mapping[str, Any]) -> bool:
@@ -49,13 +41,11 @@ def charge_usage_event(metrics: UsageMetrics, event_type: str, data: Mapping[str
     charged = result["metrics"]
     for field in ("input_tokens", "output_tokens", "total_tokens", "model_calls", "tool_calls"):
         setattr(metrics, field, int(charged[field]))
-    metrics.cost_usd = float(charged["cost_usd"])
-    return True
+    metrics.cost_usd = float(charged["cost_usd"]); return True  # noqa: E702
 class UsageCeiling:
     """The soft usage-ceiling edge: cross once, then open the finalize window."""
     def __init__(self) -> None:
-        self.dimension: str | None = None
-        self.deadline: float | None = None
+        self.dimension: str | None = None; self.deadline: float | None = None  # noqa: E702
     def observe(self, metrics: UsageMetrics, spec: BudgetSpec, trace: TraceRecorder) -> None:
         if self.deadline is not None:
             return

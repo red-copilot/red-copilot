@@ -1,14 +1,9 @@
 """Progress ledger schemas and thin adapter over the progress TypeScript engine."""
 from __future__ import annotations
 from .ts_runtime import RpcClient
-import json
-import math
-import os
-import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Any
-from pydantic import BaseModel, Field, field_validator
+import json; import math; import os; import tempfile  # noqa: E702
+from datetime import UTC, datetime; from pathlib import Path  # noqa: E702
+from typing import Any; from pydantic import BaseModel, Field, field_validator  # noqa: E702
 from .agent_events import ActionIntentPayload
 from .secureio import fsync_directory
 from .session import AgentEvent
@@ -39,12 +34,9 @@ def empty_steer_counts() -> dict[str, int]:
 def _format_seconds(seconds: float) -> str:
     return str(_client.call("format_seconds", {"seconds": seconds}))
 class ProgressHypothesis(BaseModel):
-    id: str
-    statement: str | None = None
-    status: str = "open"
-    confidence: float | None = None
-    evidence_for: list[str] = Field(default_factory=list)
-    evidence_against: list[str] = Field(default_factory=list)
+    id: str; statement: str | None = None; status: str = "open"  # noqa: E702
+    confidence: float | None = None  # noqa: E702
+    evidence_for: list[str] = Field(default_factory=list); evidence_against: list[str] = Field(default_factory=list)  # noqa: E702
 class ProgressLedger(BaseModel):
     schema_version: str = "harness/progress/v4"; started_at: datetime = Field(default_factory=lambda: datetime.now(UTC))  # noqa: E702
     active_goal: str | None = None; completed_subgoals: list[str] = Field(default_factory=list)  # noqa: E702
@@ -74,17 +66,13 @@ class ProgressLedger(BaseModel):
             raise ValueError("started_at must be timezone-aware")
         return value
     def _load_state(self, state: dict[str, Any]) -> None:
+        validated = ProgressLedger.model_validate(state)
         for name in ProgressLedger.model_fields:
-            value = state[name]
-            if name in ("started_at", "budget_exceeded_at"):
-                value = datetime.fromisoformat(value) if isinstance(value, str) else value
-            elif name == "hypotheses":
-                value = {str(k): ProgressHypothesis.model_validate(v) for k, v in value.items()}
-            elif name == "budget_used":
-                value = {str(k): float(v) for k, v in value.items()}
-            setattr(self, name, value)
+            setattr(self, name, getattr(validated, name))
+    def _state_call(self, op: str, **extra: Any) -> Any:
+        return _client.call(op, {"state": self.model_dump(mode="json"), **extra})
     def _apply_state(self, op: str, **args: Any) -> None:
-        self._load_state(_client.call(op, {"state": self.model_dump(mode="json"), **args}))
+        self._load_state(self._state_call(op, **args))
     @staticmethod
     def _constants() -> dict[str, float]:
         names = ("CONTEXT_RESTART_TOOL_CALLS", "CONTEXT_RESTART_BUDGET_FRACTION",
@@ -95,22 +83,21 @@ class ProgressLedger(BaseModel):
         exceeded = self.budget_exceeded_at
         return {"state": self.model_dump(mode="json"), "now": datetime.now(UTC).timestamp(),
                 "started_at": self.started_at.timestamp(),
-                "budget_exceeded_at": exceeded.timestamp() if exceeded is not None else None}
+                "budget_exceeded_at": None if exceeded is None else exceeded.timestamp()}
+    def _budget_call(self, op: str) -> Any:
+        return _client.call(op, self._budget_args())
     def record_event(self, event: AgentEvent) -> None:
         self._apply_state("record_event", event={
             "type": event.type, "data": event.data, "event_id": event.event_id})
     @property
     def context_load_fraction(self) -> float:
-        return float(_client.call("context_load_fraction", {"state": self.model_dump(mode="json")}))
+        return float(self._state_call("context_load_fraction"))
     def context_restart_due(self) -> str | None:
-        return _client.call("context_restart_due", {"state": self.model_dump(mode="json"),
-                                                    "constants": self._constants()})
+        return self._state_call("context_restart_due", constants=self._constants())
     def context_compaction_due(self) -> bool:
-        return bool(_client.call("context_compaction_due", {"state": self.model_dump(mode="json"),
-                                                           "constants": self._constants()}))
+        return bool(self._state_call("context_compaction_due", constants=self._constants()))
     def agent_telemetry_lines(self) -> list[str]:
-        return list(_client.call("agent_telemetry_lines", {"state": self.model_dump(mode="json"),
-                                                           "constants": self._constants()}))
+        return list(self._state_call("agent_telemetry_lines", constants=self._constants()))
     def record_context_restart(self) -> None:
         self._apply_state("record_context_restart")
     def record_intent(self, intent: ActionIntentPayload) -> None:
@@ -130,41 +117,37 @@ class ProgressLedger(BaseModel):
                           verdict=authorized.verdict.model_dump(mode="json"))
     @property
     def remaining_budget_fraction(self) -> float:
-        return float(_client.call("remaining_budget_fraction", self._budget_args()))
+        return float(self._budget_call("remaining_budget_fraction"))
     @property
     def wall_time_expired(self) -> bool:
-        return bool(_client.call("wall_time_expired", self._budget_args()))
+        return bool(self._budget_call("wall_time_expired"))
     @property
     def usage_snapshot(self) -> dict[str, float]:
-        raw = _client.call("usage_snapshot", {"state": self.model_dump(mode="json")})
+        raw = self._state_call("usage_snapshot")
         return {str(key): float(value) for key, value in raw.items()}
     def _budget_used(self, dimension: str) -> float | None:
-        value = _client.call("budget_used", {"state": self.model_dump(mode="json"),
-                                             "dimension": dimension})
+        value = self._state_call("budget_used", dimension=dimension)
         return None if value is None else float(value)
     @property
     def budget_exceeded_dimension(self) -> str | None:
-        return _client.call("budget_exceeded_dimension", self._budget_args())
+        return self._budget_call("budget_exceeded_dimension")
     @property
     def budget_grace_elapsed(self) -> bool:
-        return bool(_client.call("budget_grace_elapsed", self._budget_args()))
+        return bool(self._budget_call("budget_grace_elapsed"))
     def agent_budget_lines(self) -> list[str]:
-        return list(_client.call("agent_budget_lines", self._budget_args()))
+        return list(self._budget_call("agent_budget_lines"))
     def budget_fractions(self) -> dict[str, float]:
-        raw = _client.call("budget_fractions", self._budget_args())
+        raw = self._budget_call("budget_fractions")
         return {str(key): float(value) for key, value in raw.items()}
     def write(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(self.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
-        descriptor, temporary_name = tempfile.mkstemp(dir=path.parent,
-                                                      prefix=f".{path.name}.", suffix=".tmp")
+        descriptor, temporary_name = tempfile.mkstemp(
+            dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                stream.write(payload)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary_name, path)
-            fsync_directory(path.parent)
+                stream.write(payload); stream.flush(); os.fsync(stream.fileno())  # noqa: E702
+            os.replace(temporary_name, path); fsync_directory(path.parent)  # noqa: E702
         finally:
             if os.path.exists(temporary_name):
                 os.unlink(temporary_name)

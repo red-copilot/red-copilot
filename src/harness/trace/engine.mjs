@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/harness/trace/logic.mts
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 var MAX_TRACE_STRING_CHARS = 16 * 1024;
 var MAX_TRACE_EVENT_BYTES = 256 * 1024;
 var SENSITIVE_KEY = /(?:^|[_-])(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|credential|cookie|token)(?:$|[_-])/i;
@@ -103,6 +103,41 @@ function sanitizeObservabilityData(data, maxChars) {
 function optionalId(value, maxChars) {
   return typeof value === "string" && value ? redactString(value, maxChars) : null;
 }
+function pyJson(value, options) {
+  const { sortKeys, spaced } = options;
+  if (value === null || value === void 0) return "null";
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    const sep = spaced ? ", " : ",";
+    return `[${value.map((item) => pyJson(item, options)).join(sep)}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value).filter(([, item]) => item !== void 0);
+    if (sortKeys) {
+      entries.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
+    }
+    const sep = spaced ? ", " : ",";
+    const colon = spaced ? ": " : ":";
+    const body = entries.map(([key, item]) => `${JSON.stringify(key)}${colon}${pyJson(item, options)}`).join(sep);
+    return `{${body}}`;
+  }
+  return JSON.stringify(String(value));
+}
+function serializeEvent(input) {
+  const event = buildEvent(input);
+  let line = pyJson(event, { sortKeys: false, spaced: false });
+  if (Buffer.byteLength(line, "utf8") > MAX_TRACE_EVENT_BYTES) {
+    const digest = createHash("sha256").update(pyJson(event["data"], { sortKeys: true, spaced: true }), "utf8").digest("hex");
+    event["data"] = { truncated: true, sanitized_data_sha256: digest };
+    line = pyJson(event, { sortKeys: false, spaced: false });
+  }
+  return { event_id: String(event["event_id"]), line: line + "\n" };
+}
 function buildEvent(input) {
   const maxChars = typeof input.max_string_chars === "number" ? input.max_string_chars : MAX_TRACE_STRING_CHARS;
   const rawId = typeof input.event_id === "string" && input.event_id ? input.event_id : `evt_${randomUUID().replaceAll("-", "")}`;
@@ -151,6 +186,8 @@ var RpcEngine = class {
         return sanitizeObservabilityData(data["data"], maxChars);
       case "build_event":
         return buildEvent(data);
+      case "serialize_event":
+        return serializeEvent(data);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

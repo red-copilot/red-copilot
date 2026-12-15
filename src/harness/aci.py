@@ -1,8 +1,7 @@
 """Typed ACI event translation backed by the TypeScript ACI engine."""
 from __future__ import annotations
 from .ts_runtime import RpcClient
-from pathlib import Path
-from .agent_events import ActionIntentPayload, validate_typed_event
+from pathlib import Path; from .agent_events import ActionIntentPayload, validate_typed_event  # noqa: E702
 from .progress import ProgressLedger
 from .session import AgentEvent
 from .world import (
@@ -21,15 +20,12 @@ class TypedACI:
     def apply(self, event: AgentEvent, *, world: WorldRepository,
               progress: ProgressLedger, actor: str) -> int:
         if event.type == "action.intent":
-            progress.record_intent(ActionIntentPayload.model_validate(event.data))
-            return 0
-        payload = None
-        if event.type in _WORLD_EVENTS:
-            payload = validate_typed_event(event.type, event.data).model_dump(mode="json")
+            progress.record_intent(ActionIntentPayload.model_validate(event.data)); return 0  # noqa: E702
+        payload = (validate_typed_event(event.type, event.data).model_dump(mode="json")
+                   if event.type in _WORLD_EVENTS else None)
         result = _client.call("plan", {
             "event": {"type": event.type, "data": event.data, "event_id": event.event_id},
-            "payload": payload, "actor": actor, "action_intent": progress.action_intent,
-        })
+            "payload": payload, "actor": actor, "action_intent": progress.action_intent})
         if not result["ok"]:
             validate_typed_event(event.type, event.data)
             raise ValueError(str(result.get("message", "invalid ACI event")))
@@ -39,8 +35,6 @@ class TypedACI:
         mutations = result["mutations"]
         for mutation in mutations:
             kind = mutation["kind"]
-            world.upsert(
-                kind, _MODELS[kind].model_validate(mutation["object"]),
-                actor=mutation["actor"], source_event_id=event.event_id,
-            )
+            world.upsert(kind, _MODELS[kind].model_validate(mutation["object"]),
+                         actor=mutation["actor"], source_event_id=event.event_id)
         return len(mutations)

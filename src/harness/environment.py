@@ -1,30 +1,21 @@
 from __future__ import annotations
-
-import shutil
-import subprocess
-from dataclasses import dataclass
-from pathlib import Path
-
+import shutil; import subprocess  # noqa: E702
+from dataclasses import dataclass; from pathlib import Path  # noqa: E702
 from .models import EnvironmentSpec
 from .trace import TraceRecorder
 from .ts_runtime import RpcClient
-
 _ENGINE = Path(__file__).resolve().with_name("environment") / "engine.mjs"
 class EnvironmentError(RuntimeError):
     pass
-
 _client = RpcClient(_ENGINE, label="environment", errors={"EnvironmentError": EnvironmentError})
 @dataclass
 class EnvironmentHandle:
-    provider: str
-    project_name: str | None = None
-    network_name: str | None = None
+    provider: str; project_name: str | None = None; network_name: str | None = None  # noqa: E702
 class EnvironmentProvider:
     def start(self) -> EnvironmentHandle:
         raise NotImplementedError
     def stop(self, *, preserve_state: bool = False) -> None:
-        del preserve_state
-        raise NotImplementedError
+        del preserve_state; raise NotImplementedError  # noqa: E702
 class NoneEnvironment(EnvironmentProvider):
     def __init__(self, trace: TraceRecorder) -> None:
         self.trace = trace
@@ -32,13 +23,10 @@ class NoneEnvironment(EnvironmentProvider):
         self.trace.emit("environment.started", data={"provider": "none"})
         return EnvironmentHandle(provider="none")
     def stop(self, *, preserve_state: bool = False) -> None:
-        del preserve_state
-        self.trace.emit("environment.finished", data={"provider": "none"})
+        del preserve_state; self.trace.emit("environment.finished", data={"provider": "none"})  # noqa: E702
 class DockerComposeEnvironment(EnvironmentProvider):
-    def __init__(
-        self, spec: EnvironmentSpec, task_dir: Path, run_id: str, trace: TraceRecorder,
-        resume_existing: bool = False,
-    ) -> None:
+    def __init__(self, spec: EnvironmentSpec, task_dir: Path, run_id: str, trace: TraceRecorder,
+                 resume_existing: bool = False) -> None:
         if shutil.which("docker") is None:
             raise EnvironmentError("docker executable was not found")
         self.spec, self.task_dir = spec, task_dir
@@ -51,8 +39,8 @@ class DockerComposeEnvironment(EnvironmentProvider):
         result = subprocess.run(
             command, cwd=self.task_dir, capture_output=True, text=True, timeout=timeout, check=False)
         if result.returncode != 0:
-            error = _client.call("compose_error", {"args": list(args), "stderr": result.stderr})
-            raise EnvironmentError(str(error))
+            raise EnvironmentError(
+                str(_client.call("compose_error", {"args": list(args), "stderr": result.stderr})))
         return result
     def start(self) -> EnvironmentHandle:
         if not self.manifest.is_file():
@@ -66,9 +54,8 @@ class DockerComposeEnvironment(EnvironmentProvider):
             self._compose("start")
         else:
             self._compose("up", "-d", "--build")
-        return EnvironmentHandle(
-            provider="docker-compose", project_name=self.project_name,
-            network_name=f"{self.project_name}_default")
+        return EnvironmentHandle(provider="docker-compose", project_name=self.project_name,
+                                 network_name=f"{self.project_name}_default")
     def stop(self, *, preserve_state: bool = False) -> None:
         plan = _client.call("stop_plan", {"preserve_state": preserve_state})
         try:
@@ -76,11 +63,8 @@ class DockerComposeEnvironment(EnvironmentProvider):
         finally:
             self.trace.emit("environment.finished", data={
                 "provider": "docker-compose", "project_name": self.project_name})
-def build_environment(
-    spec: EnvironmentSpec, *, task_dir: Path, run_id: str, trace: TraceRecorder,
-    resume_existing: bool = False,
-) -> EnvironmentProvider:
-    kind = str(_client.call("provider_plan", {"provider": spec.provider})["kind"])
-    if kind == "none":
+def build_environment(spec: EnvironmentSpec, *, task_dir: Path, run_id: str, trace: TraceRecorder,
+                      resume_existing: bool = False) -> EnvironmentProvider:
+    if str(_client.call("provider_plan", {"provider": spec.provider})["kind"]) == "none":
         return NoneEnvironment(trace)
     return DockerComposeEnvironment(spec, task_dir, run_id, trace, resume_existing=resume_existing)

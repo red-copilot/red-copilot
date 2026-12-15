@@ -1,10 +1,8 @@
 """Verification contract models and verifier authority backed by TypeScript."""
 from __future__ import annotations
 from .ts_runtime import RpcClient, SerializationError
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from pathlib import Path
-from typing import Literal, Self
+from dataclasses import dataclass, field; from datetime import UTC, datetime  # noqa: E702
+from pathlib import Path; from typing import Literal, Self  # noqa: E702
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 EvidenceProducer = Literal["tool_adapter", "task_verifier", "benchmark_evaluator"]
 ObservationProducer = Literal["harness_probe", "benchmark_evaluator"]
@@ -22,8 +20,7 @@ class EvidenceRef(BaseModel):
     artifact_hash: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")  # noqa: E702
     @model_validator(mode="after")
     def validate_provenance(self) -> Self:
-        _client.call("validate_evidence_ref", {"payload": self.model_dump(mode="json")})
-        return self
+        _client.call("validate_evidence_ref", {"payload": self.model_dump(mode="json")}); return self  # noqa: E702
 class ObservationRecord(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     schema_version: Literal["harness/observation/v1"] = "harness/observation/v1"; observation_id: str = Field(min_length=1, max_length=256)  # noqa: E702
@@ -32,8 +29,7 @@ class ObservationRecord(BaseModel):
     artifact_hash: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")  # noqa: E702
     @model_validator(mode="after")
     def validate_observation(self) -> Self:
-        _client.call("validate_observation", {"payload": self.model_dump(mode="json")})
-        return self
+        _client.call("validate_observation", {"payload": self.model_dump(mode="json")}); return self  # noqa: E702
 class ActionVerdict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     schema_version: Literal["harness/action-verdict/v1"] = "harness/action-verdict/v1"; run_id: str = Field(min_length=1, max_length=256)  # noqa: E702
@@ -46,8 +42,7 @@ class ActionVerdict(BaseModel):
         return self.status
     @model_validator(mode="after")
     def validate_verdict(self) -> Self:
-        _client.call("validate_action_verdict", {"payload": self.model_dump(mode="json")})
-        return self
+        _client.call("validate_action_verdict", {"payload": self.model_dump(mode="json")}); return self  # noqa: E702
 class ObjectiveVerdict(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     schema_version: Literal["harness/objective-verdict/v1"] = "harness/objective-verdict/v1"; run_id: str = Field(min_length=1, max_length=256)  # noqa: E702
@@ -55,8 +50,7 @@ class ObjectiveVerdict(BaseModel):
     status: ObjectiveStatus; evidence: tuple[EvidenceRef, ...] = ()  # noqa: E702
     @model_validator(mode="after")
     def validate_verdict(self) -> Self:
-        _client.call("validate_objective_verdict", {"payload": self.model_dump(mode="json")})
-        return self
+        _client.call("validate_objective_verdict", {"payload": self.model_dump(mode="json")}); return self  # noqa: E702
 @dataclass(frozen=True, slots=True)
 class VerifierAuthority:
     producer: EvidenceProducer; _registry_nonce: object = field(repr=False, compare=False); _capability: object = field(repr=False, compare=False)  # noqa: E702
@@ -69,26 +63,25 @@ class AuthorizedObjectiveVerdict:
 class VerifierRegistry:
     """Issues in-process capabilities for Harness-owned verification producers."""
     def __init__(self) -> None:
-        self._nonce: object = _client.call("new_token")
-        self._capabilities: dict[EvidenceProducer, object] = {}
+        self._nonce: object = _client.call("new_token"); self._capabilities: dict[EvidenceProducer, object] = {}  # noqa: E702
     def register(self, producer: EvidenceProducer) -> VerifierAuthority:
         if producer in self._capabilities:
             raise ValueError(f"verifier producer is already registered: {producer}")
-        capability = _client.call("new_token")
-        self._capabilities[producer] = capability
+        capability = _client.call("new_token"); self._capabilities[producer] = capability  # noqa: E702
         return VerifierAuthority(producer, self._nonce, capability)
-    def authorize_action(self, authority: VerifierAuthority,
-                         verdict: ActionVerdict) -> AuthorizedActionVerdict:
+    def authorize_action(self, authority: VerifierAuthority, verdict: ActionVerdict) -> AuthorizedActionVerdict:
         self._validate_authority(authority, verdict.producer)
         return AuthorizedActionVerdict(verdict, self._nonce, authority._capability)
-    def authorize_objective(self, authority: VerifierAuthority,
-                            verdict: ObjectiveVerdict) -> AuthorizedObjectiveVerdict:
+    def authorize_objective(self, authority: VerifierAuthority, verdict: ObjectiveVerdict) -> AuthorizedObjectiveVerdict:
         self._validate_authority(authority, verdict.producer)
         return AuthorizedObjectiveVerdict(verdict, self._nonce, authority._capability)
     def is_authorized_action(self, authorized: object) -> bool:
         return self._is_authorized(authorized, AuthorizedActionVerdict)
     def is_authorized_objective(self, authorized: object) -> bool:
         return self._is_authorized(authorized, AuthorizedObjectiveVerdict)
+    def _payload(self, *, nonce: object, capability: object, producer: object) -> dict[str, object]:
+        return {"nonce": nonce, "capability": capability, "producer": producer,
+                "registry_nonce": self._nonce, "capabilities": dict(self._capabilities)}
     def _validate_authority(self, authority: VerifierAuthority, producer: EvidenceProducer) -> None:
         if type(authority) is not VerifierAuthority:
             raise ValueError("verifier authority is invalid for this producer")
@@ -104,9 +97,8 @@ class VerifierRegistry:
         if type(authorized) is not expected_type:
             return False
         authority = authorized
-        payload = {"nonce": authority._registry_nonce, "capability": authority._capability,
-                   "producer": authority.verdict.producer, "registry_nonce": self._nonce,
-                   "capabilities": dict(self._capabilities)}
+        payload = self._payload(nonce=authority._registry_nonce, capability=authority._capability,
+                                producer=authority.verdict.producer)
         try:
             return bool(_client.call("is_authorized", payload))
         except SerializationError:

@@ -1,16 +1,7 @@
-"""TypeScript Pi adapter compatibility layer.
-
-Event normalization, request/command/prompt assembly, gateway metadata and
-output redaction/truncation live in ``harness/pi_adapter/*.mts`` and are
-bundled to ``harness/pi_adapter/engine.mjs``. This module keeps the historical
-Python helper and ``PiAdapter`` call surface; only file and process I/O stays
-here.
-"""
+"""TypeScript Pi adapter compatibility layer."""
 from __future__ import annotations
-import shutil
-import time
-from pathlib import Path
-from typing import Any
+import shutil; import time  # noqa: E702
+from pathlib import Path; from typing import Any  # noqa: E702
 from .agent import AgentError
 from .models import AgentSpec, TaskSpec
 from .secureio import open_beneath
@@ -18,8 +9,7 @@ from .trace import TraceRecorder
 from .ts_runtime import RpcClient
 _ENGINE = Path(__file__).resolve().with_name("pi_adapter") / "engine.mjs"
 _client = RpcClient(
-    _ENGINE, label="Pi adapter", errors={"AgentError": AgentError}, default=lambda _value: None
-)
+    _ENGINE, label="Pi adapter", errors={"AgentError": AgentError}, default=lambda _value: None)
 _call = _client.call
 _PI_FIELDS = (
     "launcher_args", "provider", "model", "thinking", "tools", "approve_project",
@@ -47,50 +37,34 @@ def _pi_config(pi: Any) -> dict[str, Any]:
     return config
 class PiAdapter:
     """Normalize a container Pi ``--mode rpc`` stream and build its argv."""
-    def __init__(
-        self,
-        spec: AgentSpec,
-        *,
-        trace: TraceRecorder,
-        include_solver_protocol: bool = True,
-    ) -> None:
+    def __init__(self, spec: AgentSpec, *, trace: TraceRecorder,
+                 include_solver_protocol: bool = True) -> None:
         if spec.pi is None:
             raise AgentError("Pi agent requires a pi configuration block")
         if not spec.image:
             raise AgentError("Pi agent requires a container image")
         if shutil.which("docker") is None:
             raise AgentError("docker executable was not found")
-        self.spec = spec
-        self.pi = spec.pi
-        self.trace = trace
+        self.spec, self.pi, self.trace = spec, spec.pi, trace
         self.include_solver_protocol = include_solver_protocol
         self._tool_started: dict[str, float] = {}
-    def _normalize_line(
-        self, line: str, *, account_model: bool
-    ) -> list[tuple[str, dict[str, Any]]]:
+    def _normalize_line(self, line: str, *,
+                        account_model: bool) -> list[tuple[str, dict[str, Any]]]:
         current = getattr(self, "_tool_started", None)
         started = current if isinstance(current, dict) else {}
-        result = _call(
-            "normalize.normalize_line",
-            {
-                "line": line,
-                "account_model": account_model,
-                "model": getattr(self.pi, "model", None),
-                "tool_started": started,
-                "now": time.monotonic(),
-            },
-        )
+        result = _call("normalize.normalize_line", {
+            "line": line, "account_model": account_model,
+            "model": getattr(self.pi, "model", None), "tool_started": started,
+            "now": time.monotonic()})
         updated = result.get("tool_started")
         if isinstance(updated, dict):
             if isinstance(current, dict):
-                current.clear()
-                current.update(updated)
+                current.clear(); current.update(updated)  # noqa: E702
             else:
                 self._tool_started = dict(updated)
         return [(event_type, data) for event_type, data in result.get("events", [])]
-    def _prepare_agent_dir(
-        self, *, run_dir: Path, gateway_url: str | None, gateway_token: str | None
-    ) -> Path:
+    def _prepare_agent_dir(self, *, run_dir: Path, gateway_url: str | None,
+                           gateway_token: str | None) -> Path:
         agent_dir = run_dir / "pi-agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         if self.pi.harness_extension:
@@ -100,38 +74,22 @@ class PiAdapter:
             ) as handle:
                 handle.write(asset.read_text(encoding="utf-8"))
         if gateway_url and gateway_token:
-            payload = _call(
-                "config.gateway_models",
-                {
-                    "gateway_url": gateway_url,
-                    "gateway_token_present": True,
-                    "model": self.pi.model,
-                    "thinking": self.pi.thinking,
-                    "context_window_tokens": self.pi.context_window_tokens,
-                },
-            )
+            payload = _call("config.gateway_models", {
+                "gateway_url": gateway_url, "gateway_token_present": True,
+                "model": self.pi.model, "thinking": self.pi.thinking,
+                "context_window_tokens": self.pi.context_window_tokens})
             if payload is not None:
                 with open_beneath(run_dir, Path("pi-agent/models.json"), "w") as handle:
                     handle.write(payload)
         return agent_dir
     def _pi_args(self, *, gateway_enabled: bool, session_id: str | None = None) -> list[str]:
-        return _call(
-            "config.pi_args",
-            {
-                "pi": _pi_config(self.pi),
-                "gateway_enabled": gateway_enabled,
-                "session_id": session_id,
-            },
-        )
+        return _call("config.pi_args", {
+            "pi": _pi_config(self.pi), "gateway_enabled": gateway_enabled,
+            "session_id": session_id})
     def _prompt_text(self, task: TaskSpec) -> str:
-        return _call(
-            "prompt.build",
-            {
-                "system_prompt": self._system_prompt(),
-                "objective": task.objective.description,
-                "include_solver_protocol": bool(self.include_solver_protocol),
-            },
-        )
+        return _call("prompt.build", {
+            "system_prompt": self._system_prompt(), "objective": task.objective.description,
+            "include_solver_protocol": bool(self.include_solver_protocol)})
     def _system_prompt(self) -> str:
         reference = self.pi.system_prompt_file
         if not reference:
@@ -140,16 +98,8 @@ class PiAdapter:
         if not path.is_file():
             raise AgentError(f"Pi system prompt file was not found: {reference}")
         return _call("prompt.system_prefix", {"text": path.read_text(encoding="utf-8")})
-    def _command(
-        self, task: TaskSpec, *, gateway_enabled: bool, session_id: str | None = None
-    ) -> list[str]:
-        config = _pi_config(self.pi)
-        config["binary"] = self.pi.binary
-        return _call(
-            "config.pi_command",
-            {
-                "pi": config,
-                "gateway_enabled": gateway_enabled,
-                "session_id": session_id,
-            },
-        )
+    def _command(self, task: TaskSpec, *, gateway_enabled: bool,
+                 session_id: str | None = None) -> list[str]:
+        config = _pi_config(self.pi); config["binary"] = self.pi.binary  # noqa: E702
+        return _call("config.pi_command", {
+            "pi": config, "gateway_enabled": gateway_enabled, "session_id": session_id})

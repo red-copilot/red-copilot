@@ -4,6 +4,7 @@ import {
   headTailClip,
   redactString,
   sanitizeObservabilityData,
+  serializeEvent,
 } from "./logic.mts";
 import type {BuildEventInput} from "./logic.mts";
 
@@ -39,6 +40,8 @@ export class RpcEngine {
         return sanitizeObservabilityData(data["data"], maxChars);
       case "build_event":
         return buildEvent(data as BuildEventInput);
+      case "serialize_event":
+        return serializeEvent(data as BuildEventInput);
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

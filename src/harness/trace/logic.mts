@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {createHash, randomUUID} from "node:crypto";
 
 export type Fields = Record<string, unknown>;
 
@@ -118,6 +118,50 @@ export function sanitizeObservabilityData(data: unknown, maxChars: number): Fiel
 
 function optionalId(value: unknown, maxChars: number): string | null {
   return typeof value === "string" && value ? redactString(value, maxChars) : null;
+}
+
+function pyJson(
+  value: unknown,
+  options: {sortKeys: boolean; spaced: boolean},
+): string {
+  const {sortKeys, spaced} = options;
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (!Number.isFinite(value)) return value > 0 ? "Infinity" : "-Infinity";
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    const sep = spaced ? ", " : ",";
+    return `[${value.map((item) => pyJson(item, options)).join(sep)}]`;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Fields).filter(([, item]) => item !== undefined);
+    if (sortKeys) {
+      entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    }
+    const sep = spaced ? ", " : ",";
+    const colon = spaced ? ": " : ":";
+    const body = entries
+      .map(([key, item]) => `${JSON.stringify(key)}${colon}${pyJson(item, options)}`)
+      .join(sep);
+    return `{${body}}`;
+  }
+  return JSON.stringify(String(value));
+}
+
+export function serializeEvent(input: BuildEventInput): {event_id: string; line: string} {
+  const event = buildEvent(input);
+  let line = pyJson(event, {sortKeys: false, spaced: false});
+  if (Buffer.byteLength(line, "utf8") > MAX_TRACE_EVENT_BYTES) {
+    const digest = createHash("sha256")
+      .update(pyJson(event["data"], {sortKeys: true, spaced: true}), "utf8")
+      .digest("hex");
+    event["data"] = {truncated: true, sanitized_data_sha256: digest};
+    line = pyJson(event, {sortKeys: false, spaced: false});
+  }
+  return {event_id: String(event["event_id"]), line: line + "\n"};
 }
 
 export interface BuildEventInput {

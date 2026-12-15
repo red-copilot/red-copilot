@@ -11,10 +11,12 @@ import {
 } from "../../src/harness/session/logic.mts";
 import {RpcEngine as SessionRpc, encodeError as sessionEncodeError} from "../../src/harness/session/rpc.mts";
 import {
+  MAX_TRACE_EVENT_BYTES,
   buildEvent,
   headTailClip,
   redactString,
   sanitizeObservabilityData,
+  serializeEvent,
 } from "../../src/harness/trace/logic.mts";
 import {RpcEngine as TraceRpc, encodeError as traceEncodeError} from "../../src/harness/trace/rpc.mts";
 import {parseSeenCallIds} from "../../src/harness/tool_adapter/logic.mts";
@@ -418,6 +420,49 @@ test("trace clipping, redaction, sanitization and event building", () => {
   assert.equal(rpcEvent["event_id"], "e");
   assert.equal(rpcEvent["actor"], "harness");
   assert.equal(rpcEvent["run_id"], "");
+
+  const serialized = serializeEvent({
+    event_type: "action.done",
+    event_id: "evt-serial",
+    actor: "agent",
+    data: {z: 1, a: ["x", null, true, 2.5]},
+    run_id: "run",
+    task_id: "task",
+    ts: "2026-01-01T00:00:00+00:00",
+  });
+  assert.equal(serialized.event_id, "evt-serial");
+  assert.equal(serialized.line.endsWith("\n"), true);
+  const parsed = JSON.parse(serialized.line) as Record<string, unknown>;
+  assert.equal(parsed["type"], "action.done");
+  assert.deepEqual(parsed["data"], {z: 1, a: ["x", null, true, 2.5]});
+  const nonFinite = serializeEvent({
+    event_type: "nonfinite",
+    event_id: "evt-nonfinite",
+    data: {nan: Number.NaN, inf: Number.POSITIVE_INFINITY, neg: Number.NEGATIVE_INFINITY},
+  });
+  assert.ok(nonFinite.line.includes("NaN"));
+  assert.ok(nonFinite.line.includes("Infinity"));
+  const huge = serializeEvent({
+    event_type: "big",
+    event_id: "evt-big",
+    data: {
+      items: Array.from({length: 20}, (_, index) => "x".repeat(15000) + index),
+      alpha: 1,
+      zed: 2,
+    },
+  });
+  const hugeParsed = JSON.parse(huge.line) as Record<string, unknown>;
+  const hugeData = hugeParsed["data"] as Record<string, unknown>;
+  assert.equal(hugeData["truncated"], true);
+  assert.match(String(hugeData["sanitized_data_sha256"]), /^[0-9a-f]{64}$/);
+  assert.ok(huge.line.length > 0);
+  const rpcSerialized = rpc.handle("serialize_event", {
+    event_id: "evt-rpc",
+    data: {b: 2, a: {d: 4, c: -1}},
+  }) as {event_id: string; line: string};
+  assert.equal(rpcSerialized.event_id, "evt-rpc");
+  assert.equal(rpcSerialized.line.endsWith("\n"), true);
+  assert.ok(MAX_TRACE_EVENT_BYTES > 0);
   assert.throws(() => rpc.handle("bogus", {}), /unknown operation/);
   assert.deepEqual(traceEncodeError(new Error("bad")), {name: "Error", message: "bad"});
   assert.deepEqual(traceEncodeError(1), {name: "Error", message: "1"});

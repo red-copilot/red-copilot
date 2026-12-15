@@ -1,19 +1,13 @@
 from __future__ import annotations
-
-import asyncio
-import tempfile
-from dataclasses import dataclass
-from pathlib import Path
-
+import asyncio; import tempfile  # noqa: E702
+from dataclasses import dataclass; from pathlib import Path  # noqa: E702
 from .agent import AgentError, AgentRunContext
 from .models import AgentSpec, TaskSpec
 from .pi_container import ContainerPiAdapter
 from .trace import TraceRecorder
 from .ts_runtime import RpcClient
-
 _ENGINE = Path(__file__).resolve().with_name("subagent") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="subagent", errors={"AgentError": AgentError})
-
 SUBAGENT_SYSTEM_PROMPT = (
     "You are a focused sub-agent dispatched by a parent security agent inside "
     "an authorized benchmark. Solve exactly the task below, then stop. Work "
@@ -25,13 +19,10 @@ SUBAGENT_SYSTEM_PROMPT = (
 )
 @dataclass(frozen=True)
 class SubagentResult:
-    text: str
-    returncode: int
-    timed_out: bool
+    text: str; returncode: int; timed_out: bool  # noqa: E702
 @dataclass(frozen=True)
 class _RunOutcome:
-    returncode: int
-    timed_out: bool
+    returncode: int; timed_out: bool  # noqa: E702
 def _assistant_text(stdout: str) -> str:
     """Extract assistant text blocks from Pi RPC JSONL without trusting them."""
     return str(_client.call("assistant_text", {"stdout": stdout}))
@@ -48,47 +39,38 @@ def _stub_task(objective: str, *, timeout: float) -> TaskSpec:
 async def _run_rpc_subagent(
     *, spec: AgentSpec, objective: str, timeout: float, workdir: Path, scratch: Path
 ) -> _RunOutcome:
-    run_dir = scratch / "state" / "run"
-    task_dir = scratch / "task"
-    run_dir.mkdir(parents=True)
-    task_dir.mkdir(parents=True)
+    run_dir, task_dir = scratch / "state" / "run", scratch / "task"
+    run_dir.mkdir(parents=True); task_dir.mkdir(parents=True)  # noqa: E702
     (task_dir / "verifier.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
     task = _stub_task(objective, timeout=timeout)
     trace = TraceRecorder(scratch / "trace.jsonl", scratch.name, "subagent")
     adapter = ContainerPiAdapter(
         spec, trace=trace, include_solver_protocol=False,
         extra_mounts=[(workdir, "/workspace")], workdir="/workspace")
-    context = AgentRunContext(task=task, task_dir=task_dir, run_dir=run_dir)
-    session = await adapter.start_session(context)
-    timed_out = False
-    settled = False
+    session = await adapter.start_session(
+        AgentRunContext(task=task, task_dir=task_dir, run_dir=run_dir))
+    timed_out = settled = False
     async def consume() -> None:
         nonlocal settled
         async for event in session.events():
             if event.type == "pi.agent_settled":
                 settled = True
-
     try:
         await asyncio.wait_for(consume(), timeout=timeout)
     except TimeoutError:
-        timed_out = True
-        await session.close("subagent_timeout")
+        timed_out = True; await session.close("subagent_timeout")  # noqa: E702
     except BaseException:
-        await session.close("subagent_error")
-        raise
+        await session.close("subagent_error"); raise  # noqa: E702
     result = await session.result()
-    return _RunOutcome(
-        returncode=0 if settled and not timed_out else result.returncode, timed_out=timed_out)
+    return _RunOutcome(0 if settled and not timed_out else result.returncode, timed_out)
 def run_subagent(
     spec: AgentSpec, objective: str, *, timeout: float = 300.0, cwd: Path | None = None
 ) -> SubagentResult:
     """Run one isolated container Pi RPC sub-agent and return unverified text."""
     _client.call("validate_spec", {"has_pi": spec.pi is not None, "image": spec.image})
     sub_spec = spec.model_copy(deep=True)
-    sub_spec.pi.system_prompt_file = None
-    sub_spec.executors = []
-    workdir = (cwd or Path(".")).resolve()
-    workdir.mkdir(parents=True, exist_ok=True)
+    sub_spec.pi.system_prompt_file = None; sub_spec.executors = []  # noqa: E702
+    workdir = (cwd or Path(".")).resolve(); workdir.mkdir(parents=True, exist_ok=True)  # noqa: E702
     with tempfile.TemporaryDirectory(prefix="harness-subagent-") as scratch_name:
         scratch = Path(scratch_name)
         outcome = asyncio.run(_run_rpc_subagent(

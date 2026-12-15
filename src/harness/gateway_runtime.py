@@ -1,45 +1,32 @@
 from __future__ import annotations
-
-import secrets
-import socket
-import threading
-import time
-from dataclasses import dataclass
-from pathlib import Path
-
+import secrets; import socket; import threading; import time  # noqa: E702
+from dataclasses import dataclass; from pathlib import Path  # noqa: E702
 import uvicorn
-
 from .gateway import ModelPricing, create_gateway_app
 from .policy import load_policy
 from .trace import TraceRecorder
 from .ts_runtime import RpcClient
-
 _ENGINE = Path(__file__).resolve().with_name("gateway_runtime") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="gateway runtime")
 class GatewayRuntimeError(RuntimeError):
     pass
 @dataclass(frozen=True)
 class GatewayConfig:
-    policy_path: Path | None = None
-    model_upstream: str | None = None
-    model_api_key: str | None = None
-    input_price_per_million_usd: float = 0.0
-    output_price_per_million_usd: float = 0.0
+    policy_path: Path | None = None; model_upstream: str | None = None  # noqa: E702
+    model_api_key: str | None = None  # noqa: E702
+    input_price_per_million_usd: float = 0.0; output_price_per_million_usd: float = 0.0  # noqa: E702
 class HostGatewayRuntime:
     """Host-side Gateway exposed to the Pi container through Docker."""
-    def __init__(
-        self, *, config: GatewayConfig, run_dir: Path, task_dir: Path, trace: TraceRecorder
-    ) -> None:
+    def __init__(self, *, config: GatewayConfig, run_dir: Path, task_dir: Path,
+                 trace: TraceRecorder) -> None:
         self.config, self.run_dir, self.task_dir, self.trace = config, run_dir, task_dir, trace
         plan = _client.call("runtime_plan", {
             "run_dir": str(run_dir), "input_price": config.input_price_per_million_usd,
             "output_price": config.output_price_per_million_usd})
         self.usage_event_path = Path(str(plan["usage_event_path"]))
-        self.token = secrets.token_urlsafe(32)
-        self.listen_host = str(plan["listen_host"])
+        self.token = secrets.token_urlsafe(32); self.listen_host = str(plan["listen_host"])  # noqa: E702
         self.port = self._pick_port(self.listen_host)
-        labels = _client.call("runtime_labels", {"port": self.port})
-        self.url = str(labels["url"])
+        labels = _client.call("runtime_labels", {"port": self.port}); self.url = str(labels["url"])  # noqa: E702
         app = create_gateway_app(
             event_file=Path(str(plan["event_file"])), trusted_event_file=self.usage_event_path,
             workspace=run_dir, task_dir=task_dir, policy=load_policy(config.policy_path),
@@ -53,18 +40,16 @@ class HostGatewayRuntime:
     @staticmethod
     def _pick_port(host: str) -> int:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind((host, 0))
-            return int(sock.getsockname()[1])
+            sock.bind((host, 0)); return int(sock.getsockname()[1])  # noqa: E702
     def start(self) -> None:
-        self.thread.start()
-        started_at = time.monotonic()
+        self.thread.start(); started_at = time.monotonic()  # noqa: E702
         while not self.server.started:
             state = _client.call("startup_state", {
                 "alive": self.thread.is_alive(), "elapsed": time.monotonic() - started_at})
             if state.get("error"):
                 raise GatewayRuntimeError(str(state["error"]))
             time.sleep(float(state["sleep"]))
-        policy_path = str(self.config.policy_path) if self.config.policy_path is not None else None
+        policy_path = None if self.config.policy_path is None else str(self.config.policy_path)
         event = _client.call("started_event", {
             "url": self.url, "listen_host": self.listen_host,
             "model_upstream": self.config.model_upstream, "policy_path": policy_path})
@@ -72,14 +57,11 @@ class HostGatewayRuntime:
     def stop(self) -> None:
         if not self.thread.is_alive():
             return
-        self.server.should_exit = True
-        self.thread.join(timeout=5)
+        self.server.should_exit = True; self.thread.join(timeout=5)  # noqa: E702
         if self.thread.is_alive():
             raise GatewayRuntimeError("gateway server did not stop cleanly")
         self.trace.emit("gateway.finished", data={"url": self.url})
-
 GatewayRuntime = HostGatewayRuntime
-def build_gateway_runtime(
-    *, config: GatewayConfig, run_dir: Path, task_dir: Path, trace: TraceRecorder
-) -> GatewayRuntime:
+def build_gateway_runtime(*, config: GatewayConfig, run_dir: Path, task_dir: Path,
+                          trace: TraceRecorder) -> GatewayRuntime:
     return HostGatewayRuntime(config=config, run_dir=run_dir, task_dir=task_dir, trace=trace)
