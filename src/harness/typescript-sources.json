@@ -49,8 +49,8 @@
     "src/harness/core/law.mts": "5390e9e882964cbcc5331296f97d8340cb869944d6d7f2037c121e71de1fe803",
     "src/harness/core/log.mts": "f12e4e4a055d05dc1768cf4b0b18c56508e33283684ecf5af83c5f52affeffe3",
     "src/harness/core/loop.mts": "c08c3d9dd1ffa87398da6cf7b28d014120d2c48306b179996cff8f6bee4cb325",
-    "src/harness/core/rpc.mts": "bc78b2cf4f32665abbc85830cf7894e1ca5e30b73ed3e2709e068899c36a8ed4",
-    "src/harness/core/util.mts": "8318841c6cb09b2d042299173e36c2818305e96c83e4c1c3850416d6a555831c",
+    "src/harness/core/rpc.mts": "e1f4d3c3c5499f015b8d8cff35c2eb66fbb1e19f7f1e4423e9ae78d24bd0e9f3",
+    "src/harness/core/util.mts": "da642676fe3ed5e4108f6d72ce01f2349032b9d49e355d6ec1b25d5b192eed7a",
     "src/harness/core/view.mts": "1d8670dc31f1ddcb5f4cbb3c6542a799cc18846fed1b6ff54496933d26b642f4",
     "src/harness/environment/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
     "src/harness/environment/logic.mts": "3569725cafe2972810db99040db1a2b49ca93e21e6973e0411761bf4eedb0880",
@@ -162,11 +162,11 @@
     "src/harness/verifier/sandbox.mts": "85e209a394772c85362e92c76fe2be3f7b7f7d475d92dd7bf80c1249309d91f0",
     "src/harness/verifier/util.mts": "78ae3b4fc962d287640768164449d686b21d33690620c34ce3da0a4dd50e81e4",
     "src/harness/world/cli.mts": "29efceed5c47dd1472d3224846c898f78536edd35fe130b473cb8659f167a2bb",
-    "src/harness/world/context.mts": "b5fa9c32ab0251b2af9d418fb9b28a7865550d8b06784db87c060fbcec843999",
+    "src/harness/world/context.mts": "33c3deb373a5060c05ca99e46d923063d049b44df6814d3b9447cf42c34b3ad1",
     "src/harness/world/focus.mts": "f7c4247f592da4b7936b41553f8662272387fa6fe0eae7c1321ada9e6d123d96",
     "src/harness/world/reducer.mts": "e968d2f77de126dec15f1467b72a32b9986313c4913b26bf032e7402c085cf7e",
     "src/harness/world/retrieval.mts": "97cc720cc26aa64de5f582ae0507e6a94481e281ba71f8fc221536683f260b85",
-    "src/harness/world/rpc.mts": "d902b328a60ed5f17dda25bb436c2ce949e39717f492731d86193a214eeff597",
+    "src/harness/world/rpc.mts": "078788de392630918c22a6c06025bf77be22138b637fe78af739b2c4b4c84bbb",
     "src/harness/world/store.mts": "40391ad8393f7c455e18004008151384ae0ac590ce61bdf953e5aa9bb08bfb54",
     "src/harness/world/util.mts": "0679f3158b52f3031eb24762da529fa6fb2c1ca916f71aa6c2e2c55fc05b159b"
   },
@@ -181,7 +181,7 @@
     "src/harness/benchmark/engine.mjs": "18613556d49f594ed1fd4a4e2c8fef8cf29aaf238872b2dc9e927c88d8d17363",
     "src/harness/budget/engine.mjs": "c7caeb2ec812d9c3600f086902364d3a72fbcc4ceeeb7d82bb6ab3d1c20ce9c7",
     "src/harness/cli/engine.mjs": "23d7cd467af903e99ef409bc3cb32551aafa2f4df68fce794e76177748ad2004",
-    "src/harness/core/engine.mjs": "3a9e1c33639ea1927e0883bf31018c524bafdfe46216a7beab51f9a424952423",
+    "src/harness/core/engine.mjs": "708116a34438e2214cfc6d6e68fed2be509e7a68f937b198cf3a66eda44446c0",
     "src/harness/environment/engine.mjs": "6e5e1f5decbe871a2274b004812f0606a23deed0ce867f08341d8aff90167fb6",
     "src/harness/execution/engine.mjs": "c2e0c68f883a83baaf9e830f64c5f8daa37a7f814174ba2c5c19bbb6903104b3",
     "src/harness/extract/engine.mjs": "344b605ce1b1d8e56a6f881de0c9376e0f500e7d5a4db6994eb40b243b153202",
@@ -207,6 +207,6 @@
     "src/harness/trace/engine.mjs": "ac4c3942492a4c9f68e5ff4ad5089419bfb42de01f3d7828d5472d2cb1d44e17",
     "src/harness/verification/engine.mjs": "2daf6bdacd5285929945117c6a7362e1c2ff31af167e28df301d15c8c72a2575",
     "src/harness/verifier/engine.mjs": "ea49615f694f289d34d9323ef89ac087981881870c83e43a9b951f711cff0b70",
-    "src/harness/world/engine.mjs": "b1aafa2858ab5593a348aaa031c0a340e980709b70cff6415fff58f55ac08ce8"
+    "src/harness/world/engine.mjs": "6bf862c9853c38d02de2c1e302e6508a03cad99a1dc4551e67cba4852cfb77a7"
   }
 }

@@ -2,7 +2,7 @@ import {reduceEvent} from "./reducer.mts";
 import {retrieve} from "./retrieval.mts";
 import {buildFocus} from "./focus.mts";
 import type {FocusRequestFields} from "./focus.mts";
-import {estimateTokens, render} from "./context.mts";
+import {configureContext, estimateTokens, render} from "./context.mts";
 import type {RenderOptions} from "./context.mts";
 import {isRecord} from "./util.mts";
 import {WorldStore} from "./store.mts";
@@ -106,6 +106,8 @@ export class RpcEngine {
         this.store(data).compact();
         return null;
       }
+      case "context.configure":
+        return configureContext(data["config"] as Parameters<typeof configureContext>[0]);
       case "estimate_tokens":
         return estimateTokens(String(data["text"] ?? ""));
       default:

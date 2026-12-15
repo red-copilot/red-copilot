@@ -8,15 +8,12 @@ class WorldRepository(Protocol):
     @property
     def snapshot(self) -> WorldSnapshot:
         """An isolated copy: callers may mutate it freely."""
-        ...
     @property
     def readonly_snapshot(self) -> WorldSnapshot:
         """The live snapshot for consumers that only read it; never mutate it."""
-        ...
     @property
     def revision(self) -> int:
         """Current revision; cheaper than a full snapshot reload."""
-        ...
     def events(
         self, *, limit: int | None = None, after_sequence: int | None = None
     ) -> list[WorldEvent]: ...
@@ -26,19 +23,10 @@ class WorldRepository(Protocol):
         self, event: WorldEvent, *, expected_revision: int | None = None
     ) -> WorldSnapshot: ...
     def upsert(
-        self,
-        kind: WorldObjectKind,
-        obj: BaseModel | dict,
-        *,
-        actor: str = "harness",
-        source_event_id: str | None = None,
-        expected_revision: int | None = None,
+        self, kind: WorldObjectKind, obj: BaseModel | dict, *, actor: str = "harness",
+        source_event_id: str | None = None, expected_revision: int | None = None,
     ) -> WorldSnapshot: ...
     def remove(
-        self,
-        kind: WorldObjectKind,
-        object_id: str,
-        *,
-        actor: str = "harness",
+        self, kind: WorldObjectKind, object_id: str, *, actor: str = "harness",
         expected_revision: int | None = None,
     ) -> WorldSnapshot: ...

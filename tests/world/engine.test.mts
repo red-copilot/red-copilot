@@ -5,7 +5,7 @@ import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {test} from "node:test";
 import {buildFocus} from "../../src/harness/world/focus.mts";
-import {estimateTokens, render} from "../../src/harness/world/context.mts";
+import {configureContext, estimateTokens, render} from "../../src/harness/world/context.mts";
 import {reduceEvent} from "../../src/harness/world/reducer.mts";
 import {retrieve} from "../../src/harness/world/retrieval.mts";
 import {WorldStore} from "../../src/harness/world/store.mts";
@@ -662,4 +662,21 @@ test("world store error branches and integrity mismatches", (t) => {
   const reopened = new WorldStore(paths);
   assert.equal(reopened.revision(), 2);
   reopened.close();
+});
+
+test("context configure applies token budgets and rejects invalid budgets", () => {
+  const base = {
+    max_observations: 20, max_failures: 10, max_ruled_out: 10, max_relations: 20,
+    max_chars: 16000, focus_max_chars: 2000, focus_claim_threshold: 0.7,
+    focus_enabled: true, retriever_limits: {},
+  };
+  const untouched = configureContext({...base, token_budget: null});
+  assert.equal(untouched.focus_max_chars, 2000);
+  assert.equal(untouched.max_chars, 16000);
+  const omitted = configureContext(base);
+  assert.equal(omitted.max_chars, 16000);
+  const limited = configureContext({...base, token_budget: 100});
+  assert.equal(limited.focus_max_chars, 100);
+  assert.equal(limited.max_chars, 300);
+  assert.throws(() => configureContext({...base, token_budget: 0}), /positive number of tokens/);
 });
