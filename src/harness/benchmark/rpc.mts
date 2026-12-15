@@ -1,4 +1,5 @@
 import * as coreSession from "./core_session.mts";
+import {arenaRequestSpec} from "./arena_requests.mts";
 import * as arena from "./arena_logic.mts";
 import * as tsec from "./tsec_logic.mts";
 import * as runner from "./runner_logic.mts";
@@ -81,6 +82,9 @@ export class RpcEngine {
         return coreSession.toolPayload(String(data["tool_call_id"]), data["tool"]);
       case "core_session.tool_action_id":
         return coreSession.toolActionId(String(data["tool_call_id"]), data["tool"]);
+
+      case "arena.request_spec":
+        return arenaRequestSpec(String(data["op"]), record(data["args"]));
 
       case "arena.first":
         return arena.first(

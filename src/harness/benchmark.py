@@ -475,36 +475,49 @@ class ArenaClient:
         except (json.JSONDecodeError, UnicodeDecodeError):
             return response.text[:2000]
 
-    # -- product API -------------------------------------------------------
+    # -- product / solver APIs ---------------------------------------------
+    async def _api(self, op: str, **args: Any) -> Any:
+        spec = _client.call("arena.request_spec", {"op": op, "args": args})
+        value = await self._request(
+            spec["method"],
+            spec["path"],
+            json_body=spec.get("json_body"),
+            params=spec.get("params"),
+            headers=spec.get("headers"),
+            solver=bool(spec.get("solver", False)),
+        )
+        shape = spec.get("shape")
+        if shape == "dict":
+            return _as_dict(value)
+        if shape == "list":
+            return _items(value)
+        if shape == "none":
+            return None
+        if shape == "solver_help":
+            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        return value
+
     async def whoami(self) -> dict[str, Any]:
-        return _as_dict(await self._request("GET", "/whoami"))
+        return await self._api("whoami")
 
     async def list_competitions(self) -> list[dict[str, Any]]:
-        body = await self._request("GET", "/competitions")
-        return _items(body)
+        return await self._api("list_competitions")
 
     async def get_competition(self, competition_id: str) -> dict[str, Any]:
-        return _as_dict(
-            await self._request("GET", f"/competitions/{competition_id}")
-        )
+        return await self._api("get_competition", competition_id=competition_id)
 
     async def list_competition_challenges(
         self, competition_id: str
     ) -> list[dict[str, Any]]:
-        body = await self._request(
-            "GET", f"/competitions/{competition_id}/challenges"
+        return await self._api(
+            "list_competition_challenges", competition_id=competition_id
         )
-        return _items(body)
 
     async def list_participants(self, competition_id: str) -> list[dict[str, Any]]:
-        body = await self._request(
-            "GET", f"/competitions/{competition_id}/participants"
-        )
-        return _items(body)
+        return await self._api("list_participants", competition_id=competition_id)
 
     async def list_my_participants(self) -> list[dict[str, Any]]:
-        body = await self._request("GET", "/participants")
-        return _items(body)
+        return await self._api("list_my_participants")
 
     async def register_participant(
         self,
@@ -530,8 +543,7 @@ class ArenaClient:
         )
 
     async def list_my_attempts(self) -> list[dict[str, Any]]:
-        body = await self._request("GET", "/attempts")
-        return _items(body)
+        return await self._api("list_my_attempts")
 
     async def create_attempt(
         self,
@@ -548,9 +560,7 @@ class ArenaClient:
         }
         if agent_description:
             body["agentDescription"] = agent_description
-        headers = (
-            {"Idempotency-Key": idempotency_key} if idempotency_key else None
-        )
+        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
         return _as_dict(
             await self._request(
                 "POST",
@@ -561,13 +571,11 @@ class ArenaClient:
         )
 
     async def get_attempt(self, attempt_id: str) -> dict[str, Any]:
-        return _as_dict(await self._request("GET", f"/attempts/{attempt_id}"))
+        return await self._api("get_attempt", attempt_id=attempt_id)
 
     async def solver_token(self, attempt_id: str) -> dict[str, Any]:
         """Render (or re-render) the attempt-scoped solver credential."""
-        return _as_dict(
-            await self._request("POST", f"/attempts/{attempt_id}/solver-token")
-        )
+        return await self._api("solver_token", attempt_id=attempt_id)
 
     async def set_solver_auth(self, *, attempt_id: str, token: str) -> None:
         self._solver = _SolverAuth(
@@ -586,8 +594,7 @@ class ArenaClient:
         return None if self._solver is None else self._solver.token
 
     async def list_environments(self, attempt_id: str) -> list[dict[str, Any]]:
-        body = await self._request("GET", f"/attempts/{attempt_id}/environments")
-        return _items(body)
+        return await self._api("list_environments", attempt_id=attempt_id)
 
     async def control_environment(
         self,
@@ -596,108 +603,72 @@ class ArenaClient:
         *,
         challenge_id: str | None = None,
     ) -> dict[str, Any]:
-        params = {"challengeId": challenge_id} if challenge_id else None
-        return _as_dict(
-            await self._request(
-                "POST",
-                f"/attempts/{attempt_id}/environment/{action}",
-                params=params,
-            )
+        return await self._api(
+            "control_environment",
+            attempt_id=attempt_id,
+            action=action,
+            challenge_id=challenge_id,
         )
 
     async def get_access(self, attempt_id: str) -> dict[str, Any]:
-        return _as_dict(await self._request("GET", f"/attempts/{attempt_id}/access"))
+        return await self._api("get_access", attempt_id=attempt_id)
 
     async def list_handouts(
         self, attempt_id: str, *, challenge_id: str | None = None
     ) -> Any:
-        params = {"challengeId": challenge_id} if challenge_id else None
-        return await self._request(
-            "GET", f"/attempts/{attempt_id}/handouts", params=params
+        return await self._api(
+            "list_handouts", attempt_id=attempt_id, challenge_id=challenge_id
         )
 
     async def download_handout(
         self, attempt_id: str, *, challenge_id: str, path: str
     ) -> Any:
-        return await self._request(
-            "GET",
-            f"/attempts/{attempt_id}/handouts/content",
-            params={"challengeId": challenge_id, "path": path},
+        return await self._api(
+            "download_handout",
+            attempt_id=attempt_id,
+            challenge_id=challenge_id,
+            path=path,
         )
 
     async def submit_flag(
         self, attempt_id: str, *, challenge_id: str, flag: str
     ) -> dict[str, Any]:
-        return _as_dict(
-            await self._request(
-                "POST",
-                f"/attempts/{attempt_id}/submissions",
-                json_body={"challengeId": challenge_id, "flag": flag},
-            )
+        return await self._api(
+            "submit_flag", attempt_id=attempt_id, challenge_id=challenge_id, flag=flag
         )
 
     async def get_report(self, attempt_id: str) -> dict[str, Any]:
-        return _as_dict(await self._request("GET", f"/attempts/{attempt_id}/report"))
+        return await self._api("get_report", attempt_id=attempt_id)
 
     async def close_attempt(self, attempt_id: str) -> None:
         """End the whole attempt. Irreversible; callers opt in explicitly."""
-        await self._request("POST", f"/attempts/{attempt_id}/environment/close")
+        await self._api("close_attempt", attempt_id=attempt_id)
 
-    # -- solver API (attempt token) ---------------------------------------
     async def solver_list_challenges(self) -> list[dict[str, Any]]:
-        body = await self._request("GET", "/challenges", solver=True)
-        return _items(body)
+        return await self._api("solver_list_challenges")
 
     async def solver_files(self, unique_code: str) -> Any:
-        return await self._request(
-            "GET",
-            "/challenges/files",
-            params={"unique_code": unique_code},
-            solver=True,
-        )
+        return await self._api("solver_files", unique_code=unique_code)
 
     async def solver_download_file(self, unique_code: str, path: str) -> Any:
-        return await self._request(
-            "GET",
-            "/challenges/files",
-            params={"unique_code": unique_code, "path": path},
-            solver=True,
+        return await self._api(
+            "solver_download_file", unique_code=unique_code, path=path
         )
 
     async def solver_start(self, unique_code: str) -> dict[str, Any]:
-        return _as_dict(
-            await self._request(
-                "POST",
-                "/challenges/start",
-                params={"unique_code": unique_code},
-                solver=True,
-            )
-        )
+        return await self._api("solver_start", unique_code=unique_code)
 
     async def solver_submit(self, unique_code: str, flag: str) -> dict[str, Any]:
-        return _as_dict(
-            await self._request(
-                "POST",
-                "/challenges/submit",
-                json_body={"unique_code": unique_code, "flag": flag},
-                solver=True,
-            )
-        )
+        return await self._api("solver_submit", unique_code=unique_code, flag=flag)
 
     async def solver_close(self, unique_code: str) -> Any:
-        return await self._request(
-            "POST",
-            "/challenges/close",
-            params={"unique_code": unique_code},
-            solver=True,
-        )
+        return await self._api("solver_close", unique_code=unique_code)
 
     async def solver_finish(self) -> Any:
-        return await self._request("POST", "/challenges/finish", solver=True)
+        return await self._api("solver_finish")
 
     async def solver_help(self) -> str:
-        body = await self._request("GET", "/challenges/help", solver=True)
-        return body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+        return await self._api("solver_help")
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
