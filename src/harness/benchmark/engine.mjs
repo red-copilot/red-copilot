@@ -1205,6 +1205,30 @@ function shapeResponse(value, shape) {
   if (shape === "none") return null;
   return value;
 }
+function bindClientArgs(input) {
+  if (input.args.length > input.params.length) {
+    throw Object.assign(
+      new Error(
+        `${input.op}() takes at most ${input.params.length} positional arguments`
+      ),
+      { name: "TypeError" }
+    );
+  }
+  const bound = {};
+  input.params.forEach((name, index) => {
+    if (index < input.args.length) bound[name] = input.args[index];
+  });
+  for (const [key, value] of Object.entries(input.kwargs)) bound[key] = value;
+  for (const name of input.params) {
+    if (!Object.prototype.hasOwnProperty.call(bound, name)) {
+      throw Object.assign(
+        new Error(`${input.op}() missing required argument: '${name}'`),
+        { name: "TypeError" }
+      );
+    }
+  }
+  return bound;
+}
 function requestPlan(input) {
   const url = input.solver ? `${input.solver_base_url ?? ""}${input.path}` : `${input.config_base_url}/v1${input.path}`;
   const authToken = input.solver ? input.solver_token ?? "" : input.token || input.config_token;
@@ -1913,6 +1937,12 @@ function validRawEvaluation(raw) {
   if (typeof score === "boolean" || typeof score !== "number") return false;
   return true;
 }
+function evaluationRejection(input) {
+  if (!input.is_mapping || !isRecord5(input.raw) || !validRawEvaluation(input.raw)) {
+    return "benchmark evaluator returned an inconsistent result";
+  }
+  return null;
+}
 function pythonRound(value, digits) {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
@@ -2053,6 +2083,39 @@ function submissionArtifacts(input) {
       metadata: input.metadata,
       value_sha256: input.value_sha256
     }
+  };
+}
+function submissionRecords(input) {
+  const artifacts = submissionArtifacts(input);
+  const observationId = String(artifacts["observation_id"]);
+  const observation = {
+    id: observationId,
+    type: "benchmark.submission.feedback",
+    content: artifacts["observation_content"],
+    confidence: 1,
+    source: input.benchmark
+  };
+  const failure = input.accepted ? null : {
+    id: String(artifacts["rejection_id"]),
+    type: "benchmark.candidate_rejected",
+    message: "Benchmark rejected submitted candidate",
+    recoverable: true,
+    attributes: artifacts["failure_attributes"]
+  };
+  return {
+    result_record: artifacts["result_record"],
+    verdict_summary: artifacts["verdict_summary"],
+    observation,
+    failure,
+    verdict_observation: {
+      observation_id: observationId,
+      run_id: input.run_id,
+      producer: "benchmark_evaluator",
+      world_revision: input.world_revision,
+      kind: "benchmark.submission.verdict",
+      summary: artifacts["verdict_summary"]
+    },
+    feedback: artifacts["feedback_data"]
   };
 }
 
@@ -2639,6 +2702,32 @@ function discoverRetryMessage(input) {
 function preflightRetryMessage(input) {
   return `[tsec] platform preflight failed (${input.error_name}); retrying in ${countZero(input.wait)}s (${input.attempt}/${input.attempts})`;
 }
+function passOutcome(input) {
+  const rawByCase = {};
+  for (const item of input.pass_results) {
+    const rawBenchmark = item["benchmark"];
+    const benchmark = typeof rawBenchmark === "object" && rawBenchmark !== null ? rawBenchmark : {};
+    const caseId = benchmark["challenge"];
+    if (caseId) rawByCase[String(caseId)] = item;
+  }
+  const completedNow = input.pass_results.filter((item) => Boolean(item["success"])).length;
+  const zeroScore = completedNow === 0 ? input.zero_score_passes + 1 : 0;
+  const messages = [
+    passMessage({
+      pass_index: input.pass_index,
+      max_passes: input.max_passes,
+      cases: input.cases,
+      completed: completedNow
+    })
+  ];
+  if (zeroScore > 0) messages.push(scorelessMessage(zeroScore));
+  return {
+    raw_by_case: rawByCase,
+    completed_now: completedNow,
+    zero_score_passes: zeroScore,
+    messages
+  };
+}
 
 // src/harness/benchmark/rpc.mts
 var RpcError = class extends Error {
@@ -2725,6 +2814,13 @@ var RpcEngine = class {
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
       case "arena.client_methods":
         return arenaClientMethodParams();
+      case "arena.bind_args":
+        return bindClientArgs({
+          op: String(data["op"] ?? ""),
+          params: Array.isArray(data["params"]) ? data["params"].map(String) : [],
+          args: Array.isArray(data["args"]) ? data["args"] : [],
+          kwargs: record(data["kwargs"])
+        });
       case "arena.handout_plan":
         return handoutPlan({
           competition_id: String(data["competition_id"] ?? ""),
@@ -3165,6 +3261,23 @@ var RpcEngine = class {
         return emptyBriefSections(String(data["brief"] ?? ""));
       case "runner.valid_raw_evaluation":
         return validRawEvaluation(data["raw"]);
+      case "runner.evaluation_rejection":
+        return evaluationRejection({
+          is_mapping: Boolean(data["is_mapping"]),
+          raw: data["raw"] ?? null
+        });
+      case "runner.submission_records":
+        return submissionRecords({
+          submission_type: String(data["submission_type"] ?? ""),
+          value_sha256: String(data["value_sha256"] ?? ""),
+          accepted: Boolean(data["accepted"]),
+          score_delta: Number(data["score_delta"] ?? 0),
+          completed: Boolean(data["completed"]),
+          metadata: record(data["metadata"]),
+          benchmark: String(data["benchmark"] ?? ""),
+          run_id: String(data["run_id"] ?? ""),
+          world_revision: Number(data["world_revision"] ?? 0)
+        });
       case "runner.submission_artifacts":
         return submissionArtifacts({
           submission_type: String(data["submission_type"] ?? ""),
@@ -3505,6 +3618,14 @@ var RpcEngine = class {
           wait: Number(data["wait"] ?? 0),
           attempt: Number(data["attempt"] ?? 0),
           attempts: Number(data["attempts"] ?? 0)
+        });
+      case "sweep.pass_outcome":
+        return passOutcome({
+          pass_results: records(data["pass_results"]),
+          pass_index: Number(data["pass_index"] ?? 0),
+          max_passes: Number(data["max_passes"] ?? 0),
+          cases: Number(data["cases"] ?? 0),
+          zero_score_passes: Number(data["zero_score_passes"] ?? 0)
         });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);

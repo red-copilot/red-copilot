@@ -184,6 +184,16 @@ export function validRawEvaluation(raw: unknown): boolean {
   return true;
 }
 
+export function evaluationRejection(input: {
+  is_mapping: boolean;
+  raw: unknown;
+}): string | null {
+  if (!input.is_mapping || !isRecord(input.raw) || !validRawEvaluation(input.raw)) {
+    return "benchmark evaluator returned an inconsistent result";
+  }
+  return null;
+}
+
 export interface RuntimeResultRecord {
   executor_id: string;
   session_id: string;
@@ -391,5 +401,49 @@ export function submissionArtifacts(input: {
       metadata: input.metadata,
       value_sha256: input.value_sha256,
     },
+  };
+}
+
+export function submissionRecords(input: {
+  submission_type: string;
+  value_sha256: string;
+  accepted: boolean;
+  score_delta: number;
+  completed: boolean;
+  metadata: Fields;
+  benchmark: string;
+  run_id: string;
+  world_revision: number;
+}): Fields {
+  const artifacts = submissionArtifacts(input);
+  const observationId = String(artifacts["observation_id"]);
+  const observation: Fields = {
+    id: observationId,
+    type: "benchmark.submission.feedback",
+    content: artifacts["observation_content"],
+    confidence: 1.0,
+    source: input.benchmark,
+  };
+  const failure: Fields | null = input.accepted ? null : {
+    id: String(artifacts["rejection_id"]),
+    type: "benchmark.candidate_rejected",
+    message: "Benchmark rejected submitted candidate",
+    recoverable: true,
+    attributes: artifacts["failure_attributes"],
+  };
+  return {
+    result_record: artifacts["result_record"],
+    verdict_summary: artifacts["verdict_summary"],
+    observation,
+    failure,
+    verdict_observation: {
+      observation_id: observationId,
+      run_id: input.run_id,
+      producer: "benchmark_evaluator",
+      world_revision: input.world_revision,
+      kind: "benchmark.submission.verdict",
+      summary: artifacts["verdict_summary"],
+    },
+    feedback: artifacts["feedback_data"],
   };
 }

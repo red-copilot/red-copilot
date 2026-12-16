@@ -899,6 +899,36 @@ export function shapeResponse(value: unknown, shape: string): unknown {
   return value;
 }
 
+export function bindClientArgs(input: {
+  op: string;
+  params: string[];
+  args: unknown[];
+  kwargs: Fields;
+}): Fields {
+  if (input.args.length > input.params.length) {
+    throw Object.assign(
+      new Error(
+        `${input.op}() takes at most ${input.params.length} positional arguments`,
+      ),
+      {name: "TypeError"},
+    );
+  }
+  const bound: Fields = {};
+  input.params.forEach((name, index) => {
+    if (index < input.args.length) bound[name] = input.args[index];
+  });
+  for (const [key, value] of Object.entries(input.kwargs)) bound[key] = value;
+  for (const name of input.params) {
+    if (!Object.prototype.hasOwnProperty.call(bound, name)) {
+      throw Object.assign(
+        new Error(`${input.op}() missing required argument: '${name}'`),
+        {name: "TypeError"},
+      );
+    }
+  }
+  return bound;
+}
+
 export function requestPlan(input: {
   path: string;
   solver: boolean;

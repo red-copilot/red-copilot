@@ -167,3 +167,38 @@ export function preflightRetryMessage(input: {
   return `[tsec] platform preflight failed (${input.error_name}); retrying in ` +
     `${countZero(input.wait)}s (${input.attempt}/${input.attempts})`;
 }
+
+export function passOutcome(input: {
+  pass_results: Fields[];
+  pass_index: number;
+  max_passes: number;
+  cases: number;
+  zero_score_passes: number;
+}): Fields {
+  const rawByCase: Record<string, Fields> = {};
+  for (const item of input.pass_results) {
+    const rawBenchmark = item["benchmark"];
+    const benchmark = typeof rawBenchmark === "object" && rawBenchmark !== null
+      ? rawBenchmark as Fields
+      : {};
+    const caseId = benchmark["challenge"];
+    if (caseId) rawByCase[String(caseId)] = item;
+  }
+  const completedNow = input.pass_results.filter((item) => Boolean(item["success"])).length;
+  const zeroScore = completedNow === 0 ? input.zero_score_passes + 1 : 0;
+  const messages = [
+    passMessage({
+      pass_index: input.pass_index,
+      max_passes: input.max_passes,
+      cases: input.cases,
+      completed: completedNow,
+    }),
+  ];
+  if (zeroScore > 0) messages.push(scorelessMessage(zeroScore));
+  return {
+    raw_by_case: rawByCase,
+    completed_now: completedNow,
+    zero_score_passes: zeroScore,
+    messages,
+  };
+}
