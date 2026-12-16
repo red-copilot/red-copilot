@@ -9,6 +9,7 @@ import {
 } from "./commander.mts";
 import type {DispatchDirective, Plan} from "./commander.mts";
 import {
+  auditRetrospective,
   renderBlackboard,
   renderRetrospective,
 } from "./blackboard.mts";
@@ -28,6 +29,7 @@ import {
   writeBlackboard,
   writeCommanderDigest,
   writeRetrospective,
+  writeRetrospectiveAudit,
 } from "./notes.mts";
 import {brief, continuationPrompt, initialPrompt} from "./prompts.mts";
 import type {BriefOptions} from "./prompts.mts";
@@ -346,18 +348,33 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         tail: true,
         env,
       });
-      writeRetrospective(
-        renderRetrospective({
-          entries,
-          directions: challengeDirections,
-          notes,
-          attempts,
-          orderedCodes,
-          families,
-          secretValues: commanderSecrets(env),
-        }),
-        env,
-      );
+      const secrets = commanderSecrets(env);
+      const text = renderRetrospective({
+        entries,
+        directions: challengeDirections,
+        notes,
+        attempts,
+        orderedCodes,
+        families,
+        secretValues: secrets,
+      });
+      const audit = auditRetrospective({
+        text,
+        entries,
+        directions: challengeDirections,
+        notes,
+        secretValues: secrets,
+      });
+      writeRetrospective(text, env);
+      writeRetrospectiveAudit(audit, env);
+      if (!audit.passed) {
+        log(
+          `retrospective audit failed: missing_fields=${audit.missingFields} ` +
+            `blocks_without_content=${audit.blocksWithoutContent} ` +
+            `untraceable=${audit.untraceableFields} ` +
+            `quality_claims=${audit.qualityClaimsConsistent}`,
+        );
+      }
     } catch (error) {
       log(`retrospective write failed: ${errorName(error)}`);
     }

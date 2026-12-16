@@ -63,8 +63,14 @@ The Arena hosted driver gets a bounded commander:
   plan for every unsolved challenge) on handoffs and at attempt end. Both are
   read-only derived views over non-authoritative notes, not a second
   authoritative database; each block carries a source note line reference,
-  schema and driver version, and computed retention/provenance/missing quality
-  counters. A new attempt reads a bounded prior retrospective from the notes
+  schema and driver version, and computed substantive retention/provenance/
+  missing quality counters (hypothesis-only notes are reported separately and
+  do not count as retention or traceability). The driver independently audits
+  each rendered retrospective against the source notes (schema, block/source
+  completeness, expected/rendered body fields, traceability and claimed
+  quality counts), publishes `_retrospective_audit.json` and logs failures;
+  `agent.mjs audit-retrospective <notes-dir>` exposes the same check offline.
+  A new attempt reads a bounded prior retrospective from the notes
   directory, `ARENA_PRIOR_SUMMARY` or `ARENA_PRIOR_NOTES_DIR` and includes the
   relevant extract in the worker brief and commander prompt.
 - Output is data, not authority: every code is checked against the attempt's

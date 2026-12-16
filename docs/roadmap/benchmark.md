@@ -332,10 +332,20 @@ The hosted Arena solver now runs the bounded three-level hierarchy end to end:
 `_blackboard.md` / `_retrospective.md` are explicitly read-only derived views
 over non-authoritative hosted notes (no second World/blackboard database; the
 Hosted bundle still imports no Python `harness`). Both carry a schema and
-driver version (`0.8.0`), per-challenge `notes/<code>.md#L<line>` source
-references, redaction, and computed `summaryQuality()` counters (summary
-retention, source traceability, missing structured notes, actionable next
-steps, distinct fact statements). Tests cover the metrics, source references,
-redaction and prior-run injection; the existing Python bugs from the earlier
-review (lossless large integers, event count, result contract samples,
-strict UTF-8 CSV, standalone package build) remain covered on current `main`.
+driver version (`0.8.0`), per-challenge `notes/<code>.md` source references
+with `#L<line>`, redaction, and computed `summaryQuality()` counters
+(substantive retention, source traceability, missing substantive notes,
+hypothesis-only notes, actionable next steps, distinct fact statements).
+Hypothesis-only notes are kept out of substantive retention/provenance so
+they cannot inflate quality claims.
+
+Review follow-up: `auditRetrospective()` now independently checks expected and
+rendered body fields per block, counts blocks with no content, and fails when
+headings/source references survive while all note bodies are stripped; the
+driver publishes `_retrospective_audit.json` on every retrospective refresh and
+`agent.mjs audit-retrospective <notes-dir>` runs the same audit offline over
+saved notes (exit 0/1). Tests cover the metrics, source references, redaction,
+hypothesis-only notes, stripped-body rejection, the runtime audit artifact and
+the CLI audit path; the existing Python bugs from the earlier review (lossless
+large integers, event count, result contract samples, strict UTF-8 CSV,
+standalone package build) remain covered on current `main`.

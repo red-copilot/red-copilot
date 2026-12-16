@@ -353,3 +353,28 @@ expanding the TypeScript engines to 172 files / 32,211 lines:
 - Production `src/harness` is now 172 TS files / 32,211 lines vs 43 Python files / 3,076 lines
   (**91.28% TypeScript**). CI workflow fix remains local on `ci/typescript-verify` because the
   PAT lacks `workflow` write scope.
+
+### QA-04 follow-up · 2026-12-16 (review fixes + readable Python baseline)
+
+Review of the 91.28% tree found hosted retrospective audit/quality gaps and
+over-compressed Python. This follow-up fixes the code and stops optimizing the
+physical-line ratio:
+- `summaryQuality()` separates `substantive` notes (facts/ruled-out/next-step)
+  from `structured` and `hypothesisOnly`; retention and provenance use the
+  substantive denominator so hypothesis-only notes cannot claim retention.
+- `auditRetrospective()` checks expected vs rendered body fields per block,
+  reports `blocksWithoutContent`/`missingFields`/`expectedFields`, and fails
+  when all note bodies are stripped even if headings and source line refs
+  remain. The driver writes `_retrospective_audit.json` on every refresh and
+  `agent.mjs audit-retrospective <notes-dir>` audits saved notes offline.
+- Python adapters were formatted with `ruff format` and lint/type fixes
+  restored explicit `def`s for former lambda RPC shims. Physical source is now
+  43 Python files / 12,668 lines vs 173 TS files / 32,557 lines (172 `.mts`
+  engines + 195-line Pi `.ts` extension), **71.99% physical TypeScript**;
+  executable Python statement count is essentially unchanged and remains
+  coverage-gated. CI workflow fix remains local on `ci/typescript-verify`
+  because the PAT lacks Workflow write scope.
+- Verification (re-run after the follow-up): `npm run check` 500 tests
+  (485 pass, 15 namespace skips); `npm run test:coverage` 97.51% lines /
+  91.87% branches / 97.32% funcs; full Python pytest 782 passed / 83.83%;
+  ruff and mypy gates clean; metrics/docs/architecture gates pass.

@@ -857,6 +857,12 @@ test("blackboard and retrospective compile structured notes for sharing", async 
   assert.match(board, /endpoint \/v1 leaks version/);
   assert.match(board, /next step: fuzz parameter id/);
   const retro = readFileSync(join(notesDir, "_retrospective.md"), "utf8");
+  const audit = JSON.parse(
+    readFileSync(join(notesDir, "_retrospective_audit.json"), "utf8"),
+  ) as {passed: boolean; blocksWithoutContent: number; missingFields: number};
+  assert.equal(audit.passed, true, JSON.stringify(audit));
+  assert.equal(audit.blocksWithoutContent, 0);
+  assert.equal(audit.missingFields, 0);
   assert.match(retro, /Next-run plan/);
   assert.match(retro, /### c1/);
   assert.match(retro, /### c2/);

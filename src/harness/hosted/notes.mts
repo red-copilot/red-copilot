@@ -181,6 +181,10 @@ export function writeRetrospective(text: string, env: NodeJS.ProcessEnv): void {
   publishNote("_retrospective.md", text, env);
 }
 
+export function writeRetrospectiveAudit(report: unknown, env: NodeJS.ProcessEnv): void {
+  publishNote("_retrospective_audit.json", JSON.stringify(report, null, 2) + "\n", env);
+}
+
 /** Read a bounded prior-run retrospective, never following symlinks. */
 export function readPriorRetrospective(
   env: NodeJS.ProcessEnv,

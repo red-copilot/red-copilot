@@ -199,7 +199,13 @@ export interface SummaryQualityReport {
   schema: string;
   driverVersion: string;
   total: number;
+  /** Any non-empty four-section note (larger, weaker count). */
   structured: number;
+  /** Notes with evidence, ruled-out paths or an actionable next step. */
+  substantive: number;
+  hypothesisOnly: number;
+  withFacts: number;
+  withNextStep: number;
   retentionRate: number;
   actionableNextSteps: number;
   sourceTraceable: number;
@@ -216,6 +222,10 @@ export function summaryQuality(
 ): SummaryQualityReport {
   let total = 0;
   let structured = 0;
+  let substantive = 0;
+  let hypothesisOnly = 0;
+  let withFacts = 0;
+  let withNextStep = 0;
   let actionableNextSteps = 0;
   let sourceTraceable = 0;
   const facts = new Set<string>();
@@ -224,24 +234,37 @@ export function summaryQuality(
     if (!code) continue;
     total += 1;
     const parsed = parseNoteSections(notes.get(code) ?? "");
-    if (parsed.facts || parsed.ruledOut || parsed.hypothesis || parsed.nextStep) {
-      structured += 1;
+    const hasAny = Boolean(parsed.facts || parsed.ruledOut || parsed.hypothesis || parsed.nextStep);
+    const isSubstantive = Boolean(parsed.facts || parsed.ruledOut || parsed.nextStep);
+    if (hasAny) structured += 1;
+    if (isSubstantive) {
+      substantive += 1;
       const lineRefs = Object.values(parsed.lines);
       if (lineRefs.length > 0) sourceTraceable += 1;
-      if (parsed.facts) facts.add(collapseWhitespace(parsed.facts).toLowerCase());
+      if (parsed.facts) {
+        withFacts += 1;
+        facts.add(collapseWhitespace(parsed.facts).toLowerCase());
+      }
+      if (parsed.nextStep) withNextStep += 1;
+    } else if (parsed.hypothesis) {
+      hypothesisOnly += 1;
     }
     if (parsed.nextStep) actionableNextSteps += 1;
   }
-  const missing = total - structured;
+  const missing = total - substantive;
   return {
     schema: RETROSPECTIVE_SCHEMA,
     driverVersion: HOSTED_DRIVER_VERSION,
     total,
     structured,
-    retentionRate: total > 0 ? structured / total : 0,
+    substantive,
+    hypothesisOnly,
+    withFacts,
+    withNextStep,
+    retentionRate: total > 0 ? substantive / total : 0,
     actionableNextSteps,
     sourceTraceable,
-    provenanceRate: structured > 0 ? sourceTraceable / structured : 0,
+    provenanceRate: substantive > 0 ? sourceTraceable / substantive : 0,
     missing,
     missingRate: total > 0 ? missing / total : 0,
     distinctFactStatements: facts.size,
@@ -278,12 +301,13 @@ export function renderRetrospective(input: RetrospectiveInput): string {
     `- schema: ${RETROSPECTIVE_SCHEMA}; driver: ${HOSTED_DRIVER_VERSION}`,
     "",
     `Solved: ${solved.length}/${entries.length}; unsolved: ${unsolved.length}.`,
-    `- summary retention: ${quality.structured}/${quality.total} ` +
-      `(${(quality.retentionRate * 100).toFixed(1)}%); ` +
+    `- summary retention: ${quality.substantive}/${quality.total} ` +
+      `(${(quality.retentionRate * 100).toFixed(1)}%); substantive notes; ` +
+      `with facts: ${quality.withFacts}; hypothesis-only: ${quality.hypothesisOnly}; ` +
       `actionable next steps: ${quality.actionableNextSteps}`,
-    `- source-traceable notes: ${quality.sourceTraceable}/${quality.structured} ` +
+    `- source-traceable notes: ${quality.sourceTraceable}/${quality.substantive} ` +
       `(${(quality.provenanceRate * 100).toFixed(1)}%); ` +
-      `missing structured notes: ${quality.missing} (${(quality.missingRate * 100).toFixed(1)}%); ` +
+      `missing substantive notes: ${quality.missing} (${(quality.missingRate * 100).toFixed(1)}%); ` +
       `distinct fact statements: ${quality.distinctFactStatements}`,
     "",
     "## Next-run plan (unsolved first)",
@@ -387,7 +411,11 @@ export interface RetrospectiveAuditReport {
   missingBlocks: number;
   blocksWithSourceRef: number;
   missingSourceRefs: number;
+  blocksWithContent: number;
+  blocksWithoutContent: number;
   fieldsChecked: number;
+  expectedFields: number;
+  missingFields: number;
   untraceableFields: number;
   contradictions: number;
   qualityClaimsConsistent: boolean;
@@ -400,9 +428,33 @@ function normalizedText(text: string): string {
   return collapseWhitespace(text).toLowerCase();
 }
 
+/** Rebuild minimal challenge entries from a rendered retrospective (for offline audit). */
+export function retrospectiveEntries(text: string): Entry[] {
+  const entries: Entry[] = [];
+  const seen = new Set<string>();
+  for (const line of text.replaceAll("\r\n", "\n").split("\n")) {
+    const heading = /^###\s+(.+?)\s+—/.exec(line.trim());
+    if (!heading) continue;
+    const code = (heading[1] ?? "").trim();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    const flags = /flags\s+(\d+)\/(\d+)/.exec(line);
+    const correct = flags ? Number(flags[1]) : 0;
+    const total = flags ? Math.max(1, Number(flags[2])) : 1;
+    entries.push({
+      unique_code: code,
+      name: code,
+      flag_count: total,
+      correct_flag_count: correct,
+    });
+  }
+  return entries;
+}
+
 /**
  * Independently cross-check a rendered retrospective against source notes.
- * This does not trust the retrospective's own quality line.
+ * This does not trust the retrospective's own quality line, and rejects blocks
+ * whose headings/source references survived while every body field was lost.
  */
 export function auditRetrospective(
   input: RetrospectiveAuditInput,
@@ -410,9 +462,12 @@ export function auditRetrospective(
   const secrets = input.secretValues ?? [];
   const text = input.text.replaceAll("\r\n", "\n");
   const lines = text.split("\n");
-  const codes = new Set(
-    input.entries.map((entry) => codeOf(entry)).filter((code) => code !== ""),
-  );
+  const entriesByCode = new Map<string, Entry>();
+  for (const entry of input.entries) {
+    const code = codeOf(entry);
+    if (code) entriesByCode.set(code, entry);
+  }
+  const codes = new Set(entriesByCode.keys());
   const blocks = new Map<string, string[]>();
   let current: string | null = null;
   for (const line of lines) {
@@ -430,14 +485,17 @@ export function auditRetrospective(
     if (current !== null) blocks.get(current)?.push(line);
   }
   let blocksWithSourceRef = 0;
+  let blocksWithContent = 0;
   let fieldsChecked = 0;
+  let expectedFields = 0;
+  let missingFields = 0;
   let untraceable = 0;
   let contradictions = 0;
-  const labels: Record<string, {key: NoteSectionKey; limit: number}> = {
-    "confirmed facts": {key: "facts", limit: 500},
-    "ruled out": {key: "ruledOut", limit: 500},
-    "current hypothesis": {key: "hypothesis", limit: 400},
-    "next concrete step": {key: "nextStep", limit: 400},
+  const labels: Record<string, NoteSectionKey> = {
+    "confirmed facts": "facts",
+    "ruled out": "ruledOut",
+    "current hypothesis": "hypothesis",
+    "next concrete step": "nextStep",
   };
   for (const [code, blockLines] of blocks) {
     if (
@@ -447,24 +505,47 @@ export function auditRetrospective(
     ) {
       blocksWithSourceRef += 1;
     }
-    const parsed = parseNoteSections(input.notes.get(code) ?? "");
+    const rawNote = input.notes.get(code) ?? "";
+    const source = parseNoteSections(rawNote);
+    const renderedFields = new Map<NoteSectionKey, string>();
+    let fallbackMarker = false;
     for (const line of blockLines) {
-      const match = /^-\s+(confirmed facts|ruled out|current hypothesis|next concrete step):\s*(.+)$/.exec(
-        line.trim(),
-      );
+      const stripped = line.trim();
+      if (stripped.startsWith("- no structured note")) fallbackMarker = true;
+      const match = /^-\s+(confirmed facts|ruled out|current hypothesis|next concrete step):\s*(.*)$/.exec(stripped);
       if (!match) continue;
-      const field = labels[match[1] ?? ""];
-      if (!field) continue;
+      const key = labels[match[1] ?? ""];
+      if (!key) continue;
+      const value = (match[2] ?? "").trim();
+      if (!value) {
+        missingFields += 1;
+        continue;
+      }
+      renderedFields.set(key, value);
       fieldsChecked += 1;
-      const rendered = (match[2] ?? "").replace(/…$/, "").trim();
-      const source = parseNoteSections(input.notes.get(code) ?? "");
-      const expectedSource = clip(redact(source[field.key], secrets), 900);
-      if (!normalizedText(expectedSource).includes(normalizedText(rendered))) {
+      const expectedSource = clip(redact(source[key], secrets), 900);
+      if (!normalizedText(expectedSource).includes(normalizedText(value.replace(/…$/, "")))) {
         untraceable += 1;
         contradictions += 1;
-      } else if (parsed.lines[field.key] === undefined) {
+      } else if (source.lines[key] === undefined) {
         contradictions += 1;
       }
+    }
+    const entry = entriesByCode.get(code);
+    const solved = entry !== undefined && completed(entry);
+    const expectedKeys: NoteSectionKey[] = [];
+    if (source.facts) expectedKeys.push("facts");
+    if (source.ruledOut) expectedKeys.push("ruledOut");
+    if (!solved && source.hypothesis) expectedKeys.push("hypothesis");
+    if (source.nextStep) expectedKeys.push("nextStep");
+    expectedFields += expectedKeys.length;
+    for (const key of expectedKeys) {
+      if (!renderedFields.has(key)) missingFields += 1;
+    }
+    if (expectedKeys.length === 0) {
+      if (fallbackMarker) blocksWithContent += 1;
+    } else if (renderedFields.size > 0) {
+      blocksWithContent += 1;
     }
   }
   const quality = summaryQuality(input.entries, input.notes);
@@ -472,20 +553,21 @@ export function auditRetrospective(
   const trace = /source-traceable notes:\s*(\d+)\/(\d+)/.exec(text);
   const qualityClaimsConsistent = Boolean(
     retention &&
-      Number(retention[1]) === quality.structured &&
+      Number(retention[1]) === quality.substantive &&
       Number(retention[2]) === quality.total &&
       trace &&
       Number(trace[1]) === quality.sourceTraceable &&
-      Number(trace[2]) === quality.structured,
+      Number(trace[2]) === quality.substantive,
   );
   const missingBlocks = Array.from(codes).filter((code) => !blocks.has(code)).length;
   const missingSourceRefs = blocks.size - blocksWithSourceRef;
+  const blocksWithoutContent = blocks.size - blocksWithContent;
   const schemaPresent = text.includes(RETROSPECTIVE_SCHEMA);
   const driverVersionPresent = text.includes(HOSTED_DRIVER_VERSION);
   const distinctSourceNotes = new Set(
     Array.from(codes).filter((code) => {
       const parsed = parseNoteSections(input.notes.get(code) ?? "");
-      return Boolean(parsed.facts || parsed.ruledOut || parsed.hypothesis || parsed.nextStep);
+      return Boolean(parsed.facts || parsed.ruledOut || parsed.nextStep);
     }),
   ).size;
   return {
@@ -496,7 +578,11 @@ export function auditRetrospective(
     missingBlocks,
     blocksWithSourceRef,
     missingSourceRefs,
+    blocksWithContent,
+    blocksWithoutContent,
     fieldsChecked,
+    expectedFields,
+    missingFields,
     untraceableFields: untraceable,
     contradictions,
     qualityClaimsConsistent,
@@ -507,6 +593,8 @@ export function auditRetrospective(
       driverVersionPresent &&
       missingBlocks === 0 &&
       missingSourceRefs === 0 &&
+      blocksWithoutContent === 0 &&
+      missingFields === 0 &&
       untraceable === 0 &&
       contradictions === 0 &&
       qualityClaimsConsistent,

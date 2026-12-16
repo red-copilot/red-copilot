@@ -294,8 +294,12 @@ ruled-out paths and next steps), and compiles `_retrospective.md` with solved
 lessons and an explicit next-run plan for unsolved challenges on handoffs and
 at attempt end. A later run reads a bounded prior retrospective from
 `ARENA_PRIOR_SUMMARY`, `ARENA_PRIOR_NOTES_DIR` or the notes directory and
-injects the relevant extract into the brief and commander prompt. Subagent
-reports and blackboard/retrospective text remain untrusted claims.
+injects the relevant extract into the brief and commander prompt. Each
+retrospective is independently audited against source notes (schema, block and
+source completeness, rendered body fields, traceability and quality counters),
+written to `_retrospective_audit.json`, and can be re-audited offline with
+`agent.mjs audit-retrospective <notes-dir>`. Subagent reports and
+blackboard/retrospective text remain untrusted claims.
 
 Bounded Harness commander (2026-12-09, [ADR 0004](adr/0004-harness-commander.md)).
 The driver may run one commander call at a time, off the worker loop: it reads

@@ -125,6 +125,9 @@ test("summaryQuality reports retention, traceability and missing notes", () => {
   );
   assert.equal(quality.total, 2);
   assert.equal(quality.structured, 1);
+  assert.equal(quality.substantive, 1);
+  assert.equal(quality.hypothesisOnly, 0);
+  assert.equal(quality.withFacts, 1);
   assert.equal(quality.retentionRate, 0.5);
   assert.equal(quality.actionableNextSteps, 1);
   assert.equal(quality.sourceTraceable, 1);
@@ -133,6 +136,40 @@ test("summaryQuality reports retention, traceability and missing notes", () => {
   assert.equal(quality.missingRate, 0.5);
   assert.equal(quality.distinctFactStatements, 1);
   assert.equal(quality.driverVersion, "0.8.0");
+});
+
+test("hypothesis-only notes do not inflate substantive retention or provenance", () => {
+  const entries = [
+    {unique_code: "h1", name: "Hypothesis only"},
+    {unique_code: "c1", name: "Substantive"},
+  ];
+  const notes = new Map([
+    ["h1", "## Current Hypothesis\n- maybe SSTI"],
+    ["c1", "## Confirmed Facts\n- port 80 open\n## Next Concrete Step\n- fuzz"],
+  ]);
+  const quality = summaryQuality(entries, notes);
+  assert.equal(quality.total, 2);
+  assert.equal(quality.structured, 2);
+  assert.equal(quality.substantive, 1);
+  assert.equal(quality.hypothesisOnly, 1);
+  assert.equal(quality.withFacts, 1);
+  assert.equal(quality.retentionRate, 0.5);
+  assert.equal(quality.sourceTraceable, 1);
+  assert.equal(quality.provenanceRate, 1);
+  assert.equal(quality.missing, 1);
+  assert.equal(quality.missingRate, 0.5);
+  const only = summaryQuality([entries[0]!], new Map([["h1", notes.get("h1")!]]));
+  assert.equal(only.substantive, 0);
+  assert.equal(only.retentionRate, 0);
+  assert.equal(only.provenanceRate, 0);
+  assert.equal(only.distinctFactStatements, 0);
+  const text = renderRetrospective({
+    entries: [entries[0]!],
+    directions: new Map([["h1", "web"]]),
+    notes,
+  });
+  assert.match(text, /summary retention: 0\/1/);
+  assert.match(text, /hypothesis-only: 1/);
 });
 
 test("priorSummaryFor selects matching code/direction and is bounded", () => {
@@ -184,4 +221,23 @@ test("auditRetrospective independently verifies summaries against source notes",
   assert.equal(missing.missingBlocks, 2);
   assert.equal(missing.schemaPresent, false);
   assert.equal(missing.passed, false);
+
+  const emptyBodies = text.replace(/^- (confirmed facts|ruled out|current hypothesis|next concrete step):.*$/gm, "");
+  const stripped = auditRetrospective({text: emptyBodies, entries, directions, notes});
+  assert.equal(stripped.passed, false);
+  assert.ok(stripped.missingFields > 0 || stripped.blocksWithoutContent > 0);
+  assert.equal(stripped.fieldsChecked, 0);
+
+  const emptyUnstructured = renderRetrospective({
+    entries: [{unique_code: "u1", name: "U1"}],
+    directions: new Map([["u1", "web"]]),
+    notes: new Map(),
+  });
+  const markerStripped = auditRetrospective({
+    text: emptyUnstructured.replace(/^- no structured note.*$/gm, ""),
+    entries: [{unique_code: "u1", name: "U1"}],
+    notes: new Map(),
+  });
+  assert.equal(markerStripped.passed, false);
+  assert.equal(markerStripped.blocksWithoutContent, 1);
 });

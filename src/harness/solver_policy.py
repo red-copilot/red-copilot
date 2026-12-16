@@ -11,6 +11,7 @@ The stop law and its solver-facing reason mapping live in
 ``harness/solver_policy/engine.mjs``. This module keeps the historical Python
 enum/record shape and fail-closed ``ValueError`` surface.
 """
+
 from __future__ import annotations
 import math
 from dataclasses import dataclass
@@ -18,9 +19,12 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 from .ts_runtime import RpcClient
+
 _ENGINE = Path(__file__).resolve().with_name("solver_policy") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="solver policy")
 _call = _client.call
+
+
 def _jsonable(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
         return {"$float": "nan" if math.isnan(value) else ("inf" if value > 0 else "-inf")}
@@ -29,15 +33,23 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, dict):
         return {str(key): _jsonable(item) for key, item in value.items()}
     return value
+
+
 class SolverAction(StrEnum):
     CONTINUE = "continue"
     STOP = "stop"
+
+
 @dataclass(frozen=True)
 class SolverDecision:
     action: SolverAction
     reason: str
+
+
 # Kept for callers that imported the historical alias table.
 _REASON_ALIASES = {"within_bounds": "no_control_action_required"}
+
+
 def decide_solver_action(
     *,
     remaining_budget_fraction: float = 1.0,

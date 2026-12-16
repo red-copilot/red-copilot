@@ -4,19 +4,24 @@ The pydantic ``GatewayPolicy`` model remains the authoritative Python contract;
 allow/deny decisions and policy-data normalization live in
 ``harness/policy/*.mts`` bundled to ``harness/policy/engine.mjs``.
 """
+
 from __future__ import annotations
 from pathlib import Path
 import yaml
 from pydantic import BaseModel, Field
 from .ts_runtime import RpcClient, SerializationError
+
 _ENGINE = Path(__file__).resolve().with_name("policy") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="policy")
 _call = _client.call
+
+
 class GatewayPolicy(BaseModel):
     allowed_tools: set[str] = Field(default_factory=lambda: {"file.read", "file.write"})
     denied_tools: set[str] = Field(default_factory=set)
     max_tool_output_bytes: int = Field(default=65536, ge=1024, le=1048576)
     max_file_write_bytes: int = Field(default=1048576, ge=1, le=16777216)
+
     def allows(self, tool: str) -> bool:
         return bool(
             _call(
@@ -28,6 +33,8 @@ class GatewayPolicy(BaseModel):
                 },
             )
         )
+
+
 def load_policy(path: str | Path | None) -> GatewayPolicy:
     if path is None:
         return GatewayPolicy()
