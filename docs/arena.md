@@ -147,6 +147,16 @@ upstream auth/quota/rate-limit responses into structured `model-events.jsonl` /
 `runtime.json` persists separate `pane_restart` / `key_rotation` /
 `task_failure` budgets across driver restarts with a hash-chained
 `runtime-events.jsonl` audit trail.
+
+The Kali image also installs the advanced Pwn/Reverse/Crypto tools: `fpylll`
+(distro package linked against the system libfplll), `angr`, and Ghidra
+headless (`analyzeHeadless`, exposed on `PATH`). The build installs only what
+the base image lacks, prunes duplicate packages, optional Ghidra modules,
+unused QEMU targets and oversized wordlists, then flattens the filesystem into
+one layer; the gzipped `docker save` archive is ~2.65 GB, inside the 3 GB
+upload cap. The build-time self-check imports `fpylll` and `angr`, verifies
+JDK 25 plus `ghidra`/`analyzeHeadless`, and fails the image build if any
+direction loses its toolchain.
 - `prompt.md` — the solver protocol (solver API, start-before-submit, close
   environments, duplicate handling, tool discipline, report).
 

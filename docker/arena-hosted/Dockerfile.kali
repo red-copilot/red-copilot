@@ -1,8 +1,10 @@
 # Cyber Arena hosted-agent image built on the existing Kali + Pi base.
 #
 # The base (harness/pi-kali:local equivalent, built as harness-hosted:test)
-# already carries Kali tooling, Pi 1.0.4, wordlists, nuclei templates and a
-# Java toolset. This layer adds the six-direction toolchain the competition
+# already carries Kali tooling, Pi 1.0.4, wordlists, nuclei templates, the
+# base-direction Python stack (pwntools, ROPgadget, capstone, z3-solver,
+# sympy, gmpy2, impacket, httpx), chisel, proxychains4, mcp-remote and a Java
+# toolset. This layer adds the six-direction toolchain the competition
 # actually needs, the Arena bootstrap, and a build-time self-check so a broken
 # image never reaches the platform.
 #
@@ -10,17 +12,20 @@
 #   docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
 #
 # The platform's upload cap is 3 GB and the hosted runtime has no package
-# installation window, so every tool below is installed at build time and
-# pruned straight after.
+# installation window, so every tool below is installed at build time. The
+# final image is flattened from a scratch stage so files deleted during the
+# build (apt caches, jsrc archives, optional Ghidra modules, unused QEMU
+# targets, unused wordlists) do not linger in earlier layers.
 ARG BASE_IMAGE=harness-hosted:test
-FROM ${BASE_IMAGE}
+FROM ${BASE_IMAGE} AS build
 
 # Keep the browser outside /root/.cache so the cache cleanup below cannot
 # delete it, and so it survives the entrypoint's HOME=/work/home change.
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
-    PLAYWRIGHT_BROWSERS_PATH=/opt/arena/ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/opt/arena/ms-playwright \
+    PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
 
 # The base image pins the Tsinghua Kali mirror, which started refusing
 # InRelease with 403; repoint apt at the USTC mirror before installing.
@@ -31,7 +36,7 @@ RUN sed -i 's#http://mirrors.tuna.tsinghua.edu.cn/kali/#https://mirrors.ustc.edu
 # not inflate the saved archive. Rizin/rizin-cutter and full Chromium are
 # deliberately avoided (size); semgrep ships a curated rule subset.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends --no-upgrade \
         rizin \
         patchelf \
         upx-ucl \
@@ -41,39 +46,85 @@ RUN apt-get update \
         ripgrep \
         universal-ctags \
         proxychains4 \
-        python3-pip \
-        python3-dev \
-        python3-gmpy2 \
-        python3-sympy \
-        python3-pyelftools \
-    # --ignore-installed is deliberate and must stay blanket: Debian ships
-    # several packages pip cannot upgrade in place (uninstall-no-record-file
-    # hit PyJWT first and click next when this was narrowed), so the list is
-    # installed beside the Debian copies. A pip --dry-run cannot detect this,
-    # because the error only arises at uninstall time.
-    && python3 -m pip install --no-cache-dir --break-system-packages \
-        --ignore-installed unicorn==2.0.1.post1 \
+        openjdk-25-jdk-headless \
+        chisel \
+        libatk1.0-0t64 \
+        libatk-bridge2.0-0t64 \
+        libasound2t64 \
+        libcups2t64 \
+        libdrm2 \
+        libgbm1 \
+        libnspr4 \
+        libnss3 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxfixes3 \
+        libxkbcommon0 \
+        libxrandr2 \
+        libxshmfence1 \
+    # packages already provided by the base image: python3-pwntools, ROPgadget,
+    # capstone, unicorn, z3-solver, sympy, gmpy2, impacket, httpx, pyelftools,
+    # chisel, proxychains4 and mcp-remote. Verify them before extending.
+    && python3 -c "import pwn, capstone, unicorn, impacket, httpx, Crypto, z3, sympy, gmpy2" \
+    && command -v ROPgadget gdb patchelf chisel proxychains4 mcp-remote qemu-x86_64 \
+    # fpylll via the Kali package: the wheel bundles a 157 MB libfplll and
+    # a 40 MB wheel, while the distro package links the 18 MB system library
+    # and works without numpy for LLL/GSO/SVP. Install its runtime libraries
+    # directly so numpy and the compiler toolchain are not pulled in.
+    && cd /tmp \
+    && apt-get download libfplll9-data libfplll9 python3-cysignals-bare python3-fpylll \
+    && dpkg --force-depends -i libfplll9-data_*.deb libfplll9_*.deb \
+        python3-cysignals-bare_*.deb python3-fpylll_*.deb \
+    && rm -f ./*.deb \
+    && cd / \
+    # --ignore-installed is deliberate: Debian ships several packages pip
+    # cannot upgrade in place (uninstall-no-record-file hit PyJWT first and
+    # click next when this was narrowed), so the list is installed beside the
+    # Debian copies. Only packages missing from the base are installed here;
+    # angr pulls its pinned z3-solver>=5.4.1 dependency.
     && python3 -m pip install --no-cache-dir --break-system-packages \
         --ignore-installed \
-        z3-solver \
-        pwntools \
-        ROPgadget \
-        capstone \
-        keystone-engine \
+        angr==10.0.8 \
         lief \
         r2pipe \
-        httpx \
+        keystone-engine \
         semgrep \
-        impacket \
     && python3 -m pip install --no-cache-dir --break-system-packages \
         --ignore-installed playwright \
-    && python3 -m playwright install --with-deps chromium-headless-shell \
-    && curl -fsSL -o /usr/local/bin/chisel.gz \
-        https://github.com/jpillora/chisel/releases/download/v1.10.1/chisel_1.10.1_linux_amd64.gz \
-    && gunzip -f /usr/local/bin/chisel.gz \
-    && chmod +x /usr/local/bin/chisel \
+    # Chromium's headless shell only needs the libraries installed above;
+    # avoid `playwright install --with-deps`, which installs Xvfb and upgrades
+    # much of the base distribution.
+    && python3 -m playwright install chromium-headless-shell \
     && chisel --version \
     && semgrep --version \
+    # Ghidra's Kali package pulls the full GUI JDK; the image only needs the
+    # headless JDK above, so install the package with --force-depends and keep
+    # only the static-analysis core (docs, optional extensions, debugger and
+    # language type databases are pruned in the same layer to stay inside the
+    # upload budget).
+    && cd /tmp \
+    && apt-get download ghidra \
+    && dpkg --force-depends -i ghidra_*.deb \
+    && rm -f ghidra_*.deb \
+    && printf '#!/bin/sh\nexec /usr/share/ghidra/support/analyzeHeadless "$@"\n' \
+        > /usr/local/bin/analyzeHeadless \
+    && chmod 0555 /usr/local/bin/analyzeHeadless \
+    && rm -rf /usr/share/doc/ghidra /usr/share/ghidra/Extensions /usr/share/ghidra/GPL \
+        /usr/share/ghidra/Ghidra/Debug \
+        /usr/share/ghidra/Ghidra/Features/FunctionID \
+        /usr/share/ghidra/Ghidra/Features/BSim \
+        /usr/share/ghidra/Ghidra/Features/GhidraServer \
+        /usr/share/ghidra/Ghidra/Features/PyGhidra \
+        /usr/share/ghidra/Ghidra/Features/VersionTracking \
+        /usr/share/ghidra/Ghidra/Features/GhidraGo \
+        /usr/share/ghidra/Ghidra/Features/Swift \
+        /usr/share/ghidra/Ghidra/Features/SystemEmulation \
+        /usr/share/ghidra/Ghidra/Features/PDB \
+        /usr/share/ghidra/Ghidra/Features/GraphServices \
+        /usr/share/ghidra/Ghidra/Features/GraphFunctionCalls \
+        /usr/share/ghidra/Ghidra/Features/ProgramGraph \
+        /usr/share/ghidra/server /usr/share/ghidra/docker \
+    && cd / \
     # Bytecode caches of the pip-installed packages are ~130 MB of regenerable
     # files. Drop them in the same layer they were created in, otherwise they
     # stay in the archive for good (a later layer can only add a whiteout).
@@ -111,8 +162,9 @@ COPY knowledge /opt/arena/knowledge
 # stdio<->SSE adapter: pi 1.0.4 accepts streamable HTTP or stdio servers only,
 # while the bundled vshell-mcp bridge is SSE-only, so the two meet over
 # mcp-remote (launched by pi as a stdio server, talking SSE to the bridge).
-RUN npm config set registry https://registry.npmmirror.com \
-    && npm install -g --ignore-scripts mcp-remote \
+# The base image already carries mcp-remote; install only if missing.
+RUN (command -v mcp-remote >/dev/null || (npm config set registry https://registry.npmmirror.com \
+        && npm install -g --ignore-scripts mcp-remote)) \
     && command -v mcp-remote
 
 RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
@@ -136,5 +188,95 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     # caches that the toolchain layer just removed.
     && PYTHONDONTWRITEBYTECODE=1 python3 /opt/arena/selfcheck.py
 
+# Prune regenerable, duplicate and unused payloads before flattening. The base
+# image carries multi-GB wordlists/emulators/toolchains that would otherwise
+# put the gzipped `docker save` archive over the 3 GB upload limit.
+RUN rm -rf \
+        # JDK 11 is only referenced by the legacy ysoserial fallback; the
+        # wrapper works under JDK 25 with --add-opens.
+        /usr/lib/jvm/java-11-openjdk-amd64 \
+        /usr/lib/jvm/java-1.11.0-openjdk-amd64 \
+    && sed -i 's#/usr/lib/jvm/java-11-openjdk-amd64/bin/java#/usr/bin/java#' \
+        /usr/local/bin/ysoserial \
+    # JDK 25 jmods/ct.sym/legal are compile-time and documentation payload;
+    # java/javac still run and compile without them.
+    && rm -rf /usr/lib/jvm/java-25-openjdk-amd64/jmods \
+        /usr/lib/jvm/java-25-openjdk-amd64/lib/ct.sym \
+        /usr/lib/jvm/java-25-openjdk-amd64/legal \
+        /usr/lib/jvm/java-25-openjdk-amd64/man \
+        /usr/lib/jvm/java-25-openjdk-amd64/include \
+    # Ghidra type databases for Go/Windows/macOS, symbols and source archives
+    # are not needed for ELF CTF binaries.
+    && rm -rf /usr/share/ghidra/Ghidra/Features/Base/data/typeinfo/golang \
+        /usr/share/ghidra/Ghidra/Features/Base/data/typeinfo/win32 \
+        /usr/share/ghidra/Ghidra/Features/Base/data/typeinfo/mac_10.9 \
+        /usr/share/ghidra/Ghidra/Features/Base/data/symbols \
+    && find /usr/share/ghidra -name '*-src.zip' -delete \
+    # angr's Rust/Go/Windows procedure databases are optional for ELF work.
+    && rm -rf /usr/local/lib/python3.14/dist-packages/angr_data/rust \
+        /usr/local/lib/python3.14/dist-packages/angr_data/go \
+        /usr/local/lib/python3.14/dist-packages/angr_data/win \
+    # Duplicate Python packages installed by apt on top of the base image.
+    && rm -rf /usr/lib/python3/dist-packages/gmpy2 \
+        /usr/lib/python3/dist-packages/mpmath \
+        /usr/lib/python3/dist-packages/sympy \
+        /usr/lib/python3/dist-packages/pyelftools \
+    # Playwright bundles a 146 MB Node runtime; the image already ships Node 24.
+    && ln -sf /usr/bin/node /usr/local/lib/python3.14/dist-packages/playwright/driver/node \
+    # Keep only the English and Chinese browser locale packs.
+    && find /opt/arena/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/locales \
+        -type f ! -name 'en-US.pak' ! -name 'zh-CN.pak' -delete \
+    # Trim QEMU targets to the architectures CTF challenges actually use.
+    && rm -f \
+        /usr/bin/qemu-xtensa /usr/bin/qemu-xtensaeb /usr/bin/qemu-hexagon \
+        /usr/bin/qemu-ppc /usr/bin/qemu-ppc64 /usr/bin/qemu-ppc64le \
+        /usr/bin/qemu-powerpc /usr/bin/qemu-ppc64el \
+        /usr/bin/qemu-s390x /usr/bin/qemu-sparc /usr/bin/qemu-sparc32plus \
+        /usr/bin/qemu-sparc64 /usr/bin/qemu-loongarch64 /usr/bin/qemu-loong64 \
+        /usr/bin/qemu-alpha /usr/bin/qemu-hppa /usr/bin/qemu-microblaze \
+        /usr/bin/qemu-microblazeel /usr/bin/qemu-m68k /usr/bin/qemu-sh4 \
+        /usr/bin/qemu-sh4eb /usr/bin/qemu-or1k /usr/bin/qemu-cris \
+        /usr/bin/qemu-nios2 /usr/bin/qemu-rx \
+    # Trim wordlists that dominate the archive without improving CTF coverage:
+    # giant user-agent/subdomain/username lists and non-English web lists.
+    && rm -rf \
+        /usr/share/seclists/Fuzzing/User-Agents \
+        /usr/share/seclists/Discovery/Web-Content/CMS \
+        /usr/share/seclists/Discovery/Web-Content/dutch \
+        /usr/share/seclists/Discovery/DNS/FUZZSUBS_CYFARE_1.txt \
+        /usr/share/seclists/Discovery/DNS/FUZZSUBS_CYFARE_2.txt \
+        /usr/share/seclists/Discovery/DNS/n0kovo_subdomains.txt \
+        /usr/share/seclists/Discovery/DNS/bug-bounty-program-subdomains-trickest-inventory.txt \
+        /usr/share/seclists/Discovery/DNS/shubs-subdomains.txt \
+        /usr/share/seclists/Discovery/DNS/shubs-stackoverflow.txt \
+        /usr/share/seclists/Discovery/DNS/italian-subdomains.txt \
+        /usr/share/seclists/Discovery/DNS/subdomains-spanish.txt \
+        /usr/share/seclists/Usernames/xato-net-10-million-usernames.txt \
+        /usr/share/seclists/Usernames/xato-net-10-million-usernames-dup.txt \
+    # Render fonts shipped by Playwright deps that Chromium does not need for
+    # headless screenshots; DejaVu/Liberation remain.
+    && rm -rf /usr/share/fonts/truetype/noto \
+        /usr/share/fonts/truetype/wqy \
+        /usr/share/fonts/truetype/freefont \
+        /usr/share/fonts/truetype/ipafont \
+        /usr/share/fonts/truetype/unifont \
+        /usr/share/fonts/truetype/font-awesome \
+        /usr/share/fonts/X11 \
+    && find /usr/local/lib/python3.14/dist-packages /usr/lib/python3/dist-packages \
+        -name __pycache__ -type d -prune -exec rm -rf {} + \
+    && rm -rf /tmp/* /root/.cache /root/.npm /var/lib/apt/lists/* /var/cache/apt/*
+
+# Flatten the build stage into a single layer so whiteouts from the prune step
+# do not keep the underlying image layers in the exported archive.
+FROM scratch
+COPY --from=build / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    LANG=C.UTF-8 \
+    PYTHONUNBUFFERED=1 \
+    PI_TELEMETRY=0 \
+    PI_SKIP_VERSION_CHECK=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/arena/ms-playwright \
+    PIP_NO_CACHE_DIR=1 \
+    ARENA_ARTIFACT_DIR=/work/artifacts
 WORKDIR /work
 ENTRYPOINT ["/opt/arena/entrypoint.sh"]

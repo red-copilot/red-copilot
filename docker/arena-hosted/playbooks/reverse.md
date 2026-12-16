@@ -5,10 +5,13 @@
 2. Locate the comparison, not the whole program: `rizin -qc 'aaa; izz~flag;
    afl~main' ./bin` then `pdf @ main`. Keep each rizin call bounded with
    `run_bounded 120 --`.
-3. Confirm the key branch dynamically with `gdb_batch ./bin "break *0x...; run;
+3. For decompilation use Ghidra headless (`analyzeHeadless
+   /work/materials/ghidra-proj proj -import ./bin`); for symbolic or path
+   constraints use `angr` (`import angr`). Keep projects under `/work/materials`.
+4. Confirm the key branch dynamically with `gdb_batch ./bin "break *0x...; run;
    info registers; x/16gx $rsp"` rather than reasoning from decompiler output
    alone.
-4. If the binary is packed, unpack to `/work/materials/` and record the exact
+5. If the binary is packed, unpack to `/work/materials/` and record the exact
    command that produced the unpacked file.
 
 Common traps: patching the check instead of computing the input; forgetting

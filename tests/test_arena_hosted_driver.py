@@ -183,6 +183,10 @@ def test_selfcheck_covers_all_six_directions():
     # Importing playwright is not enough: the browser binary must exist too.
     web_checks = module.REQUIRED["web"]
     assert ("playwright", "chromium-headless-shell") in web_checks
+    assert ("module", "fpylll") in module.REQUIRED["crypto"]
+    assert ("module", "angr") in module.REQUIRED["reverse"]
+    assert ("bin", "analyzeHeadless") in module.REQUIRED["reverse"]
+    assert ("bin", "ghidra") in module.REQUIRED["reverse"]
 
 
 def test_dockerfile_kali_installs_six_directions_and_runs_selfcheck():
@@ -202,6 +206,11 @@ def test_dockerfile_kali_installs_six_directions_and_runs_selfcheck():
         "proxychains4",
         "chisel",
         "impacket",
+        "cysignals",
+        "fpylll",
+        "angr",
+        "ghidra",
+        "openjdk-25-jdk-headless",
     ):
         assert package in text, package
     assert "selfcheck.py" in text
@@ -213,9 +222,9 @@ def test_dockerfile_kali_installs_six_directions_and_runs_selfcheck():
     # The browser lives outside /root/.cache so the cache cleanup cannot delete
     # it and the entrypoint's HOME=/work/home does not hide it.
     assert "PLAYWRIGHT_BROWSERS_PATH=/opt/arena/ms-playwright" in text
+    assert "analyzeHeadless" in text
     # The image must not ship a heavyweight alternative the budget forbids.
     assert "sagemath" not in text.lower()
-    assert "ghidra" not in text.lower()
 
 
 def test_dockerfile_slim_uses_the_typescript_bundle():
