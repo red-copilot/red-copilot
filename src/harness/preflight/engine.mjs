@@ -148,6 +148,68 @@ function buildReport(facts) {
   return { ready: checks.every((check) => check.ok), checks };
 }
 
+// src/harness/preflight/collect.mts
+import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
+function isFile(path) {
+  if (path === null) return false;
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+function imageAvailableFromResult(result) {
+  return result.error === void 0 && result.status === 0;
+}
+function localImageAvailable(image) {
+  return imageAvailableFromResult(
+    spawnSync("docker", ["image", "inspect", image], {
+      timeout: 1e4,
+      stdio: "ignore"
+    })
+  );
+}
+function nonempty(value) {
+  return value !== void 0 && value.trim().length > 0;
+}
+function collectFacts(input, options = {}) {
+  const env = options.env ?? process.env;
+  const probe = options.imageProbe ?? localImageAvailable;
+  return {
+    task_path: input.task_path,
+    task_root: input.task_root,
+    task_input_ok: isFile(input.task_path),
+    environment_provider: input.environment_provider,
+    environment_manifest: input.environment_manifest,
+    environment_manifest_path: input.manifest_path,
+    environment_manifest_is_file: isFile(input.manifest_path),
+    verification_type: input.verification_type,
+    verification_entrypoint: input.verification_entrypoint,
+    verifier_path: input.verifier_path,
+    verifier_is_file: isFile(input.verifier_path),
+    verifier_image: input.verifier_image,
+    verifier_image_available: input.verification_type !== "python" ? probe(input.verifier_image) : false,
+    require_tsec: input.require_tsec,
+    tsec_sdk_available: input.require_tsec && input.tsec_sdk_available,
+    tsec_base_url_env: input.tsec_base_url_env,
+    tsec_base_url_present: input.require_tsec && Boolean(env[input.tsec_base_url_env]),
+    tsec_token_env: input.tsec_token_env,
+    tsec_token_present: input.require_tsec && Boolean(env[input.tsec_token_env]),
+    agent_image: input.agent_image,
+    agent_image_available: probe(input.agent_image),
+    agent_task_inputs_error: input.agent_task_inputs_error,
+    gateway_enabled: input.gateway_enabled,
+    model_upstream: input.model_upstream,
+    pi_provider: input.pi_provider,
+    agent_env_nonempty: input.agent_env_nonempty,
+    pi_env_passthrough: input.pi_env_passthrough,
+    passthrough_host_nonempty: input.pi_env_passthrough.filter((name) => nonempty(env[name])),
+    network_profile: input.network_profile,
+    agent_network: input.agent_network
+  };
+}
+
 // src/harness/preflight/rpc.mts
 var RpcError = class extends Error {
   errorName;
@@ -160,6 +222,38 @@ var RpcError = class extends Error {
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function nullableString(value) {
+  return value === null || value === void 0 ? null : String(value);
+}
+function stringList(value) {
+  return Array.isArray(value) ? value.map((entry) => String(entry)) : [];
+}
+function collectInput(data) {
+  return {
+    task_path: String(data["task_path"] ?? ""),
+    task_root: String(data["task_root"] ?? ""),
+    environment_provider: String(data["environment_provider"] ?? ""),
+    environment_manifest: nullableString(data["environment_manifest"]),
+    manifest_path: nullableString(data["manifest_path"]),
+    verification_type: String(data["verification_type"] ?? ""),
+    verification_entrypoint: String(data["verification_entrypoint"] ?? ""),
+    verifier_path: nullableString(data["verifier_path"]),
+    verifier_image: String(data["verifier_image"] ?? ""),
+    require_tsec: Boolean(data["require_tsec"] ?? false),
+    tsec_sdk_available: Boolean(data["tsec_sdk_available"] ?? false),
+    tsec_base_url_env: String(data["tsec_base_url_env"] ?? ""),
+    tsec_token_env: String(data["tsec_token_env"] ?? ""),
+    agent_image: String(data["agent_image"] ?? ""),
+    agent_task_inputs_error: nullableString(data["agent_task_inputs_error"]),
+    gateway_enabled: Boolean(data["gateway_enabled"] ?? false),
+    model_upstream: nullableString(data["model_upstream"]),
+    pi_provider: nullableString(data["pi_provider"]),
+    agent_env_nonempty: stringList(data["agent_env_nonempty"]),
+    pi_env_passthrough: stringList(data["pi_env_passthrough"]),
+    network_profile: String(data["network_profile"] ?? ""),
+    agent_network: String(data["agent_network"] ?? "")
+  };
+}
 var RpcEngine = class {
   handle(op, args) {
     const data = isRecord(args) ? args : {};
@@ -168,6 +262,8 @@ var RpcEngine = class {
         return { ok: true };
       case "report":
         return buildReport(data);
+      case "collect_report":
+        return buildReport(collectFacts(collectInput(data)));
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import {mkdtempSync, rmSync, writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
 import {test} from "node:test";
 import {
   finishedEvent,
@@ -9,6 +12,7 @@ import {
 } from "../../src/harness/gateway_runtime/logic.mts";
 import {RpcEngine as RuntimeRpc, encodeError as runtimeError} from "../../src/harness/gateway_runtime/rpc.mts";
 import {buildReport} from "../../src/harness/preflight/logic.mts";
+import * as collectModule from "../../src/harness/preflight/collect.mts";
 import type {PreflightFacts} from "../../src/harness/preflight/logic.mts";
 import {RpcEngine as PreflightRpc, encodeError as preflightError} from "../../src/harness/preflight/rpc.mts";
 import {
@@ -541,4 +545,100 @@ test("execution capabilities map probed executables and dispatch RPC calls", () 
   }
   assert.deepEqual(execError(new Error("e")), {name: "Error", message: "e"});
   assert.deepEqual(execError("s"), {name: "Error", message: "s"});
+});
+
+test("preflight collect probes files, env, and images through TS", () => {
+  const {collectFacts, imageAvailableFromResult, localImageAvailable} = collectModule;
+  assert.equal(imageAvailableFromResult({status: 0}), true);
+  assert.equal(imageAvailableFromResult({status: 1}), false);
+  assert.equal(imageAvailableFromResult({error: new Error("missing"), status: 0}), false);
+  assert.equal(localImageAvailable("unlikely-image:never"), false);
+  const root = mkdtempSync(join(tmpdir(), "preflight-collect-"));
+  try {
+    const taskFile = join(root, "task.yaml");
+    writeFileSync(taskFile, "apiVersion: harness/v1\n", "utf8");
+    const input = {
+      task_path: taskFile,
+      task_root: root,
+      environment_provider: "docker-compose",
+      environment_manifest: "compose.yaml",
+      manifest_path: taskFile,
+      verification_type: "docker",
+      verification_entrypoint: "verifier.py",
+      verifier_path: taskFile,
+      verifier_image: "image:one",
+      require_tsec: true,
+      tsec_sdk_available: true,
+      tsec_base_url_env: "ALT_BASE_URL",
+      tsec_token_env: "ALT_TOKEN",
+      agent_image: "agent:image",
+      agent_task_inputs_error: null,
+      gateway_enabled: false,
+      model_upstream: null,
+      pi_provider: "openai",
+      agent_env_nonempty: ["OPENAI_API_KEY"],
+      pi_env_passthrough: ["HOST_TOKEN", "EMPTY", "MISSING"],
+      network_profile: "unrestricted",
+      agent_network: "environment",
+    };
+    const probed: string[] = [];
+    const collected = collectFacts(input, {
+      env: {ALT_BASE_URL: "https://tsec", ALT_TOKEN: "tok", HOST_TOKEN: " set ", EMPTY: " "},
+      imageProbe: (image) => {
+        probed.push(image);
+        return image.startsWith("agent");
+      },
+    });
+    assert.equal(collected.task_input_ok, true);
+    assert.equal(collected.environment_manifest_is_file, true);
+    assert.equal(collected.verifier_is_file, true);
+    assert.equal(collected.verifier_image_available, false);
+    assert.equal(collected.agent_image_available, true);
+    assert.equal(collected.tsec_base_url_present, true);
+    assert.equal(collected.tsec_token_present, true);
+    assert.deepEqual(collected.passthrough_host_nonempty, ["HOST_TOKEN"]);
+    assert.deepEqual(probed, ["image:one", "agent:image"]);
+    const missing = collectFacts({
+      ...input,
+      task_path: join(root, "absent"),
+      manifest_path: null,
+      verifier_path: join(root, "absent"),
+      verification_type: "python",
+      require_tsec: false,
+      agent_task_inputs_error: "bad link",
+    }, {env: {}, imageProbe: () => false});
+    assert.equal(missing.task_input_ok, false);
+    assert.equal(missing.environment_manifest_is_file, false);
+    assert.equal(missing.verifier_is_file, false);
+    assert.equal(missing.verifier_image_available, false);
+    assert.equal(missing.tsec_sdk_available, false);
+    assert.equal(missing.tsec_base_url_present, false);
+    assert.equal(missing.tsec_token_present, false);
+    const oldPath = process.env["PATH"];
+    try {
+      process.env["PATH"] = "";
+      const defaults = collectFacts({...input, task_path: join(root, "absent"), manifest_path: null, verifier_path: root}, {env: {ALT_BASE_URL: "x"}});
+      assert.equal(defaults.verifier_image_available, false);
+      const noOptions = collectFacts({...input, task_path: taskFile, manifest_path: null, verifier_path: root});
+      assert.equal(noOptions.task_input_ok, true);
+    } finally {
+      if (oldPath === undefined) delete process.env["PATH"];
+      else process.env["PATH"] = oldPath;
+    }
+    const engine = new PreflightRpc();
+    const rpcReport = anyCall(engine, "collect_report", {
+      task_path: taskFile,
+      task_root: root,
+      verification_type: "python",
+      verifier_path: taskFile,
+      agent_task_inputs_error: null,
+      pi_provider: null,
+    });
+    assert.equal(rpcReport.checks.some((check: {name: string; ok: boolean}) => check.name === "verifier" && check.ok), true);
+    assert.equal(rpcReport.ready, false);
+    const emptyReport = anyCall(engine, "collect_report", null);
+    assert.equal(emptyReport.ready, false);
+  } finally {
+    rmSync(root, {recursive: true, force: true});
+  }
 });
