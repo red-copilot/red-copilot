@@ -103,6 +103,13 @@ export class RpcEngine {
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
       case "arena.client_methods":
         return arenaClientMethodParams();
+      case "arena.bind_args":
+        return arena.bindClientArgs({
+          op: String(data["op"] ?? ""),
+          params: Array.isArray(data["params"]) ? data["params"].map(String) : [],
+          args: Array.isArray(data["args"]) ? data["args"] : [],
+          kwargs: record(data["kwargs"]),
+        });
       case "arena.handout_plan":
         return arena.handoutPlan({
           competition_id: String(data["competition_id"] ?? ""),
@@ -554,6 +561,23 @@ export class RpcEngine {
         return runner.emptyBriefSections(String(data["brief"] ?? ""));
       case "runner.valid_raw_evaluation":
         return runner.validRawEvaluation(data["raw"]);
+      case "runner.evaluation_rejection":
+        return runner.evaluationRejection({
+          is_mapping: Boolean(data["is_mapping"]),
+          raw: data["raw"] ?? null,
+        });
+      case "runner.submission_records":
+        return runner.submissionRecords({
+          submission_type: String(data["submission_type"] ?? ""),
+          value_sha256: String(data["value_sha256"] ?? ""),
+          accepted: Boolean(data["accepted"]),
+          score_delta: Number(data["score_delta"] ?? 0),
+          completed: Boolean(data["completed"]),
+          metadata: record(data["metadata"]),
+          benchmark: String(data["benchmark"] ?? ""),
+          run_id: String(data["run_id"] ?? ""),
+          world_revision: Number(data["world_revision"] ?? 0),
+        });
       case "runner.submission_artifacts":
         return runner.submissionArtifacts({
           submission_type: String(data["submission_type"] ?? ""),
@@ -912,6 +936,14 @@ export class RpcEngine {
           wait: Number(data["wait"] ?? 0),
           attempt: Number(data["attempt"] ?? 0),
           attempts: Number(data["attempts"] ?? 0),
+        });
+      case "sweep.pass_outcome":
+        return sweepFlow.passOutcome({
+          pass_results: records(data["pass_results"]),
+          pass_index: Number(data["pass_index"] ?? 0),
+          max_passes: Number(data["max_passes"] ?? 0),
+          cases: Number(data["cases"] ?? 0),
+          zero_score_passes: Number(data["zero_score_passes"] ?? 0),
         });
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);

@@ -4,6 +4,7 @@ import * as arena from "../../src/harness/benchmark/arena_logic.mts";
 import * as tsec from "../../src/harness/benchmark/tsec_logic.mts";
 import * as runner from "../../src/harness/benchmark/runner_logic.mts";
 import * as sweep from "../../src/harness/benchmark/sweep_logic.mts";
+import * as sweepFlow from "../../src/harness/benchmark/sweep_flow.mts";
 import {RpcEngine} from "../../src/harness/benchmark/rpc.mts";
 import type {Fields} from "../../src/harness/benchmark/arena_logic.mts";
 
@@ -1028,4 +1029,198 @@ test("RPC dispatches the migrated benchmark operations", () => {
     runtimes: [], competing: false,
   }) as Fields;
   assert.equal(built["schema_version"], "harness/result/v2");
+});
+
+test("evaluation rejection and submission records map evaluator outputs", () => {
+  assert.equal(
+    runner.evaluationRejection({is_mapping: false, raw: null}),
+    "benchmark evaluator returned an inconsistent result",
+  );
+  assert.equal(
+    runner.evaluationRejection({is_mapping: true, raw: null}),
+    "benchmark evaluator returned an inconsistent result",
+  );
+  assert.equal(
+    runner.evaluationRejection({is_mapping: true, raw: {success: "yes"}}),
+    "benchmark evaluator returned an inconsistent result",
+  );
+  assert.equal(
+    runner.evaluationRejection({is_mapping: true, raw: {success: true, score: true}}),
+    "benchmark evaluator returned an inconsistent result",
+  );
+  assert.equal(
+    runner.evaluationRejection({is_mapping: true, raw: {success: true, score: 2}}),
+    null,
+  );
+  assert.equal(
+    runner.evaluationRejection({is_mapping: true, raw: {success: false}}),
+    null,
+  );
+
+  const accepted = runner.submissionRecords({
+    submission_type: "flag",
+    value_sha256: "a".repeat(64),
+    accepted: true,
+    score_delta: 5,
+    completed: true,
+    metadata: {correct: true},
+    benchmark: "arena",
+    run_id: "run-1",
+    world_revision: 3,
+  });
+  assert.equal(accepted["failure"], null);
+  assert.deepEqual(accepted["observation"], {
+    id: `submission:${"a".repeat(16)}`,
+    type: "benchmark.submission.feedback",
+    content: {
+      submission_type: "flag",
+      value_sha256: "a".repeat(64),
+      accepted: true,
+      score_delta: 5,
+      completed: true,
+      metadata: {correct: true},
+    },
+    confidence: 1,
+    source: "arena",
+  });
+  assert.deepEqual(accepted["verdict_observation"], {
+    observation_id: `submission:${"a".repeat(16)}`,
+    run_id: "run-1",
+    producer: "benchmark_evaluator",
+    world_revision: 3,
+    kind: "benchmark.submission.verdict",
+    summary: "platform accepted a flag candidate (score delta 5.0, completed=True)",
+  });
+  assert.deepEqual(accepted["feedback"], {
+    submission_type: "flag",
+    accepted: true,
+    score_delta: 5,
+    completed: true,
+    metadata: {correct: true},
+    value_sha256: "a".repeat(64),
+  });
+  assert.deepEqual(accepted["result_record"], {
+    accepted: true,
+    score_delta: 5,
+    completed: true,
+    metadata: {correct: true},
+    value_sha256: "a".repeat(64),
+  });
+
+  const rejected = runner.submissionRecords({
+    submission_type: "flag",
+    value_sha256: "b".repeat(64),
+    accepted: false,
+    score_delta: 0.5,
+    completed: false,
+    metadata: {},
+    benchmark: "tsec",
+    run_id: "run-2",
+    world_revision: 0,
+  });
+  assert.deepEqual(rejected["failure"], {
+    id: `benchmark-rejection:${"b".repeat(16)}`,
+    type: "benchmark.candidate_rejected",
+    message: "Benchmark rejected submitted candidate",
+    recoverable: true,
+    attributes: {submission_type: "flag", value_sha256: "b".repeat(64)},
+  });
+});
+
+test("arena client argument binding enforces the published signature", () => {
+  const params = ["attempt_id", "action"];
+  assert.deepEqual(
+    arena.bindClientArgs({op: "control", params, args: ["a1"], kwargs: {action: "start"}}),
+    {attempt_id: "a1", action: "start"},
+  );
+  assert.deepEqual(
+    arena.bindClientArgs({op: "whoami", params: [], args: [], kwargs: {}}),
+    {},
+  );
+  assert.throws(
+    () => arena.bindClientArgs({op: "m", params, args: ["a1", "start", "extra"], kwargs: {}}),
+    /m\(\) takes at most 2 positional arguments/,
+  );
+  assert.throws(
+    () => arena.bindClientArgs({op: "m", params, args: ["a1"], kwargs: {}}),
+    /m\(\) missing required argument: 'action'/,
+  );
+});
+
+test("sweep pass outcome aggregates cases and scoreless passes", () => {
+  const scored = sweepFlow.passOutcome({
+    pass_results: [
+      {benchmark: {challenge: "C1"}, success: true},
+      {benchmark: {challenge: "C2"}, success: false},
+      {success: true},
+    ],
+    pass_index: 0,
+    max_passes: 2,
+    cases: 3,
+    zero_score_passes: 2,
+  });
+  assert.deepEqual(scored["raw_by_case"], {
+    C1: {benchmark: {challenge: "C1"}, success: true},
+    C2: {benchmark: {challenge: "C2"}, success: false},
+  });
+  assert.equal(scored["completed_now"], 2);
+  assert.equal(scored["zero_score_passes"], 0);
+  assert.deepEqual(scored["messages"], ["[tsec] pass 1/2: 3 cases, 2 newly completed"]);
+
+  const scoreless = sweepFlow.passOutcome({
+    pass_results: [{benchmark: {challenge: "C3"}, success: false}],
+    pass_index: 1,
+    max_passes: 3,
+    cases: 1,
+    zero_score_passes: 0,
+  });
+  assert.equal(scoreless["completed_now"], 0);
+  assert.equal(scoreless["zero_score_passes"], 1);
+  assert.deepEqual(scoreless["messages"], [
+    "[tsec] pass 2/3: 1 cases, 0 newly completed",
+    "[tsec] scoreless pass 1; continuing the endgame",
+  ]);
+});
+
+test("RPC dispatches evaluation, submission, binding and pass outcome operations", () => {
+  const engine = new RpcEngine();
+  const handle = (op: string, args: unknown = {}): unknown => engine.handle(op, args);
+  assert.equal(handle("runner.evaluation_rejection", {is_mapping: true, raw: {success: true}}), null);
+  assert.equal(
+    handle("runner.evaluation_rejection", {is_mapping: false}),
+    "benchmark evaluator returned an inconsistent result",
+  );
+  const records = handle("runner.submission_records", {
+    submission_type: "flag",
+    value_sha256: "c".repeat(64),
+    accepted: false,
+    score_delta: 0,
+    completed: false,
+    metadata: {},
+    benchmark: "fake",
+    run_id: "r",
+    world_revision: 1,
+  }) as Fields;
+  assert.equal((records["failure"] as Fields)["type"], "benchmark.candidate_rejected");
+  assert.deepEqual(
+    handle("arena.bind_args", {
+      op: "control_environment",
+      params: ["attempt_id", "action"],
+      args: ["a", "close"],
+      kwargs: {},
+    }),
+    {attempt_id: "a", action: "close"},
+  );
+  assert.deepEqual(
+    handle("arena.bind_args", {op: "whoami"}),
+    {},
+  );
+  const outcome = handle("sweep.pass_outcome", {
+    pass_results: [{benchmark: {challenge: "C"}, success: true}],
+    pass_index: 0,
+    max_passes: 1,
+    cases: 1,
+    zero_score_passes: 0,
+  }) as Fields;
+  assert.equal(outcome["completed_now"], 1);
 });
