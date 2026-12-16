@@ -182,9 +182,9 @@ Rules enforced by tests (`tests/test_core_*.py`):
 - The loop stops only on an external bound: cancel, authorized objective
   verdict, unsafe unknown, deadline, budget exhaustion or the provider-refusal
   ceiling.
-- The core has its own 2,000-line / 8-module budget. It is in the frozen control spine because the
-  Arena path reaches it (`benchmark.core_session`, `benchmark.core_arena`,
-  `benchmark.arena_runner`).
+- The core has its own module and line budget enforced by `tests/test_core_boundaries.py`. It is
+  in the frozen control spine because the Arena path reaches it through the benchmark
+  compatibility adapters (`harness.benchmark`).
 
 Status: implemented and tested; **wired into the Arena/CTF path** and delegated to by
 `harness.solver_policy` for the stop law. `harness run` and `harness tsec` keep the v2 write path

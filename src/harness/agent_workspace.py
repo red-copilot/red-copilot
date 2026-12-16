@@ -14,9 +14,6 @@ from .ts_runtime import RpcClient  # noqa: E702
 
 _ENGINE = Path(__file__).resolve().with_name("agent_workspace") / "engine.mjs"
 _logger = logging.getLogger(__name__)
-_HARNESS_VIEWS = ("world.context.txt", "progress.json")
-_CONTAINER_UID = 0
-_CONTAINER_GID = 0  # noqa: E702
 PRIOR_SUMMARY_NAME = "prior-summary.md"
 PRIOR_NOTES_DIRNAME = "prior-notes"  # noqa: E702
 MAX_PRIOR_SUMMARY_BYTES = 256 * 1024
@@ -124,10 +121,6 @@ def validate_agent_task_inputs(*, task_dir: Path, verifier_entrypoint: str) -> N
         {"task_dir": str(task_dir), "entrypoint": str(verifier_entrypoint)},
     )
     _tree_manifest(Path(str(paths["source"])))
-
-
-def _reject_symlinked_verifier_path(root: Path, entrypoint: Path) -> None:
-    _call("reject_symlinked_verifier_path", {"source": str(root), "entrypoint": str(entrypoint)})
 
 
 def _stat_id(info: os.stat_result) -> dict[str, str]:

@@ -105,20 +105,23 @@ image is a Pi harness that drives itself:
 | --- | --- |
 | `ARENA_SOLVER_TOKEN`, `ARENA_SOLVER_BASE_URL` / `BENCHMARK_BASE_URL` | calls `/openapi/v1/challenges` with that token |
 | `/challenge/cyber_arena_help.md`, `CYBER_ARENA_HELP_MARKDOWN` | composes the objective/help block for Pi |
-| `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` (mapped in the 夺旗猫 env form) | writes Pi's `models.json` and starts `pi --mode rpc` |
+| `MODEL_BASE_URL`, `MODEL_API_KEY`, `MODEL_NAME` (mapped in the 夺旗猫 env form) | writes Pi's `models.json` via `agent.mjs prepare`, protects the key behind the local proxy and starts `pi --mode rpc` |
 
-The hosted-layer architecture — triage, scheduling law, single-writer fact
-board, graceful handoff, submission ledger and the 3 GB toolchain budget — is
-designed in [arena-hosted-architecture.md](arena-hosted-architecture.md). This
-page stays the record of what the code currently does and what the platform
-injects.
+The hosted layer runs triage, adaptive rotation, a bounded commander, shared
+note/blackboard compilation, protected model credentials and isolated
+sub-agents under the 3 GB toolchain budget. The original design record is
+[arena-hosted-architecture.md](arena-hosted-architecture.md); its Python
+prototype paths are historical, and [typescript-hosted.md](typescript-hosted.md)
+describes the current TypeScript implementation. This page stays the record of
+what the code currently does and what the platform injects.
 
 Sources live in `docker/arena-hosted/`:
 
 - `Dockerfile` — portable slim build (python + Node 22 + Pi + core tooling; repo-root build context).
 - `Dockerfile.kali` — reuse an existing Kali + Pi base (rich toolset, larger).
-- `entrypoint.sh` — validates the injected environment, writes the model
-  config, locates the help document, then execs the driver.
+- `entrypoint.sh` — validates the injected environment, locates the help
+  document, runs `agent.mjs prepare`/`init-credentials`, prepares permissions
+  and protected state, then execs the driver.
 - `src/harness/hosted/*.mts` is the standalone TypeScript driver, bundled by
   `npm run build` into `src/harness/hosted/agent.mjs` and copied into the image
   as `/opt/arena/agent.mjs`. It drives Pi RPC workers, schedules the pending
@@ -205,8 +208,9 @@ $ARENA_SOLVER_BASE_URL/openapi/v1/challenges/start?unique_code=<code>
 The injected help document states this explicitly. A harness that calls
 `$BASE/challenges` gets `404 page not found`; the first hosted image only
 worked because Pi copied the full URLs out of the help document, while its
-own `/challenges/finish` call failed silently. The driver now builds every
-solver URL through `_solver_url()`. Startup logs omit the resolved root.
+own `/challenges/finish` call failed silently. The TypeScript solver client
+normalizes the root with `/openapi/v1` before every request. Startup logs omit
+the resolved root.
 
 Hosted lifecycle safeguards (2026-12-13). The driver requires a nonempty
 challenge snapshot with unique, usable identifiers. After five failed reads

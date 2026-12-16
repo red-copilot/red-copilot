@@ -119,11 +119,11 @@ For `network: host`, Harness rewrites the Gateway URL to `127.0.0.1`.
 Harness starts persistent `pi --mode rpc` sessions by default, waits for the startup `session`
 event, then writes a baseline checkpoint before sending any prompt. On recovery it passes the saved
 session ID through `--session <id>` and refuses startup if Pi reports a different session. It sends
-the objective and initial rolling plan as a `prompt` command and waits for `agent_settled` before
-completing the session. It continues reading stdout while the model and tools run. Verification,
-refreshed World state, benchmark feedback, and replanning instructions are sent as `steer` commands;
-steering uses Pi's `all` mode so feedback collected during a tool turn reaches the next model call
-together. RPC commands carry request IDs, and JSONL framing splits on LF only.
+the objective as a `prompt` command and waits for `agent_settled` before completing the session.
+It continues reading stdout while the model and tools run. Verification, refreshed World state,
+benchmark feedback and hints are sent as `steer` commands; steering uses Pi's `all` mode so feedback
+collected during a tool turn reaches the next model call together. RPC commands carry request IDs,
+and JSONL framing splits on LF only.
 
 | Pi JSON event | Red Harness event |
 | --- | --- |
@@ -173,8 +173,7 @@ Pi is also started with deterministic non-interactive defaults:
 --offline
 ```
 
-`--no-session` is used for JSON compatibility runs only. RPC sessions persist so an interrupted
-run can continue from its checkpointed Pi session ID.
+RPC sessions persist so an interrupted run can continue from its checkpointed Pi session ID.
 
 The Pi container supports `network_profile: target-only`, which requires the Compose target
 network to be marked `internal: true`, and `fully-offline`, which forces Docker `--network none`.

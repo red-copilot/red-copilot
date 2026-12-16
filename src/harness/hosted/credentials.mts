@@ -1,7 +1,6 @@
 import {createHash, randomUUID} from "node:crypto";
 import {chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
-import {notesDir} from "./config.mts";
 import {
   appendRuntimeEvent,
   atomicWriteText,
@@ -418,5 +417,3 @@ export function writeModelConfig(env: NodeJS.ProcessEnv, proxyBaseUrl: string): 
     return false;
   }
 }
-
-export {notesDir};

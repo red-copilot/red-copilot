@@ -197,6 +197,13 @@ test("objective verdict validation checks evidence consistency and timestamps", 
     }),
     /captured_at must match/,
   );
+  assert.throws(
+    () => validateObjectiveVerdict({
+      ...objective,
+      evidence: [{...objective.evidence[0], captured_at: "2026-01-02T03:04:05.123456"}],
+    }),
+    /captured_at must match/,
+  );
 });
 
 test("verifier authority tokens and checks", () => {

@@ -35,6 +35,42 @@ test("PiRpc launch rejects empty commands and missing binaries", async () => {
   );
 });
 
+test("PiRpc launches with exactly the supplied scrubbed environment", async () => {
+  const script =
+    "process.stdout.write(JSON.stringify({" +
+    "key: process.env.MODEL_API_KEY ?? null, " +
+    "state: process.env.ARENA_STATE_DIR ?? null" +
+    "}) + '\\n');";
+  const savedKey = process.env.MODEL_API_KEY;
+  const savedState = process.env.ARENA_STATE_DIR;
+  process.env.MODEL_API_KEY = "host-only-secret";
+  process.env.ARENA_STATE_DIR = "/host/private-state";
+  let rpc: PiRpc | undefined;
+  try {
+    rpc = await PiRpc.launch(0, {
+      args: [process.execPath, "-e", script],
+      env: {PATH: process.env.PATH ?? ""},
+    });
+    const lines: string[] = [];
+    for (let attempt = 0; attempt < 50 && lines.length === 0; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      lines.push(...rpc.readAvailable().map((line) => line.toString()));
+    }
+    const seen = JSON.parse(lines.find((line) => line.includes('"key"')) ?? "{}") as {
+      key?: string | null;
+      state?: string | null;
+    };
+    assert.equal(seen.key, null);
+    assert.equal(seen.state, null);
+  } finally {
+    await rpc?.close();
+    if (savedKey === undefined) delete process.env.MODEL_API_KEY;
+    else process.env.MODEL_API_KEY = savedKey;
+    if (savedState === undefined) delete process.env.ARENA_STATE_DIR;
+    else process.env.ARENA_STATE_DIR = savedState;
+  }
+});
+
 test("PiRpc sends commands, reads streamed lines and refuses writes after close", async () => {
   const script = "process.stdin.setEncoding('utf8');process.stdin.on('data',d=>process.stdout.write(d));";
   const rpc = await PiRpc.launch(0, {

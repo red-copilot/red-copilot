@@ -19,7 +19,7 @@ import {
   readJsonState,
   stateDir,
 } from "./runtime_state.mts";
-import {errorName, sleepSeconds} from "./util.mts";
+import {errorName} from "./util.mts";
 
 export const MODEL_EVENTS_FILE = "model-events.jsonl";
 export const MODEL_MARKER_FILE = "model-marker.json";
@@ -547,12 +547,4 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Runni
       });
     },
   };
-}
-
-export async function waitForMarkerConsumption(
-  env: NodeJS.ProcessEnv,
-  timeoutSeconds = 0.05,
-): Promise<ModelCredentialEvent | null> {
-  if (timeoutSeconds > 0) await sleepSeconds(timeoutSeconds);
-  return consumeModelMarker(env);
 }

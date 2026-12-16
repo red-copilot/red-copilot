@@ -1,7 +1,12 @@
 import {spawn} from "node:child_process";
 import type {ChildProcess} from "node:child_process";
 import {randomUUID} from "node:crypto";
-import {createLogger, MAX_RPC_LINE_BYTES, MAX_SESSION_RESTARTS} from "./config.mts";
+import {
+  createLogger,
+  MAX_RPC_LINE_BYTES,
+  MAX_SESSION_RESTARTS,
+  SESSION_RESTART_TURNS,
+} from "./config.mts";
 import type {Logger} from "./config.mts";
 import {concludePrompt} from "./prompts.mts";
 import {codeOf, correctCount} from "./solver.mts";
@@ -15,6 +20,7 @@ import {
 import type {Entry} from "./util.mts";
 
 export const BASE_TOOLS = "read,bash,edit,write";
+export {SESSION_RESTART_TURNS};
 const THINKING_LEVELS: ReadonlySet<string> = new Set([
   "off",
   "minimal",
@@ -24,7 +30,6 @@ const THINKING_LEVELS: ReadonlySet<string> = new Set([
   "xhigh",
   "max",
 ]);
-export const SESSION_RESTART_TURNS = 200;
 
 export type RpcCommand =
   | {id: string; type: "prompt"; message: string}
@@ -183,9 +188,10 @@ export class PiRpc implements WorkerAgent {
     this.lineBuffer = new PiLineBuffer(MAX_RPC_LINE_BYTES);
     const command = args[0];
     if (!command) throw systemError("empty pi command", "EINVAL");
-    const childEnv: NodeJS.ProcessEnv = options.env
-      ? {...process.env, ...options.env}
-      : process.env;
+    // `options.env` is the complete, already-scrubbed environment from the
+    // driver. Never merge the parent process environment back in: that would
+    // restore MODEL_API_KEY and other variables workerProcessEnv removed.
+    const childEnv: NodeJS.ProcessEnv = options.env ?? process.env;
     const spawnOptions: {
       stdio: ["pipe", "pipe", "ignore"];
       detached: boolean;

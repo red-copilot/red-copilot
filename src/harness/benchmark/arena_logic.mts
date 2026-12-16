@@ -515,11 +515,19 @@ export function modelProviderGuard(
   provider: string | null,
   modelUpstream: string | null,
 ): {ok: boolean; detail: string} {
-  const candidate = (modelUpstream || "").toLowerCase();
+  const candidate = (modelUpstream || "").trim();
   if (candidate) {
-    const delimiter = candidate.indexOf("://");
-    const rest = delimiter >= 0 ? candidate.slice(delimiter + 3) : candidate;
-    const host = (rest.split("/")[0] ?? "").toLowerCase();
+    let host: string;
+    try {
+      const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)
+        ? candidate
+        : `https://${candidate}`;
+      const parsed = new URL(withScheme);
+      host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    } catch {
+      return {ok: false, detail: "model upstream URL is invalid"};
+    }
+    if (!host) return {ok: false, detail: "model upstream URL is invalid"};
     for (const domain of FORBIDDEN_MODEL_DOMAINS) {
       if (host === domain || host.endsWith(`.${domain}`)) {
         return {ok: false, detail: `model upstream host ${host} is a forbidden provider`};

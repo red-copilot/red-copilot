@@ -212,26 +212,6 @@ export interface Event {
   record_hash: string;
 }
 
-export function eventAsDict(event: Event): Record<string, unknown> {
-  return {
-    seq: event.seq,
-    event_id: event.event_id,
-    run_id: event.run_id,
-    attempt_id: event.attempt_id,
-    producer: event.producer,
-    trust_tier: event.trust_tier,
-    kind: event.kind,
-    schema_version: event.schema_version,
-    occurred_at: event.occurred_at,
-    causation_id: event.causation_id,
-    correlation_id: event.correlation_id,
-    payload: {...event.payload},
-    content_hash: event.content_hash,
-    prev_hash: event.prev_hash,
-    record_hash: event.record_hash,
-  };
-}
-
 function sha256(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }

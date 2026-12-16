@@ -74,11 +74,12 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run check
 ```
 
-`npm run build` 生成十九个随仓库发布的入口。提交或合并前运行 `npm run check`，并用 `git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs src/harness/world/engine.mjs src/harness/runtime/engine.mjs src/harness/benchmark/engine.mjs` 确认全部入口都与源码一致。
+`npm run build` 生成清单 `src/harness/typescript-sources.json` 中列出的全部预编译入口（当前 37 个）。提交或合并前运行 `npm run check`，并用 `git diff --exit-code -- src/harness examples/offline-ctf/agent.mjs` 确认全部入口与清单都与源码一致。
 
 测试分布：
 
 - `tests/hosted/commander.test.mts`：脱敏、计划校验（含 dispatch 校验/脱敏）、排序、prompt 边界、模型 HTTP 调用（本地服务器覆盖 URL 归一化、HTTP 错误不泄露响应体、不跟随重定向与过大响应拒绝）。
+- `tests/hosted/http.test.mts` / `util.test.mts` / `worker.test.mts`：有界 HTTP 超时/中止/响应上限、值转换辅助、PiRpc 环境剥离与命令行生命周期。
 - `tests/hosted/blackboard.test.mts`：四段笔记解析、黑板合并/脱敏、同方向情报、复盘与上一轮摘要提取、实质性/仅假设质量口径，以及正文/来源缺失时的独立审计拒绝。
 - `tests/hosted/unit.test.mts`：字段别名与完成判定、分类/排序/窗口/冷却、brief 注入与边界、notes 安全读取与原子发布、solver 前缀回退/401 不回退/超大响应/重定向拒绝、Pi 参数与 JSONL 分帧、交接状态机、时间环境变量回退。
 - `tests/hosted/loop.test.mts`：真实驱动主循环配合假 solver 与假 Pi RPC 进程，覆盖启动失败与 finish 语义、符号链接生命周期摘要、进度轮询和 start 不阻塞 worker、启动失败先 close 再重试、会话重启失败不消耗 challenge 重试、控制调用串行且 finish 最后、容量 409 与普通失败、轮换不消耗重试、commander 失效/超时/成功/已解题目摘要进入新 brief、旋转题目不抢占未尝试题目。

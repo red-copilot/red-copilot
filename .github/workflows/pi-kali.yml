@@ -5,16 +5,22 @@ on:
     paths:
       - "docker/pi-kali/**"
       - "src/harness/agent.py"
+      - "src/harness/agent/**"
       - "src/harness/agent_workspace.py"
+      - "src/harness/agent_workspace/**"
       - "src/harness/pi_container.py"
+      - "src/harness/pi_container/**"
       - "tests/test_pi_kali_image.py"
       - "tests/test_pi_kali_tools_docker.py"
   push:
     paths:
       - "docker/pi-kali/**"
       - "src/harness/agent.py"
+      - "src/harness/agent/**"
       - "src/harness/agent_workspace.py"
+      - "src/harness/agent_workspace/**"
       - "src/harness/pi_container.py"
+      - "src/harness/pi_container/**"
       - "tests/test_pi_kali_image.py"
       - "tests/test_pi_kali_tools_docker.py"
   schedule:

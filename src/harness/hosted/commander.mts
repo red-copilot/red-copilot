@@ -139,8 +139,8 @@ export function buildPrompt(
     "them. You are the overall commander: group similar challenges into " +
     "families, prioritize the pending queue, and issue bounded dispatch " +
     "advice for each challenge (focus + optional focused sub-agent roles). " +
-    "Workers own one challenge each and may dispatch sub-agents through the " +
-    "`arena_subagent` tool when your directive asks for one.\n\n" +
+    "Workers own one challenge each and may dispatch sub-agents with the " +
+    "`arena_subagent` command when your directive asks for one.\n\n" +
     JSON.stringify(payload, null, 2) +
     "\n\n" +
     "Return JSON only, with this shape:\n" +
@@ -324,13 +324,7 @@ export function reorderEntries(
   return ordered;
 }
 
-/**
- * Join the OpenAI-compatible endpoint, appending /v1 when it is missing.
- *
- * The entrypoint already appends /v1 before handing the address to Pi, so a
- * mapped base without it works for the workers; the commander used the raw
- * value and posted to a path the gateway does not serve.
- */
+/** Normalize an OpenAI-compatible base URL and append chat/completions. */
 export function chatUrl(baseUrl: string): string {
   let base = baseUrl;
   while (base.endsWith("/")) base = base.slice(0, -1);

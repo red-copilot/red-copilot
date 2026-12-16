@@ -185,19 +185,13 @@ core_limits = lambda budgets: {
     ).items()
 }
 ARENA_DEFAULT_BASE_URL = "https://cyber-arena.chaitin.cn"
-PRODUCT_PREFIX = "/v1"
 SOLVER_PREFIX = "/openapi/v1"
-ARENA_SOURCE_HEADER = {"X-Arena-Source": "api"}
 DEFAULT_TIMEOUT_SECONDS = 30.0
 RATE_LIMIT_RETRY_DELAY_SECONDS = 1.0
 PLATFORM_FAILURE_AUTH = "auth_failed"
 PLATFORM_FAILURE_FORBIDDEN = "forbidden"
 PLATFORM_FAILURE_UNREACHABLE = "platform_unreachable"
 FAILURE_STATEMENT_HIDDEN = "statement_hidden"
-FAILURE_ENVIRONMENT_LIMIT = "environment_limit"
-FAILURE_DUPLICATE = "duplicate"
-FAILURE_ATTEMPT_CLOSED = "attempt_closed"
-FAILURE_RATE_LIMITED = "rate_limited"
 
 
 class ArenaError(RuntimeError):
@@ -241,7 +235,6 @@ class ArenaConfig:
     base_url: str
     token: str
     timeout: float = DEFAULT_TIMEOUT_SECONDS
-    source: str = "api"
     solver_base_url = lambda self: self.base_url.rstrip("/") + SOLVER_PREFIX
 
 
@@ -419,9 +412,7 @@ def _arena_api_method(op: str, *params: str):
 
 for _op, _params in _call("arena.client_methods").items():
     setattr(ArenaClient, _op, _arena_api_method(_op, *_params))
-monotonic = lambda: time.monotonic()
 ARENA_BENCHMARK = "arena"
-MAX_STATEMENT_CHARS = 24_000
 MAX_HANDOUT_FILES = 32
 MAX_HANDOUT_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_HANDOUT_BYTES = 64 * 1024 * 1024
@@ -784,7 +775,6 @@ _decode_download = lambda payload: (
         str(result.get("encoding", "unknown")),
     )
 )(_client.call("arena.decode_download", {"payload": payload}))
-__all__ = ["ARENA_BENCHMARK", "ArenaBenchmarkAdapter", "FAILURE_DUPLICATE"]
 _logger = logging.getLogger(__name__)
 SubmissionExtractor = Callable[[AgentResult], list[Submission]]
 BENCHMARK_TEARDOWN_TIMEOUT_SECONDS = 30.0
@@ -863,7 +853,6 @@ def _archive_session_transcript(*, workspace: Path, attempt: int) -> None:
             _logger.warning("could not archive Pi transcript %s: %s", name, type(exc).__name__)
 
 
-_CONTEXT_BRIEF_SECTIONS = ("Established facts", "Ruled out", "Open intents")
 _empty_brief_sections = lambda brief: list(
     _client.call("runner.empty_brief_sections", {"brief": brief}) or []
 )
@@ -2006,8 +1995,13 @@ async def _drive_case(
     return outcome
 
 
-__all__ = ["CoreCaseResult", "EVALUATOR_PRODUCER", "run_case_core"]
-FORBIDDEN_MODEL_DOMAINS = ("openai.com", "anthropic.com", "opencode.ai", "models.dev")
+__all__ = [
+    "ARENA_BENCHMARK",
+    "ArenaBenchmarkAdapter",
+    "CoreCaseResult",
+    "EVALUATOR_PRODUCER",
+    "run_case_core",
+]
 extract_flag_submissions = lambda result: [
     Submission(type="flag", value=str(flag))
     for flag in _client.call("arena.extract_flags", {"stdout": result.stdout})
@@ -2386,13 +2380,8 @@ _SWEEP_FATAL_KINDS = frozenset({PLATFORM_FAILURE_VPN, PLATFORM_FAILURE_UNREACHAB
 CONFLICT_STREAK_LIMIT = 2
 CONFLICT_COOLDOWN_SECONDS = 120.0
 RAPID_FAILURE_SECONDS = 120
-RAPID_RETRY_LIMIT = 1
 MAX_SESSIONS_PER_CASE = 3
 EARLY_EXIT_FRACTION = 0.6
-DIFFICULTY_WALL_SECONDS = {"hard": 3600}
-_is_instance_conflict = lambda exc: bool(
-    _call("tsec.is_instance_conflict", error_name=type(exc).__name__, message=str(exc))
-)
 _attempt_counts = lambda runs_root, benchmark="tsec": dict(
     _call("tsec.attempt_counts", runs_root=str(runs_root), benchmark=benchmark)
 )

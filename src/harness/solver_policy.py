@@ -46,10 +46,6 @@ class SolverDecision:
     reason: str
 
 
-# Kept for callers that imported the historical alias table.
-_REASON_ALIASES = {"within_bounds": "no_control_action_required"}
-
-
 def decide_solver_action(
     *,
     remaining_budget_fraction: float = 1.0,

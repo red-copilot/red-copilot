@@ -32,12 +32,14 @@ When an Agent declares `executors`, each session keeps its own container and its
 `agent-workspace`, `notes`, progress ledger and checkpoint path, so one session can neither read
 nor overwrite another session's control state. The single deliberate exception is
 `executor-shared/`, mounted at `/run/harness-shared` read-write in every session of that case and
-holding only the Agent-authored `shared-findings.md` plus Harness-written archive snapshots.
-Nothing authoritative may live there: it must never contain `world.db`, `world.events.jsonl`,
-`progress.json`, `checkpoint.json`, `result.json`, evidence or verifier logs, and
-`tests/test_executors.py` asserts that boundary. Findings text is untrusted Agent output and is
-read back only for archival, never as evidence or instruction. The run root itself stays
-unmounted from every session container.
+holding only the Agent-authored `shared-findings.md`. Harness-written archive snapshots live
+outside that mount in `executor-archive/` and are read from `shared-findings.md` through
+`O_NOFOLLOW` regular-file reads (single link, bounded size); archive writes are exclusive and
+refuse symlinked directories. Nothing authoritative may live in the shared mount: it must never
+contain `world.db`, `world.events.jsonl`, `progress.json`, `checkpoint.json`, `result.json`,
+evidence or verifier logs, and `tests/test_executors.py` asserts that boundary. Findings text is
+untrusted Agent output and is read back only for archival, never as evidence or instruction. The
+run root itself stays unmounted from every session container.
 
 ### Operator hint inbox
 

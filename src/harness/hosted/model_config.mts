@@ -10,16 +10,10 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): nu
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
-export interface PreparedModelConfig {
-  agentDir: string;
-  modelConfig: Record<string, unknown>;
-  webVariant: string;
-}
-
 export function writeModelConfigFiles(
   env: NodeJS.ProcessEnv,
   log: (line: string) => void = () => undefined,
-): PreparedModelConfig {
+): void {
   let base = (env.MODEL_BASE_URL ?? "").trim().replace(/\/+$/, "");
   if (!base.endsWith("/v1")) base += "/v1";
   const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 1_000_000);
@@ -81,7 +75,6 @@ export function writeModelConfigFiles(
   );
   chmodSync(settingsPath, 0o640);
   log(`[arena] model provider configured: ${modelName} (context ${contextWindow})`);
-  return {agentDir, modelConfig, webVariant: String(config.providers.arena.api)};
 }
 
 function probeLoopback(port: number, timeoutMs = 3000): Promise<boolean> {

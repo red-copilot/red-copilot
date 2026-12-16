@@ -9,8 +9,6 @@ from __future__ import annotations
 import functools
 import shutil
 import subprocess
-from collections.abc import Callable
-from pathlib import Path
 
 import pytest
 
@@ -47,15 +45,3 @@ def require_docker() -> None:
 def require_bwrap() -> None:
     if not _bwrap_available():
         pytest.skip("bubblewrap is unavailable or cannot sandbox")
-
-
-@pytest.fixture
-def make_run_dir(tmp_path: Path) -> Callable[[str], Path]:
-    """Create an empty run directory under the test's temporary root."""
-
-    def _make(name: str = "run") -> Path:
-        path = tmp_path / name
-        path.mkdir()
-        return path
-
-    return _make

@@ -11,7 +11,7 @@ export const WORLD_PROTOCOL =
   "Use $HARNESS_EVENT_FILE for typed solver events; do not hand-write WorldSubmission. " +
   "Before a meaningful action append action.intent with data containing description, " +
   "optional tool/subgoal_id/skill_id, expected_observations, success_conditions, and " +
-  "replan_conditions. When you learn durable semantic state append world.observe " +
+  "optional replan_conditions. When you learn durable semantic state append world.observe " +
   "with data {type, summary, content, confidence}; use world.hypothesis, " +
   "world.capability, world.artifact, or world.failure for those kinds. " +
   "Harness validates typed events and writes canonical World state. " +
@@ -22,10 +22,10 @@ export const WORLD_PROTOCOL =
   "$HARNESS_SUBMISSION_INBOX, keep the process alive and read new records from " +
   "$HARNESS_FEEDBACK_FILE before deciding the next action. A rejected candidate is " +
   "evidence to revise the current hypothesis or path; do not resubmit the same value. " +
-  "When feedback requests replanning, reread $HARNESS_WORLD_CONTEXT and " +
-  "$HARNESS_PROGRESS_FILE, then continue from updated state. " +
-  "There is no token or call budget and no hard stop; the wall-clock limit is a soft " +
-  "deadline. When Harness sends solver.finalize, stop probing and write your report to " +
+  "When feedback contradicts the current hypothesis, reread $HARNESS_WORLD_CONTEXT " +
+  "and $HARNESS_PROGRESS_FILE and revise the next action. " +
+  "Token, model-call, tool-call, cost and wall-clock budgets are hard limits; stay within them. " +
+  "When Harness sends solver.finalize, stop probing and write your report to " +
   "$HARNESS_SUMMARY_FILE: confirmed facts with their evidence, unconfirmed hypotheses, " +
   "what you tried and ruled out, and unfinished intents. " +
   "Treat Internet access as optional and non-essential; solve from benchmark targets " +

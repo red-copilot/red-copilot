@@ -99,7 +99,7 @@ def test_invalid_sqlite_is_contradictory(tmp_path: Path):
 
 def test_no_fallback_if_engine_missing(tmp_path: Path, monkeypatch):
     (tmp_path / "core.db").touch()
-    monkeypatch.setattr(audit.shutil, "which", lambda _: None)
+    monkeypatch.setattr(audit, "node_executable", lambda: None)
     report = audit.audit_run(tmp_path)
     assert report.status == "incomplete"
     assert report.issues[0].code == "audit_engine_unavailable"
@@ -109,7 +109,7 @@ def test_no_fallback_if_engine_missing(tmp_path: Path, monkeypatch):
 def test_adapter_rejects_bad_reply(tmp_path: Path, mode: str, monkeypatch):
     (tmp_path / "core.db").touch()
     monkeypatch.setenv("NODE_OPTIONS", "--invalid-argument")
-    monkeypatch.setattr(audit.shutil, "which", lambda _: "/usr/bin/node")
+    monkeypatch.setattr(audit, "node_executable", lambda: "/usr/bin/node")
 
     def fake(args, **kwargs):
         assert kwargs["env"] == {"TMPDIR": kwargs["cwd"]}

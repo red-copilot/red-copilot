@@ -1,5 +1,4 @@
-import {buildFocus} from "./focus.mts";
-import type {FocusItemData, FocusRequestFields, FocusSetData} from "./focus.mts";
+import type {FocusItemData, FocusSetData} from "./focus.mts";
 import {
   TRUST_RANK,
   canonicalJson,
@@ -619,19 +618,5 @@ export function render(
   }
   blocks.push(body);
   return blocks.join("\n");
-}
-
-export function buildFocusFor(snapshot: Snapshot, request: FocusRequestFields, moment: bigint): FocusSetData {
-  return buildFocus(snapshot, request, moment);
-}
-
-export function defaultFocusRequest(reference: string, subgoal: string | null, claimThreshold: number): FocusRequestFields {
-  return {
-    reference,
-    subgoal,
-    claim_threshold: claimThreshold,
-    max_established: 8,
-    max_unknowns: 5,
-  };
 }
 

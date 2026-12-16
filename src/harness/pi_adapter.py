@@ -35,27 +35,6 @@ _PI_FIELDS = (
 )
 
 
-def _tool_output_excerpt(event: object, *, limit: int = 8 * 1024) -> str | None:
-    return _call("normalize.tool_output_excerpt", {"event": event, "limit": limit})
-
-
-def _tool_exit_code(event: object) -> int | None:
-    return _call("normalize.tool_exit_code", {"event": event})
-
-
-def _assistant_text(message: dict) -> str:
-    return _call("normalize.assistant_text", {"message": message})
-
-
-def _assistant_has_tool_call(message: dict) -> bool:
-    return _call("normalize.assistant_has_tool_call", {"message": message})
-
-
-def _refusal_signal(message: dict) -> tuple[bool, str | None]:
-    result = _call("normalize.refusal_signal", {"message": message})
-    return bool(result[0]), result[1]
-
-
 def _pi_config(pi: Any) -> dict[str, Any]:
     config = {name: getattr(pi, name) for name in _PI_FIELDS}
     config.update({name: list(config[name]) for name in ("launcher_args", "tools", "extra_args")})
@@ -126,16 +105,6 @@ class PiAdapter:
                 with open_beneath(run_dir, Path("pi-agent/models.json"), "w") as handle:
                     handle.write(payload)  # noqa: E701
         return agent_dir
-
-    def _pi_args(self, *, gateway_enabled: bool, session_id: str | None = None) -> list[str]:
-        return _call(
-            "config.pi_args",
-            {
-                "pi": _pi_config(self.pi),
-                "gateway_enabled": gateway_enabled,
-                "session_id": session_id,
-            },
-        )
 
     def _prompt_text(self, task: TaskSpec) -> str:
         return _call(

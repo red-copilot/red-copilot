@@ -325,14 +325,27 @@ test("executors plan bounded sessions, shared findings and progress folding", (t
   assert.ok(second);
   writeFileSync(findings as string, "# Shared findings\n\n- third\n");
   findingsSnapshot({run_dir: dir, limit: 2, sequence: 2, digest: second.digest});
-  const archived = readdirSync(join(dir, SHARED_DIRNAME, "archive"));
+  const archived = readdirSync(join(dir, "executor-archive"));
   assert.equal(archived.length, 2);
   assert.ok(!archived.some((name) => name.endsWith("-x")));
+  assert.equal(existsSync(join(dir, SHARED_DIRNAME, "archive")), false);
   writeFileSync(findings as string, "x".repeat(256 * 1024 + 1));
   assert.equal(findingsSnapshot({run_dir: dir, limit: 2, sequence: 4, digest: null}), null);
   unlinkSync(findings as string);
   symlinkSync(join(dir, "other"), findings as string);
   assert.equal(findingsSnapshot({run_dir: dir, limit: 2, sequence: 4, digest: null}), null);
+  const symlinkArchive = temp(t);
+  const symlinkShared = join(symlinkArchive, SHARED_DIRNAME);
+  mkdirSync(symlinkShared, {recursive: true});
+  writeFileSync(join(symlinkShared, SHARED_FINDINGS_NAME), "# Shared findings\n\n- x\n");
+  const outside = join(symlinkArchive, "outside");
+  mkdirSync(outside);
+  symlinkSync(outside, join(symlinkArchive, "executor-archive"));
+  assert.equal(
+    findingsSnapshot({run_dir: symlinkArchive, limit: 2, sequence: 0, digest: null}),
+    null,
+  );
+  assert.deepEqual(readdirSync(outside), []);
   const folded = foldSessionProgress(
     {
       tool_calls: 1,

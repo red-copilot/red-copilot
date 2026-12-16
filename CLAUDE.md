@@ -17,12 +17,18 @@ egress, or the gateway.
 ```bash
 python -m pip install -e ".[dev]"        # Python 3.11+, pytest + ruff + hypothesis
 python -m pip install -e ".[tsec]"       # optional TSec SDK
+npm ci --ignore-scripts --no-fund --no-audit
+
+npm run check                             # typecheck + build bundles + all TS tests
+npm run test:coverage                     # TS coverage gate (95% lines / 90% branches)
+npm run build                             # regenerate engine.mjs bundles + manifest
 
 ruff check .                              # lint (line-length 100)
 pytest -q                                 # full suite
 pytest tests/test_budget.py -q            # one file
 pytest tests/test_budget.py::test_name -q # one test
 pytest tests/test_architecture.py -q      # run after adding/moving/deleting any module
+mypy --check-untyped-defs src/harness/runtime.py src/harness/solver_policy.py src/harness/secureio.py
 ```
 
 Environment-dependent tests (Docker, bubblewrap + prlimit, POSIX signals) skip themselves, so a
@@ -51,7 +57,11 @@ from the environment (`BENCHMARK_BASE_URL`/`BENCHMARK_TOKEN`,
 
 ## Architecture
 
-One deployable Python application, a modular monolith under `src/harness/`. The organizing
+A modular monolith under `src/harness/`: core control and domain rules/state machines are
+TypeScript sources bundled into `engine.mjs` files, while Python keeps the Pydantic contracts,
+local orchestration, I/O/Docker/async adapters and CLI compatibility surface. The Arena hosted
+Agent (`src/harness/hosted/`) is a standalone TypeScript driver bundled to `agent.mjs` and
+copied into the hosted image; it imports nothing from the Python package. The organizing
 principle: **the Agent owns cognition; the Harness owns environment, trust, accounting,
 recovery and verification.** There are two nested loops:
 
@@ -66,14 +76,16 @@ tool exit codes, and "looks done" never count as evidence.
 
 ### Entry points and composition
 
-- `cli.py` (Typer app `harness`) dispatches every command.
-- `orchestrator.py` owns local task runs; `benchmark/runner.py` owns externally provisioned
-  benchmark runs (`discover -> provision -> run -> submit -> evaluate -> teardown`).
-- Both converge on `runtime/bootstrap.py::bootstrap_solver`, the single composition root for
-  World, Progress, Trace, VerifierRegistry and `SolverLoop`. Do not duplicate that wiring.
-- `solver_loop.py` drives the interactive session; `solver_policy.py` is the pure external stop
-  law (budgets/wall clock). The Harness never stops a run because it inferred repetition or
-  lack of progress.
+- `cli.py` (Typer app `harness`) dispatches every command through the TypeScript CLI/delegation
+  engines and the Python compatibility adapters.
+- `orchestrator.py` owns local task runs; `benchmark.py` owns externally provisioned benchmark
+  runs (`discover -> provision -> run -> submit -> evaluate -> teardown`).
+- Both converge on the runtime composition/bootstrap path (`runtime.py` over
+  `runtime/engine.mjs`), the single composition root for World, Progress, Trace,
+  VerifierRegistry and `SolverLoop`. Do not duplicate that wiring.
+- `solver_loop.py` drives the interactive session; `solver_policy.py` delegates the pure
+  external stop law (budgets/wall clock) to `core/law.mts`. The Harness never stops a run
+  because it inferred repetition or lack of progress.
 - `models.py` holds the pydantic contracts (task/agent/policy) and is authoritative; `schemas/`
   covers trace events only.
 
@@ -81,14 +93,18 @@ tool exit codes, and "looks done" never count as evidence.
 
 | Path | Responsibility |
 | --- | --- |
-| `runtime/` | Composition, checkpoints/reconciliation, lifecycle status, result persistence, executor-session plans |
-| `world/` | Event-sourced domain state, SQLite store (`world.db`), projections, retrieval, focus/context rendering |
-| `benchmark/` | Adapter protocol plus the TSec adapter; no web/Docker imports |
-| `kernel/` | Narrow causal write ports: `LedgerAppender` and `ActionAuthority` (durable admission/dispatch/reconciliation) |
-| `agent.py`, `session.py`, `pi_adapter.py`, `pi_container.py` | The only Agent path: Pi RPC inside hardened Kali Docker |
+| `core/` | Single TypeScript core spine: event log, effect admission, evidence/verdict, stop law, loop, view (`core.py` compatibility adapter) |
+| `runtime/` | TypeScript lifecycle, checkpoint/reconciliation, result persistence and executor plans (`runtime.py` adapter) |
+| `world/` | TypeScript reducer/retrieval/focus/context/store (`world.db`) with thin Python schema/repository adapters |
+| `benchmark/` | TypeScript Arena/TSec request/sweep/runner rules plus Python adapter; no web/Docker imports in pure rules |
+| `hosted/` | Standalone TypeScript Cyber Arena hosted driver, commander, blackboard, credential proxy, budgets and isolated sub-agents |
+| `agent.py`, `session.py`, `pi_adapter.py`, `pi_container.py` | The only Agent execution path: Pi RPC inside hardened Kali Docker, with TS engines for policy/normalization |
 | `gateway.py`, `gateway_runtime.py`, `tool_adapter.py` | Host model proxy + tool authorization; credential boundary |
-| `ledger.py` | Append-only causal-ledger shadow (v2 trace remains authoritative) |
 | `progress.py`, `budget.py`, `extract.py`, `hints.py`, `trace.py`, `audit.py` | Accounting, stop law, submission extraction, operator hints, traces, audit |
+
+The former `kernel/` shadow ledger and `ledger.py` were deleted by ADR 0003; do not restore
+them. `src/harness/typescript-sources.json` tracks every `.mts` source and bundled `.mjs` engine,
+and `tests/test_typescript_contract.py` verifies the manifest and git tracking.
 
 `src/spike_swarm/` and `spike/` are a deliberately disconnected experiment: they import nothing
 from `harness`, are unreachable from the CLI, and are not wired into CI. Do not couple them to
@@ -104,8 +120,8 @@ the production package.
 - `world/` and `runtime/` may not import `fastapi`, `starlette`, `docker`, `subprocess`,
   `httpx`, or `tsec_benchmark`; `benchmark/` may not import `fastapi`, `starlette`, or `docker`.
   Nested imports are checked, including deferred imports inside functions.
-- A frozen import closure (`CONTROL_SPINE`) rooted at `runtime.bootstrap`, `benchmark.runner`
-  and `solver_loop`. New reachable modules must be added to that set deliberately.
+- A frozen import closure (`CONTROL_SPINE`) rooted at the runtime composition, benchmark runner
+  and solver loop. New reachable modules must be added to that set deliberately.
 - `DELETED_SUBSYSTEMS` (removed open-loop and retired host paths) must never reappear, including
   through dynamic imports or `eval`/`exec`.
 
@@ -126,8 +142,12 @@ the production package.
 - World state is event-sourced; `world.db` is authoritative and `world.events.jsonl` /
   `world.snapshot.json` are compatibility/debug exports. `progress.json` is a separate
   claim/accounting ledger and never decides stop/steer.
-- The causal ledger is a shadow (`harness/ledger.py`): it mirrors trace events, never changes
-  `result.json` or run status, and can be disabled with `HARNESS_LEDGER_SHADOW=0`.
+- The Arena/CTF path runs on `harness.core` (ADR 0003); `harness run` and `harness tsec` still
+  use the v2 trace write path until their migration slices land.
+- The hosted Agent keeps `/opt/arena` root-owned read-only, stores model credentials only in
+  root-only `0600` state behind a loopback proxy, and runs main Pi workers as `arena` and
+  sub-agents as `nobody`. Model/solver credentials must never be added to prompts, logs, notes or
+  worker environments beyond the attempt-scoped solver token.
 
 Each run directory under `.harness/runs/<run_id>/` is the record: `result.json`, `trace.jsonl`,
 `events.jsonl`, `world.db`, checkpoints, agent/verifier logs, and `summary.json`. Inspect it with

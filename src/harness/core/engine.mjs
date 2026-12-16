@@ -1335,8 +1335,6 @@ var CoreLoop = class {
   started;
   refusals = 0;
   delivered = 0;
-  processed = 0;
-  recovered = [];
   constructor(options) {
     this.log = options.log;
     this.effects = options.effects;
@@ -1570,13 +1568,8 @@ var CoreLoop = class {
       payload: { revision }
     });
   }
-  // Read-only stats used by the compatibility adapter's run orchestration.
   stats() {
-    return {
-      processed: this.processed,
-      recovered: [...this.recovered],
-      delivered: this.delivered
-    };
+    return { delivered: this.delivered };
   }
 };
 
@@ -1803,17 +1796,13 @@ var RpcEngine = class {
           data["reason"] === void 0 ? "crash_recovery" : String(data["reason"])
         );
       case "effects.method": {
-        const effects = this.requireEffects(data);
+        this.requireEffects(data);
         const name = String(data["method"]);
-        if (name === "plus") {
-          return effects.reserved.plus(decodeAmounts(data["right"]));
-        }
-        if (name === "minus") {
-          return effects.reserved.minus(decodeAmounts(data["right"]));
-        }
-        if (name === "exceeds") {
-          return effects.reserved.exceeds(decodeAmounts(data["right"]));
-        }
+        const left = decodeAmounts(data["left"]);
+        const right = decodeAmounts(data["right"]);
+        if (name === "plus") return left.plus(right);
+        if (name === "minus") return left.minus(right);
+        if (name === "exceeds") return left.exceeds(right);
         throw new RpcError("ValueError", "unknown amounts method");
       }
       case "amounts.parse":

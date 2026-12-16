@@ -127,7 +127,7 @@ export function validateObjectiveVerdict(payload: Fields): null {
       fail("evidence world_revision must match the objective verdict");
     }
     const refCaptured = parseTimestamp(ref["captured_at"]);
-    if (refCaptured === null || refCaptured.micros !== captured.micros) {
+    if (refCaptured === null || !refCaptured.aware || refCaptured.micros !== captured.micros) {
       fail("evidence captured_at must match the objective verdict");
     }
   }

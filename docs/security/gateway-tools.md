@@ -1,7 +1,7 @@
 # Gateway tool adapters
 
 Gateway adapters are opt-in and are injected through the domain-neutral
-`ToolAdapter` protocol in `harness/tool_adapter.py`. Supplying an adapter does
+`ToolAdapter` protocol in `src/harness/tool_adapter.py`. Supplying an adapter does
 not authorize it: the Gateway policy must also list its tool name in
 `allowed_tools`. The default policy exposes only `file.read` and `file.write`.
 

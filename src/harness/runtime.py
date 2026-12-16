@@ -44,7 +44,7 @@ MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024
 EXECUTOR_DIRNAME = "executors"
 SHARED_DIRNAME = "executor-shared"
 SHARED_FINDINGS_NAME = "shared-findings.md"
-ARCHIVE_DIRNAME = "archive"
+ARCHIVE_DIRNAME = "executor-archive"
 MAX_FINDINGS_BYTES = 256 * 1024
 MAX_FINDINGS_ARCHIVES = 32
 SPLIT_BUDGET_FIELDS = ("max_tokens", "max_model_calls", "max_tool_calls", "max_cost_usd")
@@ -286,7 +286,7 @@ def prepare_executor_directories(plan: Any) -> None:
 class FindingsArchive:
     def __init__(self, *, run_dir: Path, limit: int = MAX_FINDINGS_ARCHIVES) -> None:
         self.findings = run_dir / SHARED_DIRNAME / SHARED_FINDINGS_NAME
-        self.root = run_dir / SHARED_DIRNAME / ARCHIVE_DIRNAME
+        self.root = run_dir / ARCHIVE_DIRNAME
         self.limit, self.sequence = max(limit, 1), 0
         self.digest: str | None = None  # noqa: E702
 

@@ -1184,17 +1184,8 @@ function render(snapshot, config, options) {
 }
 
 // src/harness/world/store.mts
-import {
-  closeSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-  mkdirSync
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 var KIND_COLLECTIONS2 = {
   entity: "entities",

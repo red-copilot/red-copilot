@@ -82,8 +82,6 @@ export class CoreLoop {
   private started: number;
   private refusals = 0;
   private delivered = 0;
-  private processed = 0;
-  private recovered: string[] = [];
 
   constructor(options: LoopOptions) {
     this.log = options.log;
@@ -360,12 +358,7 @@ export class CoreLoop {
     });
   }
 
-  // Read-only stats used by the compatibility adapter's run orchestration.
-  stats(): {processed: number; recovered: string[]; delivered: number} {
-    return {
-      processed: this.processed,
-      recovered: [...this.recovered],
-      delivered: this.delivered,
-    };
+  stats(): {delivered: number} {
+    return {delivered: this.delivered};
   }
 }

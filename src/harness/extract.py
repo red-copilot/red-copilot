@@ -12,7 +12,6 @@ from pathlib import Path
 from .ts_runtime import RpcClient, SerializationError
 
 MAX_EXTRACTED_FACTS = 25
-_MAX_DETAIL = 200
 _ENGINE = Path(__file__).resolve().with_name("extract") / "engine.mjs"
 _client = RpcClient(_ENGINE, label="extraction")
 _call = _client.call

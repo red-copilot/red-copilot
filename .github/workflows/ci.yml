@@ -12,6 +12,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify TypeScript engines, manifest and coverage
+        run: |
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run check
+          npm run test:coverage
+          git diff --exit-code -- src/harness examples/offline-ctf/agent.mjs
       - name: install Python verifier sandbox
         run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: python -m pip install -e ".[dev]"
@@ -48,7 +57,7 @@ jobs:
               )
           PY
       - run: ruff check .
-      - run: mypy --check-untyped-defs src/harness/runtime/lifecycle.py src/harness/solver_policy.py src/harness/secureio.py
+      - run: mypy --check-untyped-defs src/harness/runtime.py src/harness/solver_policy.py src/harness/secureio.py
       - run: docker build -t harness-isolation-probe:ci agents/examples/isolation-probe
       - run: docker build -t harness-pi-rpc:ci tests/fixtures/pi-rpc
       - run: docker build -t harness-verifier:ci benchmarks/examples/hello-docker-verifier
@@ -115,6 +124,6 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: >-
           mypy --check-untyped-defs
-          src/harness/runtime/lifecycle.py
+          src/harness/runtime.py
           src/harness/solver_policy.py
           src/harness/secureio.py

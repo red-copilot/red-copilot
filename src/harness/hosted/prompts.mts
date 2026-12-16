@@ -314,7 +314,8 @@ export function continuationPrompt(turn: number, entry: Entry): string {
     "challenge is solved or when it rotates you to another one. Check " +
     "`/work/notes/_blackboard.md` for similar-challenge intel and the commander's " +
     "dispatch advice; dispatch focused `arena_subagent` children only when a " +
-    "subtask genuinely branches (max two concurrently; never let them submit). " +
+    "subtask genuinely branches (one at a time per worker, two container-wide; " +
+    "never let them submit). " +
     "After an accepted flag, add the reusable technique to " +
     "`/work/notes/_families.md` when it generalizes; keep flags and submission " +
     "results out of it."

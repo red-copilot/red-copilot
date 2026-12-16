@@ -368,12 +368,14 @@ function writeResultFile(runDir, payload) {
 // src/harness/runtime/executors.mts
 import { createHash } from "node:crypto";
 import {
-  existsSync,
+  closeSync as closeSync3,
+  constants as constants3,
+  fstatSync as fstatSync2,
   lstatSync as lstatSync2,
   mkdirSync,
-  readFileSync as readFileSync2,
+  openSync as openSync3,
+  readSync,
   readdirSync as readdirSync2,
-  statSync as statSync2,
   unlinkSync as unlinkSync2,
   writeFileSync
 } from "node:fs";
@@ -381,7 +383,7 @@ import { join as join2 } from "node:path";
 var EXECUTOR_DIRNAME = "executors";
 var SHARED_DIRNAME = "executor-shared";
 var SHARED_FINDINGS_NAME = "shared-findings.md";
-var ARCHIVE_DIRNAME = "archive";
+var ARCHIVE_DIRNAME = "executor-archive";
 var MAX_FINDINGS_BYTES = 256 * 1024;
 var SPLIT_BUDGET_FIELDS = [
   "max_tokens",
@@ -476,13 +478,70 @@ function planExecutorSessions(input) {
     budget_share: share
   };
 }
+function ensureDirectory(path) {
+  try {
+    mkdirSync(path, { recursive: true, mode: 448 });
+    const info = lstatSync2(path);
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+function secureReadRegular(path, maxBytes) {
+  let descriptor;
+  try {
+    descriptor = openSync3(
+      path,
+      constants3.O_RDONLY | constants3.O_NOFOLLOW | constants3.O_NONBLOCK
+    );
+    const info = fstatSync2(descriptor);
+    if (!info.isFile() || info.nlink !== 1 || info.size < 0 || info.size > maxBytes) {
+      return null;
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const count = readSync(descriptor, buffer, total, buffer.length - total, total);
+      if (count <= 0) break;
+      total += count;
+    }
+    if (total > maxBytes) return null;
+    return buffer.subarray(0, total);
+  } catch {
+    return null;
+  } finally {
+    if (descriptor !== void 0) {
+      try {
+        closeSync3(descriptor);
+      } catch {
+      }
+    }
+  }
+}
 function prepareSharedFindings(sharedDir, findingsPath) {
   if (findingsPath === null || sharedDir === null) return null;
-  mkdirSync(sharedDir, { recursive: true, mode: 448 });
-  if (!existsSync(findingsPath)) {
-    writeFileSync(findingsPath, SHARED_FINDINGS_HEADER, "utf8");
+  if (!ensureDirectory(sharedDir)) return null;
+  try {
+    const info = lstatSync2(findingsPath);
+    return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+  } catch {
   }
-  return findingsPath;
+  try {
+    writeFileSync(findingsPath, SHARED_FINDINGS_HEADER, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 420
+    });
+    const info = lstatSync2(findingsPath);
+    return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+  } catch {
+    try {
+      const info = lstatSync2(findingsPath);
+      return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+    } catch {
+      return null;
+    }
+  }
 }
 function prepareExecutorDirectories(roots) {
   for (const root of roots) {
@@ -494,32 +553,32 @@ function prepareExecutorDirectories(roots) {
 }
 function findingsSnapshot(input) {
   const findings = join2(input.run_dir, SHARED_DIRNAME, SHARED_FINDINGS_NAME);
-  let info;
-  try {
-    info = lstatSync2(findings);
-  } catch {
-    return null;
-  }
-  if (!info.isFile() || info.size > MAX_FINDINGS_BYTES) return null;
-  let text;
-  try {
-    text = readFileSync2(findings, "utf8");
-  } catch {
-    return null;
-  }
-  const payload = Buffer.from(text, "utf8");
+  const raw = secureReadRegular(findings, MAX_FINDINGS_BYTES);
+  if (raw === null) return null;
+  const payload = Buffer.from(raw.toString("utf8"), "utf8");
   const digest = createHash("sha256").update(payload).digest("hex");
   if (digest === input.digest) return null;
   const limit = Math.max(input.limit, 1);
   const sequence = input.sequence + 1;
-  const root = join2(input.run_dir, SHARED_DIRNAME, ARCHIVE_DIRNAME);
-  mkdirSync(root, { recursive: true, mode: 448 });
+  const root = join2(input.run_dir, ARCHIVE_DIRNAME);
+  if (!ensureDirectory(root)) return null;
   const target = join2(root, `${String(sequence).padStart(3, "0")}-${digest.slice(0, 8)}.md`);
-  writeFileSync(target, payload);
+  try {
+    writeFileSync(target, payload, { flag: "wx", mode: 384 });
+  } catch (error) {
+    if (error.code !== "EEXIST") return null;
+    try {
+      const existing = secureReadRegular(target, MAX_FINDINGS_BYTES);
+      if (existing === null || Buffer.compare(existing, payload) !== 0) return null;
+    } catch {
+      return null;
+    }
+  }
   const entries = readdirSync2(root).filter((name) => {
     if (!name.endsWith(".md")) return false;
     try {
-      return statSync2(join2(root, name)).isFile();
+      const info = lstatSync2(join2(root, name));
+      return info.isFile() && !info.isSymbolicLink();
     } catch {
       return false;
     }
@@ -838,27 +897,27 @@ function reconcilePendingActions(input) {
 // src/harness/runtime/evidence.mts
 import { createHash as createHash2 } from "node:crypto";
 import {
-  closeSync as closeSync3,
-  constants as constants3,
-  fstatSync as fstatSync2,
+  closeSync as closeSync4,
+  constants as constants4,
+  fstatSync as fstatSync3,
   fsyncSync as fsyncSync3,
   mkdirSync as mkdirSync2,
-  openSync as openSync3,
-  readFileSync as readFileSync3,
+  openSync as openSync4,
+  readFileSync as readFileSync2,
   unlinkSync as unlinkSync3,
   writeSync as writeSync2
 } from "node:fs";
 import { join as join3 } from "node:path";
 var MAX_EVIDENCE_BYTES = 1024 * 1024;
 function openDirectory(path) {
-  const directoryFlag = constants3["O_DIRECTORY"] ?? 0;
+  const directoryFlag = constants4["O_DIRECTORY"] ?? 0;
   try {
-    const descriptor = openSync3(
+    const descriptor = openSync4(
       path,
-      constants3.O_RDONLY | directoryFlag | (constants3.O_NOFOLLOW ?? 0)
+      constants4.O_RDONLY | directoryFlag | (constants4.O_NOFOLLOW ?? 0)
     );
-    if (!fstatSync2(descriptor).isDirectory()) {
-      closeSync3(descriptor);
+    if (!fstatSync3(descriptor).isDirectory()) {
+      closeSync4(descriptor);
       throw new OsError(`${path} is not a directory`);
     }
     return descriptor;
@@ -879,13 +938,13 @@ function openEvidenceDirectory(runDir) {
         if (code !== "EEXIST") throw wrapOsError(error);
       }
       const nextFd = openDirectory(current);
-      closeSync3(directoryFd);
+      closeSync4(directoryFd);
       directoryFd = nextFd;
     }
     return directoryFd;
   } catch (error) {
     try {
-      closeSync3(directoryFd);
+      closeSync4(directoryFd);
     } catch {
     }
     throw error;
@@ -952,9 +1011,9 @@ function persistObjectiveEvidence(input) {
   try {
     let descriptor = null;
     try {
-      descriptor = openSync3(
+      descriptor = openSync4(
         artifactPath,
-        constants3.O_WRONLY | constants3.O_CREAT | constants3.O_EXCL | (constants3.O_NOFOLLOW ?? 0),
+        constants4.O_WRONLY | constants4.O_CREAT | constants4.O_EXCL | (constants4.O_NOFOLLOW ?? 0),
         384
       );
     } catch (error) {
@@ -974,7 +1033,7 @@ function persistObjectiveEvidence(input) {
         }
         fsyncSync3(descriptor);
       } catch (error) {
-        closeSync3(descriptor);
+        closeSync4(descriptor);
         descriptor = null;
         try {
           unlinkSync3(artifactPath);
@@ -982,34 +1041,34 @@ function persistObjectiveEvidence(input) {
         }
         throw wrapOsError(error);
       } finally {
-        if (descriptor !== null) closeSync3(descriptor);
+        if (descriptor !== null) closeSync4(descriptor);
       }
     } else {
       let existingFd;
       try {
-        existingFd = openSync3(
+        existingFd = openSync4(
           artifactPath,
-          constants3.O_RDONLY | (constants3.O_NOFOLLOW ?? 0)
+          constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0)
         );
       } catch (readError) {
         throw wrapOsError(readError);
       }
       try {
-        const info = fstatSync2(existingFd);
+        const info = fstatSync3(existingFd);
         if (!info.isFile() || info.size > MAX_EVIDENCE_BYTES) {
           throw new RuntimeError("unsafe content-addressed objective evidence artifact");
         }
-        const existing = readFileSync3(existingFd);
+        const existing = readFileSync2(existingFd);
         if (!existing.equals(artifactBytes)) {
           throw new RuntimeError("content-addressed objective evidence collision");
         }
       } finally {
-        closeSync3(existingFd);
+        closeSync4(existingFd);
       }
     }
     fsyncSync3(directoryFd);
   } finally {
-    closeSync3(directoryFd);
+    closeSync4(directoryFd);
   }
   const evidence = {
     evidence_id: `sha256:${digest}`,
@@ -1034,12 +1093,12 @@ function persistObjectiveEvidence(input) {
 
 // src/harness/runtime/projections.mts
 import {
-  closeSync as closeSync4,
-  constants as constants4,
-  fstatSync as fstatSync3,
+  closeSync as closeSync5,
+  constants as constants5,
+  fstatSync as fstatSync4,
   lstatSync as lstatSync3,
-  openSync as openSync4,
-  readSync,
+  openSync as openSync5,
+  readSync as readSync2,
   writeFileSync as writeFileSync2
 } from "node:fs";
 import { basename, join as join4 } from "node:path";
@@ -1109,19 +1168,19 @@ function worldResult(input) {
 function readReportPrefix(path) {
   let info;
   try {
-    info = openSync4(
+    info = openSync5(
       path,
-      constants4.O_RDONLY | (constants4.O_NOFOLLOW ?? 0) | (constants4.O_NONBLOCK ?? 0)
+      constants5.O_RDONLY | (constants5.O_NOFOLLOW ?? 0) | (constants5.O_NONBLOCK ?? 0)
     );
   } catch {
     return "";
   }
   try {
-    if (!fstatSync3(info).isFile()) return "";
+    if (!fstatSync4(info).isFile()) return "";
     const buffer = Buffer.alloc(MAX_AGENT_REPORT_READ_BYTES);
     let total = 0;
     while (total < buffer.length) {
-      const read = readSync(info, buffer, total, buffer.length - total, null);
+      const read = readSync2(info, buffer, total, buffer.length - total, null);
       if (read <= 0) break;
       total += read;
     }
@@ -1129,7 +1188,7 @@ function readReportPrefix(path) {
   } catch {
     return "";
   } finally {
-    closeSync4(info);
+    closeSync5(info);
   }
 }
 function runSummary(input) {

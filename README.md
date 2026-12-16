@@ -473,11 +473,7 @@ SQLite is the default World State backend. `world.db` is authoritative; `world.e
 `world.snapshot.json` are compatibility/debug exports. The database uses WAL mode, persistent event
 sequence numbers, event-id deduplication, and optional optimistic `expected_revision` checks.
 
-Incremental consumers can request:
-
-```text
-GET /v1/runs/{run_id}/world/events?after_sequence=<sequence>
-```
-
-Each returned event includes its persistent `sequence` cursor. Legacy JSONL state can still be
-passed to `--resume-world`; new runs may resume directly from a previous `world.db`.
+Consumers read the authoritative `world.db` or the compatibility exports; the local Gateway has
+no World-event HTTP route. Each stored event carries its persistent `sequence` cursor. Legacy
+JSONL state can still be passed to `--resume-world`; new runs may resume directly from a previous
+`world.db`.

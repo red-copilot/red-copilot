@@ -280,17 +280,13 @@ export class RpcEngine {
           data["reason"] === undefined ? "crash_recovery" : String(data["reason"]),
         );
       case "effects.method": {
-        const effects = this.requireEffects(data);
+        this.requireEffects(data);
         const name = String(data["method"]);
-        if (name === "plus") {
-          return effects.reserved.plus(decodeAmounts(data["right"]));
-        }
-        if (name === "minus") {
-          return effects.reserved.minus(decodeAmounts(data["right"]));
-        }
-        if (name === "exceeds") {
-          return effects.reserved.exceeds(decodeAmounts(data["right"]));
-        }
+        const left = decodeAmounts(data["left"]);
+        const right = decodeAmounts(data["right"]);
+        if (name === "plus") return left.plus(right);
+        if (name === "minus") return left.minus(right);
+        if (name === "exceeds") return left.exceeds(right);
         throw new RpcError("ValueError", "unknown amounts method");
       }
       case "amounts.parse":

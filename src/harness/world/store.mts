@@ -1,14 +1,5 @@
-import {
-  closeSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-  mkdirSync,
-} from "node:fs";
-import {dirname, join} from "node:path";
+import {mkdirSync, readFileSync, statSync} from "node:fs";
+import {dirname} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {
   isAgentActor,
@@ -19,7 +10,7 @@ import {
   stringifyJsonLossless,
 } from "./util.mts";
 import type {Fields} from "./util.mts";
-import {normalizeRecord, reduceEvent} from "./reducer.mts";
+import {reduceEvent} from "./reducer.mts";
 
 const KIND_COLLECTIONS: Record<string, string> = {
   entity: "entities",
@@ -388,11 +379,3 @@ function statSyncExist(path: string): boolean {
     return false;
   }
 }
-
-void closeSync;
-void fsyncSync;
-void openSync;
-void renameSync;
-void writeFileSync;
-void join;
-void normalizeRecord;

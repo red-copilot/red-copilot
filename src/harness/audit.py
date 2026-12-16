@@ -5,7 +5,6 @@ import base64
 import hashlib
 import json
 import os
-import shutil
 import subprocess  # noqa: E702
 from pathlib import Path
 from tempfile import TemporaryDirectory  # noqa: E702
@@ -169,7 +168,7 @@ def _failed(root: Path, file: str, code: str) -> AuditReport:
 
 def _audit_core(root: Path) -> AuditReport:
     script = Path(__file__).resolve().with_name("integrity") / "engine.mjs"
-    node = shutil.which("node")  # noqa: E702
+    node = node_executable()  # noqa: E702
     if not node or not script.is_file():
         return _failed(root, "core.db", "audit_engine_unavailable")  # noqa: E701
     try:

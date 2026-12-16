@@ -228,10 +228,13 @@ test("core RPC engine covers operations, handles and errors", (t) => {
   });
   engine.handle("effects.recover_pending", {effects_id: effectsId});
   for (const method of ["plus", "minus", "exceeds"]) {
-    engine.handle("effects.method", {
-      effects_id: effectsId, method, right: {tokens: 1},
+    const viaEffects = engine.handle("effects.method", {
+      effects_id: effectsId, method, left: {tokens: 2}, right: {tokens: 1},
     });
-    engine.handle("amounts.op", {method, left: {tokens: 2}, right: {tokens: 1}});
+    const viaAmounts = engine.handle("amounts.op", {
+      method, left: {tokens: 2}, right: {tokens: 1},
+    });
+    assert.deepEqual(viaEffects, viaAmounts);
   }
   call("effects.method", {effects_id: effectsId, method: "bogus", right: {}});
   call("amounts.op", {method: "bogus", left: {}, right: {}});

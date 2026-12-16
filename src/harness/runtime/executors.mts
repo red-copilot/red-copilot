@@ -1,11 +1,13 @@
 import {createHash} from "node:crypto";
 import {
-  existsSync,
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
+  openSync,
+  readSync,
   readdirSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,7 +18,7 @@ import type {Fields} from "./util.mts";
 export const EXECUTOR_DIRNAME = "executors";
 export const SHARED_DIRNAME = "executor-shared";
 export const SHARED_FINDINGS_NAME = "shared-findings.md";
-export const ARCHIVE_DIRNAME = "archive";
+export const ARCHIVE_DIRNAME = "executor-archive";
 export const MAX_FINDINGS_BYTES = 256 * 1024;
 export const MAX_FINDINGS_ARCHIVES = 32;
 
@@ -147,16 +149,77 @@ export function planExecutorSessions(input: ExecutorPlanInput): ExecutorPlanResu
   };
 }
 
+function ensureDirectory(path: string): boolean {
+  try {
+    mkdirSync(path, {recursive: true, mode: 0o700});
+    const info = lstatSync(path);
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function secureReadRegular(path: string, maxBytes: number): Buffer | null {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(
+      path,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    const info = fstatSync(descriptor);
+    if (!info.isFile() || info.nlink !== 1 || info.size < 0 || info.size > maxBytes) {
+      return null;
+    }
+    const buffer = Buffer.alloc(maxBytes + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const count = readSync(descriptor, buffer, total, buffer.length - total, total);
+      if (count <= 0) break;
+      total += count;
+    }
+    if (total > maxBytes) return null;
+    return buffer.subarray(0, total);
+  } catch {
+    return null;
+  } finally {
+    if (descriptor !== undefined) {
+      try {
+        closeSync(descriptor);
+      } catch {
+        // The descriptor was already closed by the OS.
+      }
+    }
+  }
+}
+
 export function prepareSharedFindings(
   sharedDir: string | null,
   findingsPath: string | null,
 ): string | null {
   if (findingsPath === null || sharedDir === null) return null;
-  mkdirSync(sharedDir, {recursive: true, mode: 0o700});
-  if (!existsSync(findingsPath)) {
-    writeFileSync(findingsPath, SHARED_FINDINGS_HEADER, "utf8");
+  if (!ensureDirectory(sharedDir)) return null;
+  try {
+    const info = lstatSync(findingsPath);
+    return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+  } catch {
+    // Missing findings are initialized below; other errors fail closed.
   }
-  return findingsPath;
+  try {
+    writeFileSync(findingsPath, SHARED_FINDINGS_HEADER, {
+      encoding: "utf8",
+      flag: "wx",
+      mode: 0o644,
+    });
+    const info = lstatSync(findingsPath);
+    return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+  } catch {
+    try {
+      const info = lstatSync(findingsPath);
+      return info.isFile() && !info.isSymbolicLink() ? findingsPath : null;
+    } catch {
+      return null;
+    }
+  }
 }
 
 export function prepareExecutorDirectories(roots: readonly string[]): void {
@@ -183,33 +246,34 @@ export interface FindingsSnapshotResult {
 
 export function findingsSnapshot(input: FindingsSnapshotInput): FindingsSnapshotResult | null {
   const findings = join(input.run_dir, SHARED_DIRNAME, SHARED_FINDINGS_NAME);
-  let info;
-  try {
-    info = lstatSync(findings);
-  } catch {
-    return null;
-  }
-  if (!info.isFile() || info.size > MAX_FINDINGS_BYTES) return null;
-  let text: string;
-  try {
-    text = readFileSync(findings, "utf8");
-  } catch {
-    return null;
-  }
-  const payload = Buffer.from(text, "utf8");
+  const raw = secureReadRegular(findings, MAX_FINDINGS_BYTES);
+  if (raw === null) return null;
+  const payload = Buffer.from(raw.toString("utf8"), "utf8");
   const digest = createHash("sha256").update(payload).digest("hex");
   if (digest === input.digest) return null;
   const limit = Math.max(input.limit, 1);
   const sequence = input.sequence + 1;
-  const root = join(input.run_dir, SHARED_DIRNAME, ARCHIVE_DIRNAME);
-  mkdirSync(root, {recursive: true, mode: 0o700});
+  // Archive snapshots stay outside the Agent-writable executor-shared mount.
+  const root = join(input.run_dir, ARCHIVE_DIRNAME);
+  if (!ensureDirectory(root)) return null;
   const target = join(root, `${String(sequence).padStart(3, "0")}-${digest.slice(0, 8)}.md`);
-  writeFileSync(target, payload);
+  try {
+    writeFileSync(target, payload, {flag: "wx", mode: 0o600});
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return null;
+    try {
+      const existing = secureReadRegular(target, MAX_FINDINGS_BYTES);
+      if (existing === null || Buffer.compare(existing, payload) !== 0) return null;
+    } catch {
+      return null;
+    }
+  }
   const entries = readdirSync(root)
     .filter((name) => {
       if (!name.endsWith(".md")) return false;
       try {
-        return statSync(join(root, name)).isFile();
+        const info = lstatSync(join(root, name));
+        return info.isFile() && !info.isSymbolicLink();
       } catch {
         return false;
       }

@@ -1,5 +1,4 @@
 import {
-  existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -388,7 +387,7 @@ export function buildTsecSubmissionResult(submitted: Fields): Fields {
   return {
     accepted: correct,
     score_delta: Number(submitted["awarded"] ?? 0),
-    completed: correctCount >= total,
+    completed: correct && total > 0 && correctCount >= total,
     metadata: {
       correct,
       awarded: Math.trunc(Number(submitted["awarded"] ?? 0)),
@@ -514,23 +513,11 @@ export function writeSweepSummary(input: SweepSummaryInput): boolean {
   return true;
 }
 
-export function existsDirectory(path: string): boolean {
-  try {
-    return statSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 export function candidateFlag(value: string): boolean {
   const length = charLength(value);
   if (length < 6 || length > 512) return false;
   if (/\s/.test(value)) return false;
   return !PLACEHOLDER_MARKERS.some((marker) => value.includes(marker));
-}
-
-export function pathExists(path: string): boolean {
-  return existsSync(path);
 }
 
 function pythonInt(value: unknown, fallback?: number): number {

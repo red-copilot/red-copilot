@@ -51,18 +51,6 @@ def is_bookkeeping_record(record: object) -> bool:
     return getattr(record, "type", None) in BOOKKEEPING_OBSERVATION_TYPES
 
 
-_RECORD_FIELDS: dict[type, frozenset[str]] = {}
-
-
-def optional_field(record: object, name: str) -> Any:
-    kind = type(record)
-    fields = _RECORD_FIELDS.get(kind)
-    _RECORD_FIELDS[kind] = fields = (
-        frozenset(getattr(kind, "model_fields", ())) if fields is None else fields
-    )
-    return getattr(record, name, None) if name in fields else None  # noqa: E702
-
-
 def agent_actor(agent_id: str) -> str:
     return f"agent:{agent_id}"
 
@@ -216,18 +204,6 @@ Failure = _model(
     action_id=(str | None, None),
     recoverable=(bool | None, None),
     attributes=_DCT,
-)
-WorldObject = (
-    Entity
-    | Relation
-    | Observation
-    | Artifact
-    | Capability
-    | Hypothesis
-    | Goal
-    | ActionRecord
-    | Constraint
-    | Failure
 )
 WorldEvent = create_model(
     "WorldEvent",

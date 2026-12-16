@@ -315,6 +315,10 @@ test("arena parsing and helpers cover platform metadata edge cases", (t) => {
   assert.equal(arena.modelProviderGuard("openai", "https://api.openai.com/v1").ok, false);
   assert.equal(arena.modelProviderGuard("openai", "https://gateway.anthropic.com/v1").ok, false);
   assert.equal(arena.modelProviderGuard("openai", "http://openai.com/v1").ok, false);
+  assert.equal(arena.modelProviderGuard("openai", "https://api.openai.com:443/v1").ok, false);
+  assert.equal(arena.modelProviderGuard("openai", "https://user:pass@openai.com/v1").ok, false);
+  assert.equal(arena.modelProviderGuard("openai", "https://api.openai.com./v1").ok, false);
+  assert.equal(arena.modelProviderGuard("openai", "https://").ok, false);
 
   const competitions = [
     {id: "c1", name: "RWCTF Test", status: "running"},
@@ -595,6 +599,21 @@ test("tsec logic covers flags, budgets, scans and sweep summaries", (t) => {
   assert.equal(submission["accepted"], true);
   assert.equal(submission["completed"], true);
   assert.equal((submission["metadata"] as Fields)["matched_flag_index"], 1);
+  assert.equal(tsec.buildTsecSubmissionResult({correct: false})["completed"], false);
+  assert.equal(
+    tsec.buildTsecSubmissionResult({
+      correct: false,
+      correct_flag_count: 2,
+      total_flag_count: 2,
+    })["completed"],
+    false,
+  );
+  assert.equal(
+    tsec.buildTsecSubmissionResult({correct: true, correct_flag_count: 0, total_flag_count: 0})[
+      "completed"
+    ],
+    false,
+  );
   const evaluation = tsec.buildTsecEvaluationResult({
     initial_correct: 0,
     total_flags: 2,

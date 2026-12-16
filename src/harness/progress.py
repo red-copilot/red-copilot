@@ -48,10 +48,6 @@ def empty_steer_counts() -> dict[str, int]:
     return dict.fromkeys(STEER_BUCKET_NAMES, 0)
 
 
-def _format_seconds(seconds: float) -> str:
-    return str(_client.call("format_seconds", {"seconds": seconds}))
-
-
 class ProgressHypothesis(BaseModel):
     id: str
     statement: str | None = None
@@ -218,10 +214,6 @@ class ProgressLedger(BaseModel):
     @property
     def usage_snapshot(self) -> dict[str, float]:
         return {str(key): float(value) for key, value in self._state_call("usage_snapshot").items()}
-
-    def _budget_used(self, dimension: str) -> float | None:
-        value = self._state_call("budget_used", dimension=dimension)
-        return None if value is None else float(value)  # noqa: E702
 
     @property
     def budget_exceeded_dimension(self) -> str | None:

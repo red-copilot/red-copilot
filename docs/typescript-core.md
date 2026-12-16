@@ -2,7 +2,7 @@
 
 `src/harness/core/` 下的核心脊已从 Python 迁移为 TypeScript 独立引擎，由 `npm run build` 打包为 `src/harness/core/engine.mjs`。它负责唯一的事件日志、效果接纳与预算预留、证据/裁决、纯止损律、循环与只读视图；运行时只使用 Node.js 内置模块（`node:sqlite`、`node:crypto`、`node:fs`），不导入 Python `harness` 包中的任何模块。
 
-原 `src/harness/core/*.py` 已删除，不再保留第二套实现。`src/harness/core.py` 是 Python 兼容适配层：它为尚未迁移的 Python 调用方（`benchmark/core_arena.py`、`benchmark/core_session.py`、`solver_policy.py` 与现有测试）保留历史 `harness.core` API，并维护 `harness.core` 下 law 等旧子模块导入路径；所有日志写入、效果状态机、裁决与止损判断都通过本地 JSON-lines 管道交给 TypeScript 引擎执行。适配层本身不持有账本、效果、证据或止损逻辑。
+原 `src/harness/core/*.py` 已删除，不再保留第二套实现。`src/harness/core.py` 是 Python 兼容适配层：它为尚未迁移的 Python 调用方（`benchmark.py` 中的 Arena 兼容子模块、`solver_policy.py` 与现有测试）保留历史 `harness.core` API，并维护 `harness.core` 下 law 等旧子模块导入路径；所有日志写入、效果状态机、裁决与止损判断都通过本地 JSON-lines 管道交给 TypeScript 引擎执行。适配层本身不持有账本、效果、证据或止损逻辑。
 
 ## 模块职责
 
@@ -29,12 +29,10 @@ npm ci --ignore-scripts --no-fund --no-audit
 npm run build
 ```
 
-提交或合并前运行 `npm run check`，并确认十九个预编译入口（清单见 `src/harness/typescript-sources.json`）与源码一致：
+提交或合并前运行 `npm run check`，并确认全部预编译入口（清单见 `src/harness/typescript-sources.json`）与源码一致：
 
 ```sh
-git diff --exit-code -- src/harness/integrity/engine.mjs src/harness/offline/engine.mjs \
-  examples/offline-ctf/agent.mjs src/harness/hosted/agent.mjs src/harness/core/engine.mjs \
-  src/harness/world/engine.mjs src/harness/runtime/engine.mjs src/harness/benchmark/engine.mjs
+git diff --exit-code -- src/harness examples/offline-ctf/agent.mjs
 ```
 
 测试分布：

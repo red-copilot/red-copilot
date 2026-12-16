@@ -310,7 +310,7 @@ class PlatformClient:
         except Exception as exc:
             if _is_sdk_error(exc, "DuplicateSubmit"):
                 self._record(
-                    challenge=code, event="submit_flag", outcome="duplicate", detail=flag
+                    challenge=code, event="submit_flag", outcome="duplicate", detail="duplicate"
                 )
                 return FlagVerdict(accepted=False, duplicate=True, detail="duplicate")
             raise

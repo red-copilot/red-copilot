@@ -290,30 +290,6 @@ def __getattr__(name: str) -> Any:
     )  # noqa: E702, E704
 
 
-def _lease_from(value):
-    return _decode("Lease", value)
-
-
-def _admission_from(value):
-    return _decode("Admission", value)
-
-
-def _action_from(value):
-    return _decode("ActionState", value)
-
-
-def _event_from(value):
-    return _decode("Event", value)
-
-
-def _verdict_from(value):
-    return _decode("Verdict", value)
-
-
-def _view_from(value):
-    return _decode("RunView", value)
-
-
 def intent_digest(effect: str, payload: Mapping[str, Any]) -> str:
     return str(_call("intent_digest", {"effect": effect, "payload": payload}))
 

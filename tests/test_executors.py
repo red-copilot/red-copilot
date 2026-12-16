@@ -303,7 +303,7 @@ def test_shared_findings_file_is_created_once_and_archived_on_change(tmp_path: P
     assert archive.snapshot() is None
     findings.write_text("# Shared findings\n\n- target accepts GET /admin\n", encoding="utf-8")
     assert archive.snapshot() is not None
-    archived = sorted((tmp_path / SHARED_DIRNAME / "archive").glob("*.md"))
+    archived = sorted((tmp_path / "executor-archive").glob("*.md"))
     assert len(archived) == 2
     assert "GET /admin" in archived[-1].read_text(encoding="utf-8")
 

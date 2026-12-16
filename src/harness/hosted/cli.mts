@@ -46,7 +46,6 @@ async function auditRetrospectiveCommand(args: string[]): Promise<number> {
   return report.passed ? 0 : 1;
 }
 
-
 async function prepareCommand(): Promise<number> {
   const ready = await prepareRuntime(process.env);
   process.stdout.write(ready ? "1\n" : "0\n");

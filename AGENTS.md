@@ -15,7 +15,8 @@ Harness: the runtime only keeps deterministic infrastructure and the bounded sto
 (`solver_policy.py`, `budget.py`, `extract.py`, `progress.py`), all of which must stay testable
 without model credentials. The one scoped exception is the Arena hosted commander
 ([ADR 0004](docs/adr/0004-harness-commander.md)): a bounded advisory planner in
-`docker/arena-hosted/` that may reorder the pending queue and distil family tactics from notes,
+`src/harness/hosted/` (bundled into the `docker/arena-hosted/` image) that may reorder the
+pending queue and distil family tactics from notes,
 but never verifies, submits, mutates World state or stops a run; the default rule is unchanged
 everywhere else. Tests live in `tests/` as `test_<module>.py`, kept to the
 trust-boundary, recovery, isolation, verification and control-law paths. Fixtures sit under
@@ -46,7 +47,7 @@ module:
   `starlette`, or `docker`. The check walks nested imports too, so a deferred import inside
   a function still fails.
 - The control spine's import closure is frozen. New modules reachable from
-  `runtime`, `benchmark.runner`, or `solver_loop` must be added to `CONTROL_SPINE`
+  `runtime`, `benchmark`, or `solver_loop` must be added to `CONTROL_SPINE`
   in the test deliberately.
 - Removed subsystems (the test's `DELETED_SUBSYSTEMS` set: `harness.api`, `control_plane`,
   `queue`, `worker`, `coordination`, `otel`, `scoring`, `suite`, `evaluation`, `registry`, plus

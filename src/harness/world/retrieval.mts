@@ -2,7 +2,6 @@ import {
   canonicalJson,
   instantMicros,
   isValidAt,
-  recordOf,
   serializableRecord,
   valuesOf,
 } from "./util.mts";
@@ -55,10 +54,6 @@ export function serializedTokens(record: Fields): Set<string> {
     tokenCache.set(key, value);
   }
   return value;
-}
-
-export function cacheSizes(): {tokens: number} {
-  return {tokens: tokenCache.size};
 }
 
 function queryText(snapshot: Snapshot, query: string | null | undefined, moment: bigint): string {
@@ -139,18 +134,5 @@ export function retrieve(
     output[kind] = ranked.slice(0, limit).map((item) => String(item["id"]));
   }
   return output;
-}
-
-/** Resolve ids returned by the engine back to the caller's records. */
-export function resolveRetrieved(
-  snapshot: Snapshot,
-  idsByKind: Record<string, string[]>,
-): Record<string, Fields[]> {
-  const result: Record<string, Fields[]> = {};
-  for (const [kind, ids] of Object.entries(idsByKind)) {
-    const collection = recordOf(snapshot, kind);
-    result[kind] = ids.map((id) => collection[id]).filter((item): item is Fields => !!item);
-  }
-  return result;
 }
 

@@ -153,6 +153,3 @@ class RpcClient:
 
 class SerializationError(RuntimeError):
     pass
-
-
-_SerializationError = SerializationError

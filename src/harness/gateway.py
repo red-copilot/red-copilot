@@ -100,20 +100,10 @@ def _require_path(plan: dict[str, Any]) -> tuple[Path, Path]:
 
 
 def _authorize(request: Request, token: str | None) -> None:
-    token is not None and not secrets.compare_digest(
+    if token is None or not secrets.compare_digest(
         request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()
-    ) and (_ for _ in ()).throw(HTTPException(status_code=401, detail="invalid gateway token"))  # noqa: E704
-
-
-def _resolve_read_path(raw: str, *, workspace: Path, task_dir: Path) -> tuple[Path, Path]:
-    roots = [str(workspace.resolve()), str(task_dir.resolve())]
-    return _require_path(_client.call("resolve_read_path", {"path": raw, "roots": roots}))  # noqa: E702, E704
-
-
-def _resolve_write_path(raw: str, *, workspace: Path) -> tuple[Path, Path]:
-    return _require_path(
-        _client.call("resolve_write_path", {"path": raw, "workspace": str(workspace.resolve())})
-    )
+    ):
+        raise HTTPException(status_code=401, detail="invalid gateway token")
 
 
 def _upstream_url(base: str, path: str) -> str:
@@ -139,11 +129,6 @@ def _emit_usage(writer, pricing, *, model, usage) -> None:
         writer,
         _client.call("usage_event", {"model": model, "usage": usage, "pricing": _pricing(pricing)}),
     )
-
-
-def _stream_usage(line: str) -> dict[str, Any] | None:
-    usage = _client.call("stream_usage", {"line": line})
-    return usage if isinstance(usage, dict) else None  # noqa: E702, E704
 
 
 def _emit_usage_missing(writer, model, stream) -> None:
@@ -218,7 +203,7 @@ def create_gateway_app(
     http_transport: httpx.AsyncBaseTransport | None = None,
     tool_adapters: Sequence[ToolAdapter] = (),
 ) -> FastAPI:
-    app = FastAPI(title="Red Harness Gateway", version="0.4.0")
+    app = FastAPI(title="Red Harness Gateway", version="0.8.0")
     writer = GatewayEventWriter(event_file, trusted_path=trusted_event_file)
     call_registry = ToolCallRegistry(event_file)
     active_policy = policy or GatewayPolicy()

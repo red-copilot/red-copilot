@@ -183,14 +183,14 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # runtime/world, orchestration-shell and adapter waves, the Python package
 # measured 43 modules / 3,076 lines. A quality follow-up restored readable
 # Python formatting (`ruff format`), expanding the compatibility adapters to
-# 43 modules / 12,668 physical lines; the executable statement count is
-# essentially unchanged. src/harness is 173 TypeScript files / 32,557 lines
-# (172 `.mts` engine sources plus the 195-line Pi `.ts` extension) vs 43
-# Python files / 12,668 lines — 71.99% physical lines, with the control and
-# domain logic already TypeScript-led. Stop chasing physical-line ratios; keep
-# the ceiling at the measured tree.
+# 43 modules; dead compatibility helpers and stale mirrors were removed in the
+# subsequent cleanup, leaving 12,539 physical lines. src/harness is 179
+# TypeScript files / 35,117 lines (178 `.mts` engine sources plus the 195-line
+# Pi `.ts` extension) vs 43 Python files / 12,539 lines — 73.69% physical
+# lines, with the control and domain logic already TypeScript-led. Stop
+# chasing physical-line ratios; keep the ceiling at the measured tree.
 MAX_MODULES = 43
-MAX_SRC_LINES = 12_668
+MAX_SRC_LINES = 12_539
 
 
 def _module_names() -> set[str]:

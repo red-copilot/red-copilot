@@ -46,6 +46,19 @@ def test_gateway_authentication_uses_constant_time_token_comparison(
     assert compared == [(b"Bearer gateway-secret", b"Bearer gateway-secret")]
 
 
+def test_gateway_fails_closed_without_a_configured_token(tmp_path: Path) -> None:
+    app = create_gateway_app(
+        event_file=tmp_path / "events.jsonl",
+        workspace=tmp_path,
+        task_dir=tmp_path,
+    )
+    response = TestClient(app).post(
+        "/v1/tools/call",
+        json={"name": "file.read", "args": {"path": "missing.txt"}},
+    )
+    assert response.status_code == 401
+
+
 def test_gateway_writes_accounting_to_agent_inaccessible_event_file(tmp_path: Path) -> None:
     agent_events = tmp_path / "agent-workspace" / "events.jsonl"
     trusted_events = tmp_path / "gateway.events.jsonl"
