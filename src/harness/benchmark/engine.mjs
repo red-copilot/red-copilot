@@ -251,6 +251,41 @@ function optionalString(value) {
 function str(value) {
   return String(value ?? "");
 }
+var ARENA_CLIENT_METHOD_PARAMS = {
+  whoami: [],
+  list_competitions: [],
+  get_competition: ["competition_id"],
+  list_competition_challenges: ["competition_id"],
+  list_participants: ["competition_id"],
+  list_my_participants: [],
+  list_my_attempts: [],
+  create_attempt: ["competition_id"],
+  get_attempt: ["attempt_id"],
+  solver_token: ["attempt_id"],
+  list_environments: ["attempt_id"],
+  control_environment: ["attempt_id", "action"],
+  get_access: ["attempt_id"],
+  list_handouts: ["attempt_id"],
+  download_handout: ["attempt_id"],
+  submit_flag: ["attempt_id"],
+  get_report: ["attempt_id"],
+  close_attempt: ["attempt_id"],
+  solver_list_challenges: [],
+  solver_files: ["unique_code"],
+  solver_download_file: ["unique_code", "path"],
+  solver_start: ["unique_code"],
+  solver_submit: ["unique_code", "flag"],
+  solver_close: ["unique_code"],
+  solver_finish: [],
+  solver_help: []
+};
+function arenaClientMethodParams() {
+  const output = {};
+  for (const [op, params] of Object.entries(ARENA_CLIENT_METHOD_PARAMS)) {
+    output[op] = [...params];
+  }
+  return output;
+}
 function arenaRequestSpec(op, args) {
   switch (op) {
     case "whoami":
@@ -1082,6 +1117,21 @@ function safeHandoutPaths(listing, maxFiles = MAX_HANDOUT_FILES) {
   }
   return paths;
 }
+function handoutPlan(input) {
+  if (!input.has_materials_root) {
+    return { error: "materials directory not configured", relative_paths: [] };
+  }
+  if (!validMaterialsIdentifier(input.competition_id) || !validMaterialsIdentifier(input.case_id)) {
+    return { error: "invalid materials directory identifier", relative_paths: [] };
+  }
+  return {
+    error: null,
+    relative_paths: safeHandoutPaths(
+      input.listing,
+      input.max_files === null ? void 0 : input.max_files
+    )
+  };
+}
 function acceptHandoutSize(input) {
   const total = input.total + input.size;
   return { allowed: input.size <= input.max_file && total <= input.max_total, total };
@@ -1581,6 +1631,30 @@ function pythonInt(value, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) throw new TypeError("int() argument must be a string or a number");
   return Math.trunc(number);
+}
+function tsecConfigPlan(input) {
+  if (!input.base_url) {
+    return {
+      error: `missing ${input.base_url_env}`,
+      base_url: input.base_url,
+      token: input.token,
+      check_vpn: input.skip_vpn !== "1"
+    };
+  }
+  if (!input.token) {
+    return {
+      error: `missing ${input.token_env}`,
+      base_url: input.base_url,
+      token: input.token,
+      check_vpn: input.skip_vpn !== "1"
+    };
+  }
+  return {
+    error: null,
+    base_url: input.base_url,
+    token: input.token,
+    check_vpn: input.skip_vpn !== "1"
+  };
 }
 function discoverCase(challenge) {
   const domain = challenge["domain"] || challenge["category"] || "general";
@@ -2649,6 +2723,16 @@ var RpcEngine = class {
         });
       case "arena.request_spec":
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
+      case "arena.client_methods":
+        return arenaClientMethodParams();
+      case "arena.handout_plan":
+        return handoutPlan({
+          competition_id: String(data["competition_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          has_materials_root: Boolean(data["has_materials_root"]),
+          listing: data["listing"],
+          max_files: numberOrNull(data["max_files"])
+        });
       case "arena.first":
         return first(
           record(data["mapping"]),
@@ -2834,6 +2918,14 @@ var RpcEngine = class {
         );
       case "arena.finish_failure_entry":
         return arenaFinishFailureEntry(String(data["error"] ?? ""));
+      case "tsec.config_plan":
+        return tsecConfigPlan({
+          base_url: String(data["base_url"] ?? ""),
+          token: String(data["token"] ?? ""),
+          skip_vpn: String(data["skip_vpn"] ?? ""),
+          base_url_env: String(data["base_url_env"] ?? ""),
+          token_env: String(data["token_env"] ?? "")
+        });
       case "tsec.classify_failure":
         return classifyPlatformFailure2({
           error_name: String(data["error_name"] ?? ""),
