@@ -15,7 +15,7 @@ Cyber Arena（夺旗猫）Hosted 模式的在线驱动已迁移为独立的 Type
 - `notes.mts`：共享 notes 目录的安全读写。通过目录 fd 的 `/proc/self/fd` 路径打开文件，要求普通文件、硬链接数为 1、不跟符号链接；读取有字节和字符上限；发布摘要使用临时文件加原子重命名，替换目标符号链接而不写穿。
 - `commander.mts`：有界 commander（ADR 0004）。一次只调用一个 OpenAI 兼容模型，输出严格 JSON 校验，丢弃未知/重复 code，对已知凭据值与 flag/凭据形态文本脱敏；生成队列排序、family tactics、每题的 `focus` + 最多两个子 Agent `{role, task}` dispatch 建议和 `_commander.md` 摘要，不提交、不验证、不关闭、不停止任何东西。driver 会把有界 dispatch 建议注入活跃 worker 的 steer（标注为不可信建议）。
 - `blackboard.mts`：结构化黑板与复盘编译器。解析 worker 四段笔记（Confirmed Facts / Ruled Out / Current Hypothesis / Next Concrete Step），生成脱敏有界的 `_blackboard.md`、同类题目经验摘要和 `_retrospective.md`（已解经验 + 未解题的下次运行 next-run plan），并按代码/方向提取上一轮 retrospective 供新 brief 和 commander 使用。
-- `docker/arena-hosted/bin/arena_subagent`：主 worker 的隔离子 Agent 派发器。用同一模型和共享工作区启动一个独立 `pi --mode rpc` 子进程，但移除 solver token/base URL 与提交入口，禁止嵌套派发，受容器级槽位上限（默认 2）和超时进程组回收约束；报告写入 `_subagents/` 并把不可信纯文本返回父 worker。
+- `docker/arena-hosted/bin/arena_subagent`：主 worker 的隔离子 Agent 派发器。用同一模型和共享工作区启动一个独立 `pi --mode rpc` 子进程，但移除 solver token/base URL 与提交入口；父进程先清理自身敏感环境变量并在 root 容器内以 `nobody` 身份运行子进程（独立 HOME/配置/会话/临时目录），代码名做路径安全清洗，禁止嵌套派发（校验子进程 UID），受容器级槽位上限（默认 2）和超时进程组回收约束；报告写入 `_subagents/` 并把不可信纯文本返回父 worker。
 - `http.mts`：带超时、响应字节上限与中止信号的 HTTP 请求；不跟随重定向；错误信息不含 URL、请求体或响应体。
 - `config.mts` 与 `util.mts`：环境变量解析（非法时间参数回退默认值）、路径与日志脱敏、单调时钟与内存危险边界辅助。
 

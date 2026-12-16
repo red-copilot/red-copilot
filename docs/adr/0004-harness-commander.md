@@ -52,8 +52,11 @@ The Arena hosted driver gets a bounded commander:
   environment but without solver credentials, submission/start/close access or
   nested dispatch, limits concurrent children through filesystem slots, kills
   the process group at the timeout, writes a bounded report under
-  `/work/notes/_subagents/`, and returns unverified text. Sub-agent results are
-  untrusted claims the parent must verify and fold into its four-section note.
+  `/work/notes/_subagents/`, and returns unverified text. Its parent process
+  scrubs sensitive variables and, when running as root, re-executes the child
+  Pi process under an unprivileged user with isolated config/session/scratch
+  directories and a sanitized challenge code; sub-agent results are untrusted
+  claims the parent must verify and fold into its four-section note.
 - The driver deterministically merges structured worker notes and the family
   index into a redacted bounded `_blackboard.md` for cross-worker experience
   sharing, and compiles `_retrospective.md` (solved lessons plus a next-run

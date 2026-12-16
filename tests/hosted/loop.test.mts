@@ -923,3 +923,40 @@ test("commander dispatch steers an active worker and enters digest", async (t) =
   assert.match(messages, /focus the id parameter/);
   assert.ok(result.logs.join("\n").includes("dispatch advice updated"));
 });
+
+
+test("commander receives prior retrospective even when note slots are full", async (t) => {
+  const tmp = tempDir(t);
+  const notesDir = join(tmp, "notes");
+  mkdirSync(notesDir, {recursive: true});
+  writeFileSync(join(notesDir, "_board.md"), "board marker");
+  writeFileSync(join(notesDir, "_families.md"), "family marker");
+  writeFileSync(join(notesDir, "_blackboard.md"), "blackboard marker");
+  writeFileSync(join(notesDir, "c1.md"), "# c1\n## Confirmed Facts\n- port 80\n");
+  const prior = join(tmp, "prior.md");
+  writeFileSync(prior, "PRIOR_MARKER: start with the previous exploit path\n");
+  const prompts: string[] = [];
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 2,
+    env: {
+      ARENA_PARALLEL: "1",
+      MODEL_BASE_URL: "http://model/v1",
+      MODEL_API_KEY: "test-key",
+      MODEL_NAME: "test-model",
+      ARENA_PRIOR_SUMMARY: prior,
+    },
+    config: {
+      commanderIntervalSeconds: 0.1,
+      commanderTimeoutSeconds: 1.0,
+      commanderMaxNotes: 4,
+    },
+    commanderCallModel: (prompt: string) => {
+      prompts.push(prompt);
+      return JSON.stringify({families: [], priority: ["c1"], dispatch: []});
+    },
+  });
+  assert.equal(result.code, 0);
+  assert.ok(prompts.some((prompt) => prompt.includes("PRIOR_MARKER")));
+});

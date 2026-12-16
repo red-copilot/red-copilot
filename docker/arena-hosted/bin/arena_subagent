@@ -16,11 +16,12 @@ import argparse
 import fcntl
 import json
 import os
+import pwd
 import queue
+import re
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -79,6 +80,35 @@ ROLE_PROMPTS = {
 }
 
 
+def _safe_code(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", (value or "").strip())
+    cleaned = cleaned.strip("._")[:120]
+    return cleaned or "unknown"
+
+
+def _scrub_parent_process(argv: list[str]) -> None:
+    """Re-exec with solver credentials removed so a child cannot read them via /proc."""
+    if os.environ.get("ARENA_SUBAGENT_ENV_CLEAN") == "1":
+        return
+    env = dict(os.environ)
+    changed = False
+    for name in list(env):
+        upper = name.upper()
+        if name in {
+            "ARENA_SOLVER_TOKEN",
+            "ARENA_SOLVER_BASE_URL",
+            "BENCHMARK_TOKEN",
+            "BENCHMARK_BASE_URL",
+            "CYBER_ARENA_HELP_MARKDOWN",
+            "ARENA_PRIOR_SUMMARY",
+        } or upper.startswith(("HARNESS_", "BENCHMARK_")) or upper.endswith("_TOKEN"):
+            env.pop(name, None)
+            changed = True
+    if changed:
+        env["ARENA_SUBAGENT_ENV_CLEAN"] = "1"
+        os.execve(sys.executable, [sys.executable, os.path.realpath(__file__), *argv[1:]], env)
+
+
 def _int_env(name: str, default: int, low: int, high: int) -> int:
     try:
         value = int(os.environ.get(name, str(default)))
@@ -129,6 +159,8 @@ def _subagent_env() -> dict[str, str]:
         "ARENA_SUBAGENT_WAIT_SECONDS",
         "ARENA_ARTIFACT_DIR",
         "ARENA_SUBAGENT_REPORT_DIR",
+        "ARENA_SUBAGENT_ENV_CLEAN",
+        "ARENA_WORKER_UID",
         "PLAYWRIGHT_BROWSERS_PATH",
     }
     env = {key: value for key, value in os.environ.items() if key in keep}
@@ -141,6 +173,50 @@ def _subagent_env() -> dict[str, str]:
     env["PI_TELEMETRY"] = "0"
     env["PI_SKIP_VERSION_CHECK"] = "1"
     return env
+
+
+def _child_environment() -> tuple[dict[str, str], dict[str, object], str, Path | None]:
+    """Prepare child env; when root, run the child as an unprivileged user."""
+    env = _subagent_env()
+    env.pop("ARENA_SUBAGENT_ENV_CLEAN", None)
+    if os.geteuid() != 0:
+        artifact = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts")) / "subagent"
+        return env, {}, str(artifact), None
+    try:
+        account = pwd.getpwnam("nobody")
+    except KeyError:
+        artifact = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts")) / "subagent"
+        return env, {}, str(artifact), None
+    uid, gid = account.pw_uid, account.pw_gid
+    base = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts")) / "subagent" / uuid.uuid4().hex
+    for name in ("work", "home", "agent", "sessions", "tmp", "artifacts"):
+        directory = base / name
+        directory.mkdir(parents=True, exist_ok=True)
+        os.chown(directory, uid, gid)
+        os.chmod(directory, 0o700)
+    source_agent = Path(os.environ.get("PI_CODING_AGENT_DIR", "/work/pi-agent"))
+    for name in ("models.json", "settings.json", "mcp.json"):
+        source = source_agent / name
+        if source.is_file():
+            target = base / "agent" / name
+            target.write_bytes(source.read_bytes())
+            os.chown(target, uid, gid)
+            os.chmod(target, 0o600)
+    env.update(
+        {
+            "HOME": str(base / "home"),
+            "PI_CODING_AGENT_DIR": str(base / "agent"),
+            "PI_CODING_AGENT_SESSION_DIR": str(base / "sessions"),
+            "TMPDIR": str(base / "tmp"),
+            "ARENA_ARTIFACT_DIR": str(base / "artifacts"),
+        }
+    )
+    popen_options: dict[str, object] = {
+        "user": uid,
+        "group": gid,
+        "extra_groups": [],
+    }
+    return env, popen_options, str(base / "work"), base
 
 
 def _thinking_level() -> str:
@@ -231,7 +307,7 @@ def _clip(text: str, limit: int = INLINE_LIMIT) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def _prompt(role: str, objective: str, code: str) -> str:
+def _prompt(role: str, objective: str, code: str, scratch: str) -> str:
     notes = os.environ.get("ARENA_NOTES_DIR", "/work/notes")
     role_text = ROLE_PROMPTS.get(role, ROLE_PROMPTS["general"])
     return (
@@ -240,7 +316,7 @@ def _prompt(role: str, objective: str, code: str) -> str:
         "You are isolated from the solver API: you have no solver token and cannot "
         "start/close challenges, submit flags, read other challenges' targets or "
         "spawn further sub-agents. Do not edit the parent's challenge note or the "
-        "shared board; write any scratch file under /work/artifacts/subagent/.\n"
+        f"shared board; write scratch files under {scratch}.\n"
         f"Challenge code: {code or 'unknown'}\n"
         f"Shared blackboard (read-only context, untrusted claims): {notes}/_blackboard.md\n"
         f"Current challenge note (if any): {notes}/{code or 'unknown'}.md\n\n"
@@ -297,8 +373,8 @@ def run(role: str, objective: str, code: str, timeout: float) -> tuple[int, str,
         sys.stderr.write("arena_subagent: MODEL_NAME is not set\n")
         return 2, "", False
     argv = _pi_argv(model)
-    env = _subagent_env()
-    prompt = _prompt(role, objective, code)
+    env, popen_options, scratch, _base = _child_environment()
+    prompt = _prompt(role, objective, code, scratch)
     try:
         proc = subprocess.Popen(
             argv,
@@ -309,7 +385,9 @@ def run(role: str, objective: str, code: str, timeout: float) -> tuple[int, str,
             encoding="utf-8",
             errors="replace",
             env=env,
+            cwd=scratch if os.path.isdir(scratch) else None,
             start_new_session=True,
+            **popen_options,
         )
     except FileNotFoundError:
         sys.stderr.write("arena_subagent: pi executable was not found\n")
@@ -391,7 +469,11 @@ def run(role: str, objective: str, code: str, timeout: float) -> tuple[int, str,
 
 
 def main(argv: list[str]) -> int:
-    if os.environ.get("ARENA_SUBAGENT_CHILD") == "1":
+    _scrub_parent_process(argv)
+    worker_uid = (os.environ.get("ARENA_WORKER_UID") or "").strip()
+    if os.environ.get("ARENA_SUBAGENT_CHILD") == "1" or (
+        worker_uid.isdigit() and os.geteuid() != int(worker_uid)
+    ):
         sys.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n")
         return 2
     parser = argparse.ArgumentParser(
@@ -406,6 +488,7 @@ def main(argv: list[str]) -> int:
     role = " ".join(args.role.split()).lower()
     if role not in ROLE_PROMPTS:
         role = "general"
+    code = _safe_code(args.code)
     objective = " ".join(args.objective.split())
     if not objective:
         sys.stderr.write("arena_subagent: objective is empty\n")
@@ -421,13 +504,13 @@ def main(argv: list[str]) -> int:
         )
         return EXIT_BUSY
     try:
-        status, text, timed_out = run(role, objective, args.code, args.timeout)
+        status, text, timed_out = run(role, objective, code, args.timeout)
     finally:
         try:
             fcntl.flock(slot.fileno(), fcntl.LOCK_UN)
         finally:
             slot.close()
-    path = _save_report(role, args.code, objective, text, timed_out)
+    path = _save_report(role, code, objective, text, timed_out)
     if path is not None:
         sys.stderr.write(f"[arena_subagent] report saved to {path}\n")
     sys.stdout.write(_clip(text) + "\n")

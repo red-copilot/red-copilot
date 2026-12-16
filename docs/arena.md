@@ -27,10 +27,11 @@ challenge's environment; ending the whole attempt is a separate, explicit
 
 - **interactive / local** (implemented): the harness runs the Agent on this
   host and talks to the platform with the PAT plus the attempt token.
-- **hosted_agent** (not implemented): the platform starts the harness inside
-  its own runtime. The official Real World CTF competition admits only this
-  mode, so a local harness cannot score there; use the practice competition
-  to validate the link instead.
+- **hosted_agent** (implemented, image built from `docker/arena-hosted/`):
+  the platform starts the self-driving TypeScript driver inside its own
+  runtime. The official Real World CTF competition admits only this mode; a
+  local harness cannot score there, so use the practice competition to
+  validate the link instead.
 
 ## Model providers
 

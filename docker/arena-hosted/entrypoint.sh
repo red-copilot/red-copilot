@@ -184,6 +184,9 @@ state = "ready; mcp.json written" if ready else "unavailable; MCP disabled"
 print(f"[arena] vshell bridge {state}", flush=True)
 PY
 export ARENA_MCP_READY="$(cat /tmp/arena-mcp-ready 2>/dev/null || echo 0)"
+# The subagent helper compares against this UID so a dropped-privilege child
+# cannot recursively dispatch itself (or bypass the slot cap).
+export ARENA_WORKER_UID="$(id -u)"
 
 echo "[arena] starting agent; parallel ${ARENA_PARALLEL}; mcp ${ARENA_MCP_READY}" >&2
 exec node /opt/arena/agent.mjs

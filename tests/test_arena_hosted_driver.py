@@ -316,6 +316,12 @@ def test_arena_subagent_scrubs_credentials_and_saves_report(tmp_path):
         "from pathlib import Path\n"
         "Path(os.environ['ARENA_NOTES_DIR'], 'child-env.json').write_text(\n"
         "    json.dumps(dict(os.environ)))\n"
+        "try:\n"
+        "    raw = Path(f'/proc/{os.getppid()}/environ').read_bytes().decode(errors='replace')\n"
+        "    parent_env = [part for part in raw.split('\\0') if part]\n"
+        "except OSError:\n"
+        "    parent_env = []\n"
+        "Path(os.environ['ARENA_NOTES_DIR'], 'parent-env.json').write_text(json.dumps(parent_env))\n"
         "assert '--mode' in sys.argv and 'rpc' in sys.argv\n"
         "for line in sys.stdin:\n"
         "    cmd = json.loads(line)\n"
@@ -363,6 +369,10 @@ def test_arena_subagent_scrubs_credentials_and_saves_report(tmp_path):
         assert secret not in child_env, secret
     assert child_env["ARENA_SUBAGENT_CHILD"] == "1"
     assert child_env["MODEL_API_KEY"] == "model-key"
+    parent_env = (notes / "parent-env.json").read_text(encoding="utf-8")
+    assert "solver-secret" not in parent_env
+    assert "ARENA_SOLVER_TOKEN" not in parent_env
+    assert "BENCHMARK_TOKEN" not in parent_env
 
 
 def test_arena_subagent_timeout_and_nested_dispatch(tmp_path):
@@ -398,3 +408,54 @@ def test_arena_subagent_timeout_and_nested_dispatch(tmp_path):
     )
     assert nested.returncode == 2
     assert b"nested" in nested.stderr
+
+
+def test_arena_subagent_sanitizes_code_and_rejects_uid_mismatch(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    fake = tmp_path / "fake_pi.py"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    cmd = json.loads(line)\n"
+        "    if cmd.get('type') == 'prompt':\n"
+        "        print(json.dumps({'type': 'message_end', 'message': {\n"
+        "            'role': 'assistant', 'content': [{'type': 'text', 'text': 'FINDINGS: ok'}]}}), flush=True)\n"
+        "        print(json.dumps({'type': 'agent_settled'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "MODEL_NAME": "test-model",
+        "PI_BINARY": str(fake),
+        "ARENA_NOTES_DIR": str(notes),
+        "ARENA_SUBAGENT_LOCK_DIR": str(tmp_path / "locks"),
+        "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
+        "ARENA_SUBAGENT_WAIT_SECONDS": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
+         "--role", "general", "--code", "../escape", "--objective", "inspect",
+         "--timeout", "5"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    reports = list((notes / "_subagents").glob("*escape-*.md"))
+    assert len(reports) == 1, list((notes / "_subagents").iterdir())
+    assert "../" not in reports[0].name
+    assert not list(notes.glob("escape-*.md"))
+    mismatch = subprocess.run(
+        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
+         "-o", "inspect", "--timeout", "5"],
+        capture_output=True,
+        timeout=30,
+        check=False,
+        env={**env, "ARENA_WORKER_UID": "0"},
+    )
+    assert mismatch.returncode == 2
+    assert b"nested" in mismatch.stderr

@@ -413,12 +413,11 @@ export async function main(options: DriverOptions = {}): Promise<number> {
     const challengeCodes = Array.from(challengeDirections.keys()).sort((a, b) =>
       compareRecency(noteRecency(a), noteRecency(b))
     );
-    const sharedCodes = ["_board", "_families", "_blackboard", ...challengeCodes];
+    const sharedCodes = ["_board", "_families", "_blackboard"];
     for (const code of sharedCodes) {
-      const isDigest = code === "_families" || code === "_board" || code === "_blackboard";
       const text = readSharedText(`${code}.md`, config.commanderNoteChars, {
-        completeOnly: !isDigest,
-        tail: isDigest,
+        completeOnly: false,
+        tail: true,
         redactForModel: true,
         env,
       });
@@ -428,6 +427,16 @@ export async function main(options: DriverOptions = {}): Promise<number> {
     if (noteRows.length < config.commanderMaxNotes) {
       const prior = readPriorRetrospective(env, 2400);
       if (prior) noteRows.push(["_prior_retrospective", prior]);
+    }
+    for (const code of challengeCodes) {
+      if (noteRows.length >= config.commanderMaxNotes) break;
+      const text = readSharedText(`${code}.md`, config.commanderNoteChars, {
+        completeOnly: true,
+        tail: false,
+        redactForModel: true,
+        env,
+      });
+      if (text) noteRows.push([code, text]);
     }
     const active: Entry[] = Array.from(workers.entries()).map(([slot, worker]) => ({
       slot,
