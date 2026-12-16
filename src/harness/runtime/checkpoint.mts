@@ -8,6 +8,46 @@ import type {Fields} from "./util.mts";
 
 export const MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024;
 
+export type BudgetUsageEntry = readonly [string, boolean, boolean];
+
+export function validateBudgetUsageTypes(
+  entries: readonly BudgetUsageEntry[] | null,
+  counters: readonly string[],
+): void {
+  if (entries === null) return;
+  for (const entry of entries) {
+    if (entry[1]) {
+      throw new ValueError("checkpoint budget usage must contain numeric values");
+    }
+  }
+  const counterSet = new Set(counters);
+  for (const entry of entries) {
+    if (counterSet.has(entry[0]) && entry[2]) {
+      throw new ValueError("checkpoint token and call usage must be integers");
+    }
+  }
+}
+
+export function validateRecoveryData(
+  finite: readonly (readonly [boolean, boolean])[],
+  actionIds: readonly (string | false | null)[],
+): void {
+  if (finite.some(([isFinite, negative]) => !isFinite || negative)) {
+    throw new ValueError("checkpoint budget usage must be finite and non-negative");
+  }
+  const seen = new Set<string>();
+  for (const actionId of actionIds) {
+    if (actionId === null) continue;
+    if (typeof actionId !== "string" || actionId.length === 0) {
+      throw new ValueError("checkpoint action IDs must be non-empty strings");
+    }
+    if (seen.has(actionId)) {
+      throw new ValueError("checkpoint pending action IDs must be unique");
+    }
+    seen.add(actionId);
+  }
+}
+
 export function serializeCheckpoint(record: Fields): string {
   return `${JSON.stringify(record, null, 2)}\n`;
 }

@@ -570,6 +570,36 @@ function foldSessionProgress(runFields, sessions) {
 
 // src/harness/runtime/checkpoint.mts
 var MAX_CHECKPOINT_BYTES = 8 * 1024 * 1024;
+function validateBudgetUsageTypes(entries, counters) {
+  if (entries === null) return;
+  for (const entry of entries) {
+    if (entry[1]) {
+      throw new ValueError("checkpoint budget usage must contain numeric values");
+    }
+  }
+  const counterSet = new Set(counters);
+  for (const entry of entries) {
+    if (counterSet.has(entry[0]) && entry[2]) {
+      throw new ValueError("checkpoint token and call usage must be integers");
+    }
+  }
+}
+function validateRecoveryData(finite, actionIds) {
+  if (finite.some(([isFinite, negative]) => !isFinite || negative)) {
+    throw new ValueError("checkpoint budget usage must be finite and non-negative");
+  }
+  const seen = /* @__PURE__ */ new Set();
+  for (const actionId of actionIds) {
+    if (actionId === null) continue;
+    if (typeof actionId !== "string" || actionId.length === 0) {
+      throw new ValueError("checkpoint action IDs must be non-empty strings");
+    }
+    if (seen.has(actionId)) {
+      throw new ValueError("checkpoint pending action IDs must be unique");
+    }
+    seen.add(actionId);
+  }
+}
 function serializeCheckpoint(record) {
   return `${JSON.stringify(record, null, 2)}
 `;
@@ -1311,6 +1341,36 @@ var RpcEngine = class {
         );
       case "checkpoint.migrate":
         return migrateCheckpoint(data["data"]);
+      case "checkpoint.validate_budget_usage": {
+        const raw = data["entries"];
+        let entries = null;
+        if (Array.isArray(raw)) {
+          entries = raw.map((item) => {
+            const record = Array.isArray(item) ? item : [];
+            return [
+              String(record[0] ?? ""),
+              Boolean(record[1] ?? false),
+              Boolean(record[2] ?? false)
+            ];
+          });
+        }
+        const counters = Array.isArray(data["counters"]) ? data["counters"].map(String) : [];
+        validateBudgetUsageTypes(entries, counters);
+        return null;
+      }
+      case "checkpoint.validate_recovery_data": {
+        const rawFinite = data["finite"];
+        const finite = Array.isArray(rawFinite) ? rawFinite.map((item) => {
+          const record = Array.isArray(item) ? item : [];
+          return [Boolean(record[0] ?? false), Boolean(record[1] ?? false)];
+        }) : [];
+        const rawIds = data["action_ids"];
+        const actionIds = Array.isArray(rawIds) ? rawIds.map(
+          (item) => typeof item === "string" ? item : item === null ? null : false
+        ) : [];
+        validateRecoveryData(finite, actionIds);
+        return null;
+      }
       case "checkpoint.session_record":
         return buildSessionRecord({
           run_id: String(data["run_id"]),

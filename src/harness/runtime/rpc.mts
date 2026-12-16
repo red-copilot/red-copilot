@@ -126,6 +126,42 @@ export class RpcEngine {
         );
       case "checkpoint.migrate":
         return checkpoint.migrateCheckpoint(data["data"]);
+      case "checkpoint.validate_budget_usage": {
+        const raw = data["entries"];
+        let entries: checkpoint.BudgetUsageEntry[] | null = null;
+        if (Array.isArray(raw)) {
+          entries = raw.map((item) => {
+            const record = Array.isArray(item) ? item : [];
+            return [
+              String(record[0] ?? ""),
+              Boolean(record[1] ?? false),
+              Boolean(record[2] ?? false),
+            ] as const;
+          });
+        }
+        const counters = Array.isArray(data["counters"])
+          ? data["counters"].map(String)
+          : [];
+        checkpoint.validateBudgetUsageTypes(entries, counters);
+        return null;
+      }
+      case "checkpoint.validate_recovery_data": {
+        const rawFinite = data["finite"];
+        const finite: Array<readonly [boolean, boolean]> = Array.isArray(rawFinite)
+          ? rawFinite.map((item) => {
+              const record = Array.isArray(item) ? item : [];
+              return [Boolean(record[0] ?? false), Boolean(record[1] ?? false)] as const;
+            })
+          : [];
+        const rawIds = data["action_ids"];
+        const actionIds: Array<string | false | null> = Array.isArray(rawIds)
+          ? rawIds.map((item) =>
+              typeof item === "string" ? item : item === null ? null : false,
+            )
+          : [];
+        checkpoint.validateRecoveryData(finite, actionIds);
+        return null;
+      }
       case "checkpoint.session_record":
         return checkpoint.buildSessionRecord({
           run_id: String(data["run_id"]),

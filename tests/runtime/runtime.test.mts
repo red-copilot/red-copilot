@@ -52,6 +52,8 @@ import {
   migrateCheckpoint,
   reconcilePendingActions,
   serializeCheckpoint,
+  validateBudgetUsageTypes,
+  validateRecoveryData,
 } from "../../src/harness/runtime/checkpoint.mts";
 import {persistObjectiveEvidence} from "../../src/harness/runtime/evidence.mts";
 import {networkResult, runSummary, worldResult} from "../../src/harness/runtime/projections.mts";
@@ -1135,5 +1137,92 @@ test("projection and RPC helpers cover remaining edge inputs", () => {
   assert.equal(
     (engine.handle("results.derive_metrics", null) as Fields)["tool_calls"],
     0,
+  );
+});
+
+test("checkpoint validators reject malformed usage and action ids", () => {
+  validateBudgetUsageTypes(null, []);
+  validateBudgetUsageTypes([], ["tokens"]);
+  validateBudgetUsageTypes([["tokens", false, false]], ["tokens"]);
+  assert.throws(
+    () => validateBudgetUsageTypes([["tokens", true, false]], []),
+    /numeric values/,
+  );
+  assert.throws(
+    () => validateBudgetUsageTypes([["tokens", false, true]], ["tokens"]),
+    /must be integers/,
+  );
+  validateBudgetUsageTypes([["cost_usd", false, true]], ["tokens"]);
+  validateRecoveryData([], []);
+  validateRecoveryData([[true, false], [true, false]], [null, "a", "b"]);
+  assert.throws(() => validateRecoveryData([[false, false]], []), /finite and non-negative/);
+  assert.throws(() => validateRecoveryData([[true, true]], []), /finite and non-negative/);
+  assert.throws(() => validateRecoveryData([], [false]), /non-empty strings/);
+  assert.throws(() => validateRecoveryData([], [""]), /non-empty strings/);
+  assert.throws(() => validateRecoveryData([], ["a", "a"]), /must be unique/);
+  const engine = new RpcEngine();
+  assert.equal(engine.handle("checkpoint.validate_budget_usage", {}), null);
+  assert.equal(
+    engine.handle("checkpoint.validate_budget_usage", {
+      entries: [["cost_usd", false, true], ["tokens", false, false]],
+      counters: ["tokens"],
+    }),
+    null,
+  );
+  assert.equal(
+    engine.handle("checkpoint.validate_budget_usage", {
+      entries: "bad",
+      counters: "bad",
+    }),
+    null,
+  );
+  assert.equal(
+    engine.handle("checkpoint.validate_budget_usage", {
+      entries: [[], ["cost_usd", false, true]],
+      counters: ["tokens"],
+    }),
+    null,
+  );
+  assert.throws(
+    () => engine.handle("checkpoint.validate_budget_usage", {
+      entries: [["tokens", true, false]],
+    }),
+    /numeric values/,
+  );
+  assert.equal(engine.handle("checkpoint.validate_recovery_data", {}), null);
+  assert.equal(
+    engine.handle("checkpoint.validate_recovery_data", {
+      finite: [[true, false]],
+      action_ids: [null, "a"],
+    }),
+    null,
+  );
+  assert.equal(
+    engine.handle("checkpoint.validate_recovery_data", {
+      finite: "bad",
+      action_ids: "bad",
+    }),
+    null,
+  );
+  assert.throws(
+    () => engine.handle("checkpoint.validate_recovery_data", {
+      finite: ["bad", [true, false]],
+      action_ids: [null, "a"],
+    }),
+    /finite and non-negative/,
+  );
+  assert.throws(
+    () => engine.handle("checkpoint.validate_recovery_data", {
+      finite: [[true, false]],
+      action_ids: ["a", false],
+    }),
+    /non-empty strings/,
+  );
+  assert.throws(
+    () => engine.handle("checkpoint.validate_recovery_data", {
+      finite: [[false, true]],
+      action_ids: [],
+    }),
+    /finite and non-negative/,
   );
 });

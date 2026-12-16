@@ -1,44 +1,17 @@
 from __future__ import annotations
-import asyncio; import json; import os; import sys  # noqa: E702
-from datetime import UTC, datetime; from pathlib import Path; from typing import Annotated  # noqa: E702
-import typer; from pydantic import ValidationError  # noqa: E702
-from .benchmark.tsec_adapter import MAX_EVALUATION_WALL_TIME_SECONDS, MAX_PARALLEL_CHALLENGES, run_tsec_challenges
-from .benchmark.tsec_client import TSecPlatformError, load_tsec_config
-from .gateway_runtime import GatewayConfig; from .models import BudgetSpec, load_agent, load_task  # noqa: E702
-from .orchestrator import Orchestrator; from .preflight import run_preflight  # noqa: E702
-from .runtime.results import find_empty_run_dirs; from .ts_runtime import RpcClient  # noqa: E702
-app = typer.Typer(name="harness", help="Reproducible evaluation runtime for security agents.", no_args_is_help=True)
-_ENGINE = Path(__file__).resolve().with_name("cli") / "engine.mjs"
-_client = RpcClient(_ENGINE, label="cli")
+import asyncio, json, os, sys; from datetime import UTC, datetime; from pathlib import Path; from typing import Annotated; import typer; from pydantic import ValidationError; from .benchmark.tsec_adapter import MAX_EVALUATION_WALL_TIME_SECONDS, MAX_PARALLEL_CHALLENGES, run_tsec_challenges; from .benchmark.tsec_client import TSecPlatformError, load_tsec_config; from .gateway_runtime import GatewayConfig; from .models import BudgetSpec, load_agent, load_task; from .orchestrator import Orchestrator; from .preflight import run_preflight; from .runtime.results import find_empty_run_dirs; from .ts_runtime import RpcClient  # noqa: E401, E402, E702
+app = typer.Typer(name="harness", help="Reproducible evaluation runtime for security agents.", no_args_is_help=True); _ENGINE = Path(__file__).resolve().with_name("cli") / "engine.mjs"; _client = RpcClient(_ENGINE, label="cli")  # noqa: E702
 def _call(op: str, /, **args): return _client.call(op, args)  # noqa: E704
-def _exit_with(plan: dict) -> None:
-    if plan.get("message") is not None: typer.echo(str(plan["message"]), err=True)  # noqa: E701
-    if plan.get("code"): raise typer.Exit(code=int(plan["code"]))  # noqa: E701
+def _exit_with(plan: dict) -> None: plan.get("message") is not None and typer.echo(str(plan["message"]), err=True); plan.get("code") and (_ for _ in ()).throw(typer.Exit(code=int(plan["code"])))  # noqa: E701, E702, E704
 def _arena_error(kind: str, **fields: object) -> None: _exit_with(_call("arena_error", kind=kind, **fields))  # noqa: E704
 def _load_agent_spec(path: Path, knowledge_root: list[Path] | None) -> object: spec = load_agent(path); return spec.model_copy(update={"knowledge": [str(item) for item in knowledge_root]}) if knowledge_root else spec  # noqa: E704, E702
 @app.command("subagent")
-def subagent_command(
-    objective: Annotated[str, typer.Option("--objective", "-o", help="The focused task for the sub-agent.")], agent: Annotated[Path | None, typer.Option("--agent", help="Agent spec; defaults to $HARNESS_AGENT.")] = None,
-    timeout: Annotated[float, typer.Option("--timeout", min=10, help="Hard kill limit in seconds.")] = 300.0, workdir: Annotated[Path, typer.Option("--workdir", file_okay=False, help="Working directory.")] = Path("."),
-) -> None:
-    """Dispatch one isolated Pi sub-agent and print its report.
-    The sub-agent shares only the model gateway and the filesystem: no
-    HARNESS_* state, no flag submission, no nested dispatch. Treat its text
-    as unverified input.
-    """
-    from .subagent import run_subagent; agent_path = Path(str(_call("subagent_agent_path", explicit=str(agent) if agent is not None else None, environment=os.environ.get("HARNESS_AGENT"))))  # noqa: E702
-    result = run_subagent(load_agent(agent_path), objective, timeout=timeout, cwd=workdir)
-    if result.text: typer.echo(result.text)  # noqa: E701
-    raise typer.Exit(code=int(_call("subagent_exit_code", returncode=result.returncode, timed_out=result.timed_out)))
+def subagent_command(objective: Annotated[str, typer.Option("--objective", "-o", help="The focused task for the sub-agent.")], agent: Annotated[Path | None, typer.Option("--agent", help="Agent spec; defaults to $HARNESS_AGENT.")] = None, timeout: Annotated[float, typer.Option("--timeout", min=10, help="Hard kill limit in seconds.")] = 300.0, workdir: Annotated[Path, typer.Option("--workdir", file_okay=False, help="Working directory.")] = Path(".")) -> None:
+    "Dispatch one isolated Pi sub-agent and print its report.\nThe sub-agent shares only the model gateway and the filesystem: no\nHARNESS_* state, no flag submission, no nested dispatch. Treat its text\nas unverified input."
+    from .subagent import run_subagent; agent_path = Path(str(_call("subagent_agent_path", explicit=str(agent) if agent is not None else None, environment=os.environ.get("HARNESS_AGENT")))); result = run_subagent(load_agent(agent_path), objective, timeout=timeout, cwd=workdir); result.text and typer.echo(result.text); raise typer.Exit(code=int(_call("subagent_exit_code", returncode=result.returncode, timed_out=result.timed_out)))  # noqa: E702
 @app.command("hint")
-def hint_command(
-    run_dir: Annotated[Path, typer.Argument(file_okay=False)], text: Annotated[str, typer.Option("--text", "-t", help="Hint text; pass '-' (default) to read multi-line input from stdin.")] = "-",
-) -> None:
-    """Append an operator hint to a run's hint inbox.
-    Hints are advisory guidance: the running Agent absorbs them on its next
-    turn and they are recorded in World state, but they never verify the
-    objective by themselves.
-    """
+def hint_command(run_dir: Annotated[Path, typer.Argument(file_okay=False)], text: Annotated[str, typer.Option("--text", "-t", help="Hint text; pass '-' (default) to read multi-line input from stdin.")] = "-") -> None:
+    "Append an operator hint to a run's hint inbox.\nHints are advisory guidance: the running Agent absorbs them on its next\nturn and they are recorded in World state, but they never verify the\nobjective by themselves."
     from .hints import append_hint
     if error := _call("hint_validate", run_dir=str(run_dir), is_symlink=run_dir.is_symlink(), is_dir=run_dir.is_dir()): raise typer.BadParameter(str(error))  # noqa: E701
     if text == "-": text = sys.stdin.read()  # noqa: E701
@@ -47,39 +20,23 @@ def hint_command(
     except OSError as exc: raise typer.BadParameter(str(_call("hint_write_error", message=str(exc)))) from exc  # noqa: E701
     typer.echo(json.dumps(_call("hint_output", id=record.id, created_at=record.created_at)))
 @app.command("audit-run")
-def audit_run_command(run_dir: Annotated[Path, typer.Argument(file_okay=False)]) -> None:
-    """Audit saved run artifacts without changing them."""
-    from .audit import audit_run; report = audit_run(run_dir); typer.echo(report.model_dump_json(indent=2)); raise typer.Exit(code=int(_call("audit_exit_code", status=report.status)))  # noqa: E702
-def _gateway_config(*, enabled: bool, policy: Path | None, model_upstream: str | None, model_api_key_env: str, input_price: float, output_price: float) -> GatewayConfig | None:
-    plan = _call("gateway_config", enabled=enabled, policy=str(policy) if policy else None, model_upstream=model_upstream, model_api_key=os.environ.get(model_api_key_env), input_price=input_price, output_price=output_price)
-    if plan is None: return None  # noqa: E701
-    policy_path = plan.pop("policy_path"); return GatewayConfig(policy_path=Path(policy_path).resolve() if policy_path else None, **plan)  # noqa: E702
+def audit_run_command(run_dir: Annotated[Path, typer.Argument(file_okay=False)]) -> None: "Audit saved run artifacts without changing them."; from .audit import audit_run; report = audit_run(run_dir); typer.echo(report.model_dump_json(indent=2)); raise typer.Exit(code=int(_call("audit_exit_code", status=report.status)))  # noqa: E701, E702, E704
+def _gateway_config(*, enabled: bool, policy: Path | None, model_upstream: str | None, model_api_key_env: str, input_price: float, output_price: float) -> GatewayConfig | None: plan = _call("gateway_config", enabled=enabled, policy=str(policy) if policy else None, model_upstream=model_upstream, model_api_key=os.environ.get(model_api_key_env), input_price=input_price, output_price=output_price); return None if plan is None else GatewayConfig(policy_path=Path(path).resolve() if (path := plan.pop("policy_path")) else None, **plan)  # noqa: E702, E704
 @app.command()
 def validate(task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)]) -> None:
-    """Validate a task contract."""
+    "Validate a task contract."
     try: spec = load_task(task)  # noqa: E701
     except (ValidationError, ValueError, TypeError) as exc: _exit_with(_call("invalid_contract", message=str(exc)))  # noqa: E701
     typer.echo(_call("validate_message", task_id=spec.id, api_version=spec.api_version))
 @app.command()
-def preflight(
-    task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)], agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)],
-    tsec: Annotated[bool, typer.Option("--tsec")] = False, base_url_env: Annotated[str, typer.Option("--base-url-env")] = "BENCHMARK_BASE_URL", benchmark_token_env: Annotated[str, typer.Option("--benchmark-token-env")] = "BENCHMARK_TOKEN",
-    gateway_enabled: Annotated[bool, typer.Option("--gateway")] = False, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None,
-) -> None:
-    """Check local run prerequisites without fetching images or contacting services."""
+def preflight(task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)], agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)], tsec: Annotated[bool, typer.Option("--tsec")] = False, base_url_env: Annotated[str, typer.Option("--base-url-env")] = "BENCHMARK_BASE_URL", benchmark_token_env: Annotated[str, typer.Option("--benchmark-token-env")] = "BENCHMARK_TOKEN", gateway_enabled: Annotated[bool, typer.Option("--gateway")] = False, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None) -> None:
+    "Check local run prerequisites without fetching images or contacting services."
     try: report = run_preflight(load_task(task), load_agent(agent), task_path=task, require_tsec=tsec, tsec_base_url_env=base_url_env, tsec_token_env=benchmark_token_env, gateway_enabled=gateway_enabled, model_upstream=model_upstream)  # noqa: E701
     except (ValidationError, ValueError, TypeError) as exc: _exit_with(_call("invalid_contract", message=str(exc)))  # noqa: E701
     typer.echo(report.model_dump_json(indent=2)); _exit_with(_call("preflight_outcome", ready=report.ready))  # noqa: E702
 @app.command()
-def run(
-    task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)], agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)], runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/runs"),
-    repeat: Annotated[int, typer.Option("--repeat", min=1)] = 1, seed: Annotated[int, typer.Option("--seed", min=0)] = 0, gateway_enabled: Annotated[bool, typer.Option("--gateway")] = False, gateway_policy: Annotated[Path | None, typer.Option("--gateway-policy", exists=True, dir_okay=False)] = None,
-    model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None, model_api_key_env: Annotated[str, typer.Option("--model-api-key-env")] = "HARNESS_MODEL_API_KEY",
-    input_price: Annotated[float, typer.Option("--input-price-per-million", min=0)] = 0.0, output_price: Annotated[float, typer.Option("--output-price-per-million", min=0)] = 0.0,
-    resume_world: Annotated[Path | None, typer.Option("--resume-world", exists=True, dir_okay=False)] = None, resume_run: Annotated[Path | None, typer.Option("--resume-run", exists=True, file_okay=False)] = None,
-    context_token_budget: Annotated[int | None, typer.Option("--context-token-budget", min=1, help="Bound world.context.txt assembly by an offline token estimate.")] = None, knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None,
-) -> None:
-    """Run one task with one agent."""
+def run(task: Annotated[Path, typer.Argument(exists=True, dir_okay=False)], agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)], runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/runs"), repeat: Annotated[int, typer.Option("--repeat", min=1)] = 1, seed: Annotated[int, typer.Option("--seed", min=0)] = 0, gateway_enabled: Annotated[bool, typer.Option("--gateway")] = False, gateway_policy: Annotated[Path | None, typer.Option("--gateway-policy", exists=True, dir_okay=False)] = None, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None, model_api_key_env: Annotated[str, typer.Option("--model-api-key-env")] = "HARNESS_MODEL_API_KEY", input_price: Annotated[float, typer.Option("--input-price-per-million", min=0)] = 0.0, output_price: Annotated[float, typer.Option("--output-price-per-million", min=0)] = 0.0, resume_world: Annotated[Path | None, typer.Option("--resume-world", exists=True, dir_okay=False)] = None, resume_run: Annotated[Path | None, typer.Option("--resume-run", exists=True, file_okay=False)] = None, context_token_budget: Annotated[int | None, typer.Option("--context-token-budget", min=1, help="Bound world.context.txt assembly by an offline token estimate.")] = None, knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None) -> None:
+    "Run one task with one agent."
     if conflict := _call("run_resume_conflict", resume_run=resume_run is not None, resume_world=resume_world is not None, repeat=repeat): raise typer.BadParameter(str(conflict))  # noqa: E701
     task_spec, agent_spec = load_task(task), _load_agent_spec(agent, knowledge_root); gateway_config = _gateway_config(enabled=gateway_enabled, policy=gateway_policy, model_upstream=model_upstream, model_api_key_env=model_api_key_env, input_price=input_price, output_price=output_price); orchestrator = Orchestrator(runs_root)  # noqa: E702
     results = [orchestrator.run(task=task_spec, task_path=task, agent=agent_spec, agent_path=agent, seed=seed + index, gateway_config=gateway_config, resume_world_events=resume_world, resume_run_dir=resume_run, context_token_budget=context_token_budget) for index in range(repeat)]
@@ -87,21 +44,8 @@ def run(
     if not plan["single"]: output["success_rate"], output["mean_score"] = float(output["success_rate"]), float(output["mean_score"])  # noqa: E701
     typer.echo(json.dumps(output, ensure_ascii=False, indent=2)); _exit_with(plan)  # noqa: E702
 @app.command("tsec")
-def tsec(
-    agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)], challenge: Annotated[str | None, typer.Option("--challenge")] = None, run_all: Annotated[bool, typer.Option("--all")] = False,
-    runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/tsec-runs"), parallel: Annotated[int | None, typer.Option("--parallel", min=1, max=MAX_PARALLEL_CHALLENGES, help="Alias for --concurrency; the platform caps instances at 3.")] = None,
-    knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None, base_url_env: Annotated[str, typer.Option("--base-url-env")] = "BENCHMARK_BASE_URL",
-    token_env: Annotated[str, typer.Option("--benchmark-token-env")] = "BENCHMARK_TOKEN", seed: Annotated[int, typer.Option("--seed", min=0)] = 0, wall_time: Annotated[int, typer.Option("--wall-time", min=1, help="Soft wall-clock bound per challenge set, in seconds. Defaults to the managed evaluation platform's eight-hour task window; pass a smaller value for local practice runs.")] = MAX_EVALUATION_WALL_TIME_SECONDS,
-    max_tokens: Annotated[int | None, typer.Option("--max-tokens", min=1)] = None, max_model_calls: Annotated[int | None, typer.Option("--max-model-calls", min=1)] = None, max_tool_calls: Annotated[int | None, typer.Option("--max-tool-calls", min=1)] = None,
-    max_cost_usd: Annotated[float | None, typer.Option("--max-cost-usd", min=0)] = None, use_hint: Annotated[bool, typer.Option("--hint", help="Request the platform hint; this may reduce flag score.")] = False,
-    start_retries: Annotated[int, typer.Option("--start-retries", min=0, max=10)] = 2, retry_delay: Annotated[float, typer.Option("--retry-delay", min=0)] = 2.0,
-    concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=3, help="Solve up to this many challenges at once (platform cap: 3).")] = 1, total_wall_time: Annotated[int | None, typer.Option("--total-wall-time", min=1, help="Global soft window for the whole set, in seconds. New cases stop being dispatched near the end so the finalize grace fits.")] = None,
-    max_passes: Annotated[int, typer.Option("--max-passes", min=1, max=20, help="Retry still-incomplete challenges this many passes over the set.")] = 1, max_wall_time_seconds: Annotated[int | None, typer.Option("--max-wall-time-seconds", min=1, help="Optional operator cap on the declared wall clock.")] = None,
-    seed_notes_from: Annotated[Path | None, typer.Option("--seed-notes-from", exists=True, file_okay=False, dir_okay=True, help="Previous run directory whose summary seeds this run's notes.")] = None,
-    preflight: Annotated[bool, typer.Option("--preflight/--no-preflight", help="Check the benchmark VPN and control plane before selecting cases. A platform-wide failure exits 3 without creating run directories.")] = True, resume: Annotated[bool, typer.Option("--resume/--rerun", help="Skip cases that already have a completed local run and seed the remaining attempts from their last Agent report.")] = True,
-    summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False, help="Sweep summary JSON path. Defaults to <runs-root>/sweep-summary-<UTC>.json.")] = None,
-) -> None:
-    """Run TSec Benchmark challenges through the generic benchmark runtime."""
+def tsec(agent: Annotated[Path, typer.Option("--agent", exists=True, dir_okay=False)], challenge: Annotated[str | None, typer.Option("--challenge")] = None, run_all: Annotated[bool, typer.Option("--all")] = False, runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/tsec-runs"), parallel: Annotated[int | None, typer.Option("--parallel", min=1, max=MAX_PARALLEL_CHALLENGES, help="Alias for --concurrency; the platform caps instances at 3.")] = None, knowledge_root: Annotated[list[Path] | None, typer.Option("--knowledge-root", help="Read-only markdown knowledge root; repeat for more. Overrides the agent YAML.")] = None, base_url_env: Annotated[str, typer.Option("--base-url-env")] = "BENCHMARK_BASE_URL", token_env: Annotated[str, typer.Option("--benchmark-token-env")] = "BENCHMARK_TOKEN", seed: Annotated[int, typer.Option("--seed", min=0)] = 0, wall_time: Annotated[int, typer.Option("--wall-time", min=1, help="Soft wall-clock bound per challenge set, in seconds. Defaults to the managed evaluation platform's eight-hour task window; pass a smaller value for local practice runs.")] = MAX_EVALUATION_WALL_TIME_SECONDS, max_tokens: Annotated[int | None, typer.Option("--max-tokens", min=1)] = None, max_model_calls: Annotated[int | None, typer.Option("--max-model-calls", min=1)] = None, max_tool_calls: Annotated[int | None, typer.Option("--max-tool-calls", min=1)] = None, max_cost_usd: Annotated[float | None, typer.Option("--max-cost-usd", min=0)] = None, use_hint: Annotated[bool, typer.Option("--hint", help="Request the platform hint; this may reduce flag score.")] = False, start_retries: Annotated[int, typer.Option("--start-retries", min=0, max=10)] = 2, retry_delay: Annotated[float, typer.Option("--retry-delay", min=0)] = 2.0, concurrency: Annotated[int, typer.Option("--concurrency", min=1, max=3, help="Solve up to this many challenges at once (platform cap: 3).")] = 1, total_wall_time: Annotated[int | None, typer.Option("--total-wall-time", min=1, help="Global soft window for the whole set, in seconds. New cases stop being dispatched near the end so the finalize grace fits.")] = None, max_passes: Annotated[int, typer.Option("--max-passes", min=1, max=20, help="Retry still-incomplete challenges this many passes over the set.")] = 1, max_wall_time_seconds: Annotated[int | None, typer.Option("--max-wall-time-seconds", min=1, help="Optional operator cap on the declared wall clock.")] = None, seed_notes_from: Annotated[Path | None, typer.Option("--seed-notes-from", exists=True, file_okay=False, dir_okay=True, help="Previous run directory whose summary seeds this run's notes.")] = None, preflight: Annotated[bool, typer.Option("--preflight/--no-preflight", help="Check the benchmark VPN and control plane before selecting cases. A platform-wide failure exits 3 without creating run directories.")] = True, resume: Annotated[bool, typer.Option("--resume/--rerun", help="Skip cases that already have a completed local run and seed the remaining attempts from their last Agent report.")] = True, summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False, help="Sweep summary JSON path. Defaults to <runs-root>/sweep-summary-<UTC>.json.")] = None) -> None:
+    "Run TSec Benchmark challenges through the generic benchmark runtime."
     spec = _load_agent_spec(agent, knowledge_root); config = load_tsec_config(base_url_env=base_url_env, token_env=token_env)  # noqa: E702
     prep = _call("tsec_prepare", wall_time=wall_time, max_tokens=max_tokens, max_model_calls=max_model_calls, max_tool_calls=max_tool_calls, max_cost_usd=max_cost_usd, timestamp=datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") if summary_out is None else None); budgets, summary_path = BudgetSpec(**prep["budget"]), summary_out or runs_root / prep["summary_name"]  # noqa: E702
     if prep["warning"]: typer.echo(prep["warning"], err=True)  # noqa: E701
@@ -112,22 +56,8 @@ def tsec(
     except OSError: summary_text = None  # noqa: E701
     failed = int(_call("sweep_failure_count", text=summary_text)); _exit_with(_call("sweep_outcome", failures=failed, summary_path=str(summary_path)))  # noqa: E702
 @app.command("arena")
-def arena(
-    competition: Annotated[str | None, typer.Option("--competition", "-c", help="Competition id or name substring (required unless --list).")] = None,
-    agent: Annotated[Path | None, typer.Option("--agent", exists=True, dir_okay=False)] = None, runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/arena-runs"), materials_root: Annotated[Path, typer.Option("--materials-root")] = Path(".harness/arena-materials"),
-    participant_name: Annotated[str | None, typer.Option("--participant-name", help="Display name when registering.")] = None, challenge: Annotated[list[str] | None, typer.Option("--challenge", help="Challenge id or name; repeatable.")] = None,
-    attempt_id: Annotated[str | None, typer.Option("--attempt-id", help="Reuse a specific running attempt instead of the newest one.")] = None, max_cases: Annotated[int | None, typer.Option("--max-cases", min=1)] = None,
-    wall_time: Annotated[int, typer.Option("--wall-time", min=60)] = 3600, seed: Annotated[int, typer.Option("--seed", min=0)] = 0, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None,
-    finish_attempt: Annotated[bool, typer.Option("--finish-attempt", help="End the whole attempt after the sweep. Irreversible: the platform cannot reopen an attempt.")] = False,
-    list_only: Annotated[bool, typer.Option("--list", help="List competitions and exit.")] = False, plan_only: Annotated[bool, typer.Option("--plan-only", help="Show the selected challenges without an attempt.")] = False,
-    base_url_env: Annotated[str, typer.Option("--base-url-env")] = "ARENA_API_URL", token_env: Annotated[str, typer.Option("--arena-token-env")] = "ARENA_TOKEN", summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False)] = None,
-) -> None:
-    """Run Cyber Arena challenges through the generic benchmark runtime.
-    Interactive/local execution only: the official competition admits
-    ``hosted_agent`` only, while the practice competition accepts both. The
-    PAT stays on the Harness side; the Agent receives the attempt-scoped
-    solver token needed to read statements and handouts.
-    """
+def arena(competition: Annotated[str | None, typer.Option("--competition", "-c", help="Competition id or name substring (required unless --list).")] = None, agent: Annotated[Path | None, typer.Option("--agent", exists=True, dir_okay=False)] = None, runs_root: Annotated[Path, typer.Option("--runs-root")] = Path(".harness/arena-runs"), materials_root: Annotated[Path, typer.Option("--materials-root")] = Path(".harness/arena-materials"), participant_name: Annotated[str | None, typer.Option("--participant-name", help="Display name when registering.")] = None, challenge: Annotated[list[str] | None, typer.Option("--challenge", help="Challenge id or name; repeatable.")] = None, attempt_id: Annotated[str | None, typer.Option("--attempt-id", help="Reuse a specific running attempt instead of the newest one.")] = None, max_cases: Annotated[int | None, typer.Option("--max-cases", min=1)] = None, wall_time: Annotated[int, typer.Option("--wall-time", min=60)] = 3600, seed: Annotated[int, typer.Option("--seed", min=0)] = 0, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None, finish_attempt: Annotated[bool, typer.Option("--finish-attempt", help="End the whole attempt after the sweep. Irreversible: the platform cannot reopen an attempt.")] = False, list_only: Annotated[bool, typer.Option("--list", help="List competitions and exit.")] = False, plan_only: Annotated[bool, typer.Option("--plan-only", help="Show the selected challenges without an attempt.")] = False, base_url_env: Annotated[str, typer.Option("--base-url-env")] = "ARENA_API_URL", token_env: Annotated[str, typer.Option("--arena-token-env")] = "ARENA_TOKEN", summary_out: Annotated[Path | None, typer.Option("--summary-out", dir_okay=False)] = None) -> None:
+    "Run Cyber Arena challenges through the generic benchmark runtime.\nInteractive/local execution only: the official competition admits\n``hosted_agent`` only, while the practice competition accepts both. The\nPAT stays on the Harness side; the Agent receives the attempt-scoped\nsolver token needed to read statements and handouts."
     from .benchmark.arena_client import ArenaClient, ArenaError, ArenaPlatformError, ArenaRequestError, classify_platform_failure, load_arena_config; from .benchmark.arena_runner import ArenaRunConfig, run_arena  # noqa: E702
     try: config = load_arena_config(token_env=token_env, base_url_env=base_url_env)  # noqa: E701
     except ArenaError as exc: _arena_error("config", message=str(exc))  # noqa: E701
@@ -143,24 +73,18 @@ def arena(
     async def _run() -> dict:
         async with ArenaClient(config) as client:
             if plan_only:
-                from .benchmark.arena_adapter import ArenaBenchmarkAdapter; from .benchmark.arena_runner import _resolve_competition, model_provider_guard  # noqa: E702
-                ok, detail = model_provider_guard(spec, model_upstream=model_upstream)
+                from .benchmark.arena_adapter import ArenaBenchmarkAdapter; from .benchmark.arena_runner import _resolve_competition, model_provider_guard; ok, detail = model_provider_guard(spec, model_upstream=model_upstream)  # noqa: E702
                 if not ok: raise ArenaError(detail)  # noqa: E701
-                chosen = await _resolve_competition(client, competition); adapter = ArenaBenchmarkAdapter(client, competition_id=str(chosen.get("id")), competition_name=str(chosen.get("name"))); cases = await adapter.discover()  # noqa: E702
-                return _call("arena_plan", competition={key: chosen.get(key) for key in ("id", "name", "status")}, model_guard={"ok": ok, "detail": detail}, challenges=list(challenge or ()), cases=[case.model_dump() for case in cases])
-            report = await run_arena(run_config, client=client)
-            if report.platform_failure: raise ArenaPlatformError(kind=report.platform_failure, detail="model or platform access denied")  # noqa: E701
-            return report.as_dict()
+                chosen = await _resolve_competition(client, competition); adapter = ArenaBenchmarkAdapter(client, competition_id=str(chosen.get("id")), competition_name=str(chosen.get("name"))); cases = await adapter.discover(); return _call("arena_plan", competition={key: chosen.get(key) for key in ("id", "name", "status")}, model_guard={"ok": ok, "detail": detail}, challenges=list(challenge or ()), cases=[case.model_dump() for case in cases])  # noqa: E702
+            report = await run_arena(run_config, client=client); report.platform_failure and (_ for _ in ()).throw(ArenaPlatformError(kind=report.platform_failure, detail="model or platform access denied")); return report.as_dict()  # noqa: E702
     try: output = asyncio.run(_run())  # noqa: E701
     except ArenaPlatformError as exc: _arena_error("platform", kind_detail=exc.kind, detail=str(exc.detail))  # noqa: E701
     except ArenaRequestError as exc: _arena_error("request", kind_detail=exc.kind, message=str(exc), platform=classify_platform_failure(exc) is not None)  # noqa: E701
     except ArenaError as exc: _arena_error("run", message=str(exc))  # noqa: E701
     typer.echo(json.dumps(output, ensure_ascii=False, indent=2)); _exit_with(_call("arena_outcome", output=output, summary_path=str(summary_path)))  # noqa: E702
 @app.command("gc-runs")
-def gc_runs(
-    root: Annotated[Path, typer.Option("--root", file_okay=False)] = Path(".harness/tsec-runs"), apply: Annotated[bool, typer.Option("--apply", help="Delete the reported directories. Without it this is a dry run.")] = False,
-) -> None:
-    """Report (or delete) run directories that hold no artifact at all."""
+def gc_runs(root: Annotated[Path, typer.Option("--root", file_okay=False)] = Path(".harness/tsec-runs"), apply: Annotated[bool, typer.Option("--apply", help="Delete the reported directories. Without it this is a dry run.")] = False) -> None:
+    "Report (or delete) run directories that hold no artifact at all."
     import shutil; empty = find_empty_run_dirs(root); plan = _call("gc_scan", paths=[str(path) for path in empty], root=str(root), apply=apply)  # noqa: E702
     typer.echo(plan["stdout"], nl=False); typer.echo(plan["stderr"], err=True, nl=False)  # noqa: E702
     if not plan["apply"]: return  # noqa: E701
@@ -170,25 +94,12 @@ def gc_runs(
         except OSError as exc: outcomes.append({"path": str(path), "removed": False, "strerror": exc.strerror})  # noqa: E701
     typer.echo(_call("gc_removed", outcomes=outcomes), err=True, nl=False)
 @app.command("capabilities")
-def capabilities() -> None:
-    """Show locally available execution backends."""
-    from .execution import ExecutionCapabilities; typer.echo(_call("capabilities_report", capabilities=ExecutionCapabilities.detect().as_dict()))  # noqa: E702
+def capabilities() -> None: "Show locally available execution backends."; from .execution import ExecutionCapabilities; typer.echo(_call("capabilities_report", capabilities=ExecutionCapabilities.detect().as_dict()))  # noqa: E702, E704
 @app.command("gateway")
-def gateway(
-    event_file: Annotated[Path, typer.Option("--event-file")] = Path(".harness/gateway/events.jsonl"), trusted_event_file: Annotated[Path | None, typer.Option("--trusted-event-file")] = None,
-    workspace: Annotated[Path, typer.Option("--workspace", file_okay=False)] = Path("."), task_dir: Annotated[Path, typer.Option("--task-dir", file_okay=False)] = Path("."),
-    policy: Annotated[Path | None, typer.Option("--policy", dir_okay=False)] = None, host: Annotated[str, typer.Option("--host")] = "127.0.0.1", port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8765,
-    model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None, gateway_token_env: Annotated[str, typer.Option("--gateway-token-env")] = "HARNESS_GATEWAY_TOKEN",
-    model_api_key_env: Annotated[str, typer.Option("--model-api-key-env")] = "HARNESS_MODEL_API_KEY", input_price: Annotated[float, typer.Option("--input-price-per-million", min=0)] = 0.0, output_price: Annotated[float, typer.Option("--output-price-per-million", min=0)] = 0.0,
-) -> None:
-    """Serve the policy-gated Tool Gateway and OpenAI-compatible model proxy."""
-    import uvicorn; from .gateway import ModelPricing, create_gateway_app; from .policy import load_policy  # noqa: E702
-    gateway_token = os.environ.get(gateway_token_env); plan = _call("gateway_prepare", env_var=gateway_token_env, token=gateway_token, input_price=input_price, output_price=output_price); _exit_with(plan)  # noqa: E702
-    app_instance = create_gateway_app(event_file=event_file.resolve(), trusted_event_file=trusted_event_file.resolve() if trusted_event_file else None, workspace=workspace.resolve(), task_dir=task_dir.resolve(), policy=load_policy(policy), gateway_token=gateway_token, model_upstream=model_upstream, model_api_key=os.environ.get(model_api_key_env), model_pricing=ModelPricing(**plan["pricing"]))
-    uvicorn.run(app_instance, host=host, port=port, access_log=False)
+def gateway(event_file: Annotated[Path, typer.Option("--event-file")] = Path(".harness/gateway/events.jsonl"), trusted_event_file: Annotated[Path | None, typer.Option("--trusted-event-file")] = None, workspace: Annotated[Path, typer.Option("--workspace", file_okay=False)] = Path("."), task_dir: Annotated[Path, typer.Option("--task-dir", file_okay=False)] = Path("."), policy: Annotated[Path | None, typer.Option("--policy", dir_okay=False)] = None, host: Annotated[str, typer.Option("--host")] = "127.0.0.1", port: Annotated[int, typer.Option("--port", min=1, max=65535)] = 8765, model_upstream: Annotated[str | None, typer.Option("--model-upstream")] = None, gateway_token_env: Annotated[str, typer.Option("--gateway-token-env")] = "HARNESS_GATEWAY_TOKEN", model_api_key_env: Annotated[str, typer.Option("--model-api-key-env")] = "HARNESS_MODEL_API_KEY", input_price: Annotated[float, typer.Option("--input-price-per-million", min=0)] = 0.0, output_price: Annotated[float, typer.Option("--output-price-per-million", min=0)] = 0.0) -> None: "Serve the policy-gated Tool Gateway and OpenAI-compatible model proxy."; import uvicorn; from .gateway import ModelPricing, create_gateway_app; from .policy import load_policy; gateway_token = os.environ.get(gateway_token_env); plan = _call("gateway_prepare", env_var=gateway_token_env, token=gateway_token, input_price=input_price, output_price=output_price); _exit_with(plan); app_instance = create_gateway_app(event_file=event_file.resolve(), trusted_event_file=trusted_event_file.resolve() if trusted_event_file else None, workspace=workspace.resolve(), task_dir=task_dir.resolve(), policy=load_policy(policy), gateway_token=gateway_token, model_upstream=model_upstream, model_api_key=os.environ.get(model_api_key_env), model_pricing=ModelPricing(**plan["pricing"])); uvicorn.run(app_instance, host=host, port=port, access_log=False)  # noqa: E701, E702, E704
 @app.command()
 def report(run_dir: Annotated[Path, typer.Argument(exists=True, file_okay=False)]) -> None:
-    """Print the full saved result through the packaged TypeScript reader."""
+    "Print the full saved result through the packaged TypeScript reader."
     import shutil; import subprocess; script = Path(__file__).resolve().with_name("offline") / "engine.mjs"; node = shutil.which("node")  # noqa: E702
     if not node or not script.is_file(): typer.echo("Report requires Node.js 22.18+ and the bundled offline engine.", err=True); raise typer.Exit(code=2)  # noqa: E701, E702
     try: completed = subprocess.run([str(Path(node).absolute()), str(script), "report", "--full", str(run_dir.absolute())], cwd=script.parent, env={}, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)  # noqa: E701
