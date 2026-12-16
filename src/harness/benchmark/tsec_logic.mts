@@ -544,6 +544,37 @@ function pythonInt(value: unknown, fallback?: number): number {
   return Math.trunc(number);
 }
 
+export function tsecConfigPlan(input: {
+  base_url: string;
+  token: string;
+  skip_vpn: string;
+  base_url_env: string;
+  token_env: string;
+}): {error: string | null; base_url: string; token: string; check_vpn: boolean} {
+  if (!input.base_url) {
+    return {
+      error: `missing ${input.base_url_env}`,
+      base_url: input.base_url,
+      token: input.token,
+      check_vpn: input.skip_vpn !== "1",
+    };
+  }
+  if (!input.token) {
+    return {
+      error: `missing ${input.token_env}`,
+      base_url: input.base_url,
+      token: input.token,
+      check_vpn: input.skip_vpn !== "1",
+    };
+  }
+  return {
+    error: null,
+    base_url: input.base_url,
+    token: input.token,
+    check_vpn: input.skip_vpn !== "1",
+  };
+}
+
 export function discoverCase(challenge: Fields): Fields {
   const domain = challenge["domain"] || challenge["category"] || "general";
   return {

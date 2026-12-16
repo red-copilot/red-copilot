@@ -764,6 +764,31 @@ export function safeHandoutPaths(listing: unknown, maxFiles = MAX_HANDOUT_FILES)
   return paths;
 }
 
+export function handoutPlan(input: {
+  competition_id: string;
+  case_id: string;
+  has_materials_root: boolean;
+  listing: unknown;
+  max_files: number | null;
+}): {error: string | null; relative_paths: string[]} {
+  if (!input.has_materials_root) {
+    return {error: "materials directory not configured", relative_paths: []};
+  }
+  if (
+    !validMaterialsIdentifier(input.competition_id) ||
+    !validMaterialsIdentifier(input.case_id)
+  ) {
+    return {error: "invalid materials directory identifier", relative_paths: []};
+  }
+  return {
+    error: null,
+    relative_paths: safeHandoutPaths(
+      input.listing,
+      input.max_files === null ? undefined : input.max_files,
+    ),
+  };
+}
+
 export function acceptHandoutSize(input: {
   size: number;
   total: number;

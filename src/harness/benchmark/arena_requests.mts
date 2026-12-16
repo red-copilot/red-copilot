@@ -8,6 +8,43 @@ function str(value: unknown): string {
   return String(value ?? "");
 }
 
+const ARENA_CLIENT_METHOD_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  whoami: [],
+  list_competitions: [],
+  get_competition: ["competition_id"],
+  list_competition_challenges: ["competition_id"],
+  list_participants: ["competition_id"],
+  list_my_participants: [],
+  list_my_attempts: [],
+  create_attempt: ["competition_id"],
+  get_attempt: ["attempt_id"],
+  solver_token: ["attempt_id"],
+  list_environments: ["attempt_id"],
+  control_environment: ["attempt_id", "action"],
+  get_access: ["attempt_id"],
+  list_handouts: ["attempt_id"],
+  download_handout: ["attempt_id"],
+  submit_flag: ["attempt_id"],
+  get_report: ["attempt_id"],
+  close_attempt: ["attempt_id"],
+  solver_list_challenges: [],
+  solver_files: ["unique_code"],
+  solver_download_file: ["unique_code", "path"],
+  solver_start: ["unique_code"],
+  solver_submit: ["unique_code", "flag"],
+  solver_close: ["unique_code"],
+  solver_finish: [],
+  solver_help: [],
+};
+
+export function arenaClientMethodParams(): Record<string, string[]> {
+  const output: Record<string, string[]> = {};
+  for (const [op, params] of Object.entries(ARENA_CLIENT_METHOD_PARAMS)) {
+    output[op] = [...params];
+  }
+  return output;
+}
+
 export function arenaRequestSpec(op: string, args: Fields): Fields {
   switch (op) {
     case "whoami":

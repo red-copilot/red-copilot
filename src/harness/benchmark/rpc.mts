@@ -1,5 +1,5 @@
 import * as coreSession from "./core_session.mts";
-import {arenaRequestSpec} from "./arena_requests.mts";
+import {arenaClientMethodParams, arenaRequestSpec} from "./arena_requests.mts";
 import * as arena from "./arena_logic.mts";
 import * as tsec from "./tsec_logic.mts";
 import * as runner from "./runner_logic.mts";
@@ -101,6 +101,16 @@ export class RpcEngine {
         });
       case "arena.request_spec":
         return arenaRequestSpec(String(data["op"]), record(data["args"]));
+      case "arena.client_methods":
+        return arenaClientMethodParams();
+      case "arena.handout_plan":
+        return arena.handoutPlan({
+          competition_id: String(data["competition_id"] ?? ""),
+          case_id: String(data["case_id"] ?? ""),
+          has_materials_root: Boolean(data["has_materials_root"]),
+          listing: data["listing"],
+          max_files: numberOrNull(data["max_files"]),
+        });
 
       case "arena.first":
         return arena.first(
@@ -288,6 +298,14 @@ export class RpcEngine {
       case "arena.finish_failure_entry":
         return arena.arenaFinishFailureEntry(String(data["error"] ?? ""));
 
+      case "tsec.config_plan":
+        return tsec.tsecConfigPlan({
+          base_url: String(data["base_url"] ?? ""),
+          token: String(data["token"] ?? ""),
+          skip_vpn: String(data["skip_vpn"] ?? ""),
+          base_url_env: String(data["base_url_env"] ?? ""),
+          token_env: String(data["token_env"] ?? ""),
+        });
       case "tsec.classify_failure":
         return tsec.classifyPlatformFailure({
           error_name: String(data["error_name"] ?? ""),
