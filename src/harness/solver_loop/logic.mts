@@ -1302,3 +1302,52 @@ export function dedupeEventPlan(input: DedupeEventInput): DuplicateEventPlan | n
     remaining_budget_fraction: input.remaining_budget_fraction,
   });
 }
+
+export interface IngressPlanInput {
+  event_type: string;
+  data: Fields;
+  event_id: string | null;
+  correlations: [string, string][];
+  active_actions: Fields[];
+  dedupe_id: string;
+  world_revision: number;
+  no_progress_count: number;
+  remaining_budget_fraction: number;
+}
+
+export interface IngressPlan {
+  data: Fields;
+  correlations: [string, string][] | null;
+  duplicate: DuplicateEventPlan | null;
+}
+
+export function ingressPlan(input: IngressPlanInput): IngressPlan {
+  let data = input.data;
+  let correlations: [string, string][] | null = null;
+  if (input.event_type === "tool.call" || input.event_type === "tool.result") {
+    const plan = correlateToolEvent({
+      event_type: input.event_type,
+      data: input.data,
+      event_id: input.event_id,
+      correlations: input.correlations,
+      active_actions: input.active_actions,
+    });
+    if (plan.correlated) {
+      data = {...input.data, tool_call_id: plan.tool_call_id};
+      correlations = plan.correlations;
+    }
+  }
+  let duplicate: DuplicateEventPlan | null = null;
+  if (input.event_id !== null && input.event_id !== "") {
+    duplicate = dedupeEventPlan({
+      dedupe_id: input.dedupe_id,
+      event_type: input.event_type,
+      data,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction,
+    });
+  }
+  return {data, correlations, duplicate};
+}
