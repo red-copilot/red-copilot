@@ -843,6 +843,36 @@ function dedupeEventPlan(input) {
     remaining_budget_fraction: input.remaining_budget_fraction
   });
 }
+function ingressPlan(input) {
+  let data = input.data;
+  let correlations = null;
+  if (input.event_type === "tool.call" || input.event_type === "tool.result") {
+    const plan = correlateToolEvent({
+      event_type: input.event_type,
+      data: input.data,
+      event_id: input.event_id,
+      correlations: input.correlations,
+      active_actions: input.active_actions
+    });
+    if (plan.correlated) {
+      data = { ...input.data, tool_call_id: plan.tool_call_id };
+      correlations = plan.correlations;
+    }
+  }
+  let duplicate = null;
+  if (input.event_id !== null && input.event_id !== "") {
+    duplicate = dedupeEventPlan({
+      dedupe_id: input.dedupe_id,
+      event_type: input.event_type,
+      data,
+      event_id: input.event_id,
+      world_revision: input.world_revision,
+      no_progress_count: input.no_progress_count,
+      remaining_budget_fraction: input.remaining_budget_fraction
+    });
+  }
+  return { data, correlations, duplicate };
+}
 
 // src/harness/solver_loop/rpc.mts
 var RpcError = class extends Error {
@@ -1105,6 +1135,18 @@ var RpcEngine = class {
           event_type: text(data["event_type"]),
           data: data["data"],
           event_id: text(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"])
+        });
+      case "event_ingress_plan":
+        return ingressPlan({
+          event_type: text(data["event_type"]),
+          data: record(data["data"]),
+          event_id: optionalText(data["event_id"]),
+          correlations: pairs(data["correlations"]),
+          active_actions: records(data["active_actions"]),
+          dedupe_id: text(data["dedupe_id"]),
           world_revision: number(data["world_revision"]),
           no_progress_count: number(data["no_progress_count"]),
           remaining_budget_fraction: number(data["remaining_budget_fraction"])

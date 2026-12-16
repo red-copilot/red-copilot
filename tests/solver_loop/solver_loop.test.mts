@@ -27,6 +27,7 @@ import {
   finishIngestTraceData,
   hintPlan,
   holdStopForGrace,
+  ingressPlan,
   isRecord,
   liveIngestTraceData,
   metricsSnapshot,
@@ -1708,4 +1709,95 @@ test("RPC dispatch covers new planning and dedupe operations with defensive defa
     remaining_budget_fraction: 1,
   }), null);
   assert.throws(() => engine.handle("dedupe.event_plan", null), /unknown solver dedupe/);
+});
+
+test("event ingress combines legacy tool correlation with dedupe planning", () => {
+  const dedupeId = dedupeCreate({entries: []});
+  const plain = ingressPlan({
+    event_type: "model.usage",
+    data: {total_tokens: 1},
+    event_id: null,
+    correlations: [],
+    active_actions: [],
+    dedupe_id: dedupeId,
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.deepEqual(plain, {data: {total_tokens: 1}, correlations: null, duplicate: null});
+
+  const uncorrelated = ingressPlan({
+    event_type: "tool.result",
+    data: {tool: "bash"},
+    event_id: null,
+    correlations: [],
+    active_actions: [{tool: "bash", tool_call_id: "a"}, {tool: "bash", tool_call_id: "b"}],
+    dedupe_id: dedupeId,
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.deepEqual(uncorrelated, {data: {tool: "bash"}, correlations: null, duplicate: null});
+
+  const call = ingressPlan({
+    event_type: "tool.call",
+    data: {tool: "bash"},
+    event_id: "evt-1",
+    correlations: [],
+    active_actions: [],
+    dedupe_id: dedupeId,
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.equal(call.duplicate, null);
+  assert.match(call.data["tool_call_id"] as string, /^legacy_/);
+  assert.deepEqual(call.correlations, [["evt-1", call.data["tool_call_id"]]]);
+
+  const duplicate = ingressPlan({
+    event_type: "tool.call",
+    data: {tool: "bash"},
+    event_id: "evt-1",
+    correlations: [],
+    active_actions: [],
+    dedupe_id: dedupeId,
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.deepEqual(duplicate.correlations, [["evt-1", duplicate.data["tool_call_id"]]]);
+  assert.equal(duplicate.duplicate?.["stats_field"], "duplicate_events");
+
+  const blankId = ingressPlan({
+    event_type: "tool.call",
+    data: {},
+    event_id: "",
+    correlations: [],
+    active_actions: [],
+    dedupe_id: dedupeId,
+    world_revision: 1,
+    no_progress_count: 0,
+    remaining_budget_fraction: 1,
+  });
+  assert.equal(blankId.duplicate, null);
+  assert.match(blankId.data["tool_call_id"] as string, /^legacy_/);
+
+  const engine = new RpcEngine();
+  const viaRpc = engine.handle("event_ingress_plan", {
+    event_type: "tool.call",
+    data: {tool: "bash"},
+    event_id: "evt-2",
+    correlations: [["evt-0", "call-0"]],
+    active_actions: [],
+    dedupe_id: dedupeId,
+    world_revision: 3,
+    no_progress_count: 1,
+    remaining_budget_fraction: 0.5,
+  }) as Fields;
+  assert.equal(viaRpc["duplicate"], null);
+  assert.deepEqual(engine.handle("event_ingress_plan", null), {
+    data: {},
+    correlations: null,
+    duplicate: null,
+  });
 });

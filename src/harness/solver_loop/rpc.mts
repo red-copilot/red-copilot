@@ -13,6 +13,7 @@ import {
   correlateToolEvent,
   decisionTraceData,
   eventFingerprint,
+  ingressPlan,
   finalizePlan,
   finishIngestTraceData,
   hintPlan,
@@ -302,6 +303,18 @@ export class RpcEngine {
           event_type: text(data["event_type"]),
           data: data["data"],
           event_id: text(data["event_id"]),
+          world_revision: number(data["world_revision"]),
+          no_progress_count: number(data["no_progress_count"]),
+          remaining_budget_fraction: number(data["remaining_budget_fraction"]),
+        });
+      case "event_ingress_plan":
+        return ingressPlan({
+          event_type: text(data["event_type"]),
+          data: record(data["data"]),
+          event_id: optionalText(data["event_id"]),
+          correlations: pairs(data["correlations"]),
+          active_actions: records(data["active_actions"]),
+          dedupe_id: text(data["dedupe_id"]),
           world_revision: number(data["world_revision"]),
           no_progress_count: number(data["no_progress_count"]),
           remaining_budget_fraction: number(data["remaining_budget_fraction"]),
