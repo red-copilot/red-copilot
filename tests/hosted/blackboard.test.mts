@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {
+  auditRetrospective,
   parseNoteSections,
   priorSummaryFor,
   renderBlackboard,
@@ -150,4 +151,37 @@ test("priorSummaryFor selects matching code/direction and is bounded", () => {
   const fallback = priorSummaryFor("plain prior summary " + "x".repeat(500), "missing", "web", 80);
   assert.ok(fallback.startsWith("plain prior summary"));
   assert.ok([...fallback].length <= 81);
+});
+
+
+test("auditRetrospective independently verifies summaries against source notes", () => {
+  const entries = [
+    {unique_code: "c1", name: "Web 1", flag_count: 1, correct_flag_count: 0},
+    {unique_code: "c2", name: "Web 2", flag_count: 1, correct_flag_count: 1},
+  ];
+  const directions = new Map([["c1", "web"], ["c2", "web"]]);
+  const notes = new Map([
+    ["c1", structured.c1],
+    ["c2", "## Confirmed Facts\nsolved fact\n## Next Concrete Step\nnothing"],
+  ]);
+  const text = renderRetrospective({entries, directions, notes, secretValues: ["hidden"]});
+  const report = auditRetrospective({text, entries, directions, notes, secretValues: ["hidden"]});
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.equal(report.missingBlocks, 0);
+  assert.equal(report.blocksWithSourceRef, 2);
+  assert.equal(report.untraceableFields, 0);
+  assert.ok(report.fieldsChecked >= 4);
+  assert.equal(report.qualityClaimsConsistent, true);
+  assert.equal(report.distinctSourceNotes, 2);
+
+  const tampered = text.replace("port 8080 returns", "port 9999 returns");
+  const bad = auditRetrospective({text: tampered, entries, directions, notes});
+  assert.equal(bad.passed, false);
+  assert.ok(bad.untraceableFields >= 1);
+  assert.ok(bad.contradictions >= 1);
+
+  const missing = auditRetrospective({text: "", entries, directions, notes});
+  assert.equal(missing.missingBlocks, 2);
+  assert.equal(missing.schemaPresent, false);
+  assert.equal(missing.passed, false);
 });

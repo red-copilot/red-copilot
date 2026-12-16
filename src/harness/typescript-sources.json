@@ -72,7 +72,7 @@
     "src/harness/hints/cli.mts": "d0c4c3336b057dbec2d812fdebf7e2d2d17f5724d55e67af4411d897946f6137",
     "src/harness/hints/logic.mts": "1a4f62a0715a0c53f297ddf749361c5e10087522393ccbc5927aac17f9d54a63",
     "src/harness/hints/rpc.mts": "dd8ad41f2b92e551eaae8deede87d9323165679898a5862d00161b8a306de2d1",
-    "src/harness/hosted/blackboard.mts": "4ea32d9a0a081e65516d8df3c6ea4235813ca24d3b56dd19b79cbe52a0a610b7",
+    "src/harness/hosted/blackboard.mts": "4978e026ed9b04853df8a0a3546b1fda345f93d269b5b89ab0a45a5b86c8fc76",
     "src/harness/hosted/cli.mts": "c9d408d83aa2c817f56e289c2fe72892f255ac3a235930159de5df4fadbe5f76",
     "src/harness/hosted/commander.mts": "83bce3a7ad681b25e118437e6701f5008f2cb8d9dc1d7ffc896a839efb1a0dee",
     "src/harness/hosted/config.mts": "571fbf8898377253580a4d1bf5ca496be4d92e8c8c29d3c2a95896eaae67589d",

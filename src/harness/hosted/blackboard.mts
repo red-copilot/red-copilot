@@ -370,3 +370,145 @@ export function priorSummaryFor(
   const cleaned = redact(selected.join("\n").trim(), secretValues);
   return clip(cleaned, limit);
 }
+
+export interface RetrospectiveAuditInput {
+  text: string;
+  entries: readonly Entry[];
+  directions?: ReadonlyMap<string, string>;
+  notes: ReadonlyMap<string, string>;
+  secretValues?: readonly string[];
+}
+
+export interface RetrospectiveAuditReport {
+  schemaPresent: boolean;
+  driverVersionPresent: boolean;
+  expectedBlocks: number;
+  presentBlocks: number;
+  missingBlocks: number;
+  blocksWithSourceRef: number;
+  missingSourceRefs: number;
+  fieldsChecked: number;
+  untraceableFields: number;
+  contradictions: number;
+  qualityClaimsConsistent: boolean;
+  distinctSourceNotes: number;
+  distinctFactStatements: number;
+  passed: boolean;
+}
+
+function normalizedText(text: string): string {
+  return collapseWhitespace(text).toLowerCase();
+}
+
+/**
+ * Independently cross-check a rendered retrospective against source notes.
+ * This does not trust the retrospective's own quality line.
+ */
+export function auditRetrospective(
+  input: RetrospectiveAuditInput,
+): RetrospectiveAuditReport {
+  const secrets = input.secretValues ?? [];
+  const text = input.text.replaceAll("\r\n", "\n");
+  const lines = text.split("\n");
+  const codes = new Set(
+    input.entries.map((entry) => codeOf(entry)).filter((code) => code !== ""),
+  );
+  const blocks = new Map<string, string[]>();
+  let current: string | null = null;
+  for (const line of lines) {
+    const match = /^###\s+(.+?)\s+—/.exec(line.trim());
+    if (match) {
+      const code = (match[1] ?? "").trim();
+      current = codes.has(code) ? code : null;
+      if (current !== null) blocks.set(current, [line]);
+      continue;
+    }
+    if (/^#{2,3}\s+/.test(line.trim())) {
+      current = null;
+      continue;
+    }
+    if (current !== null) blocks.get(current)?.push(line);
+  }
+  let blocksWithSourceRef = 0;
+  let fieldsChecked = 0;
+  let untraceable = 0;
+  let contradictions = 0;
+  const labels: Record<string, {key: NoteSectionKey; limit: number}> = {
+    "confirmed facts": {key: "facts", limit: 500},
+    "ruled out": {key: "ruledOut", limit: 500},
+    "current hypothesis": {key: "hypothesis", limit: 400},
+    "next concrete step": {key: "nextStep", limit: 400},
+  };
+  for (const [code, blockLines] of blocks) {
+    if (
+      blockLines.some((line) =>
+        line.trim().startsWith(`- source: \`notes/${code}.md\``)
+      )
+    ) {
+      blocksWithSourceRef += 1;
+    }
+    const parsed = parseNoteSections(input.notes.get(code) ?? "");
+    for (const line of blockLines) {
+      const match = /^-\s+(confirmed facts|ruled out|current hypothesis|next concrete step):\s*(.+)$/.exec(
+        line.trim(),
+      );
+      if (!match) continue;
+      const field = labels[match[1] ?? ""];
+      if (!field) continue;
+      fieldsChecked += 1;
+      const rendered = (match[2] ?? "").replace(/…$/, "").trim();
+      const source = parseNoteSections(input.notes.get(code) ?? "");
+      const expectedSource = clip(redact(source[field.key], secrets), 900);
+      if (!normalizedText(expectedSource).includes(normalizedText(rendered))) {
+        untraceable += 1;
+        contradictions += 1;
+      } else if (parsed.lines[field.key] === undefined) {
+        contradictions += 1;
+      }
+    }
+  }
+  const quality = summaryQuality(input.entries, input.notes);
+  const retention = /summary retention:\s*(\d+)\/(\d+)/.exec(text);
+  const trace = /source-traceable notes:\s*(\d+)\/(\d+)/.exec(text);
+  const qualityClaimsConsistent = Boolean(
+    retention &&
+      Number(retention[1]) === quality.structured &&
+      Number(retention[2]) === quality.total &&
+      trace &&
+      Number(trace[1]) === quality.sourceTraceable &&
+      Number(trace[2]) === quality.structured,
+  );
+  const missingBlocks = Array.from(codes).filter((code) => !blocks.has(code)).length;
+  const missingSourceRefs = blocks.size - blocksWithSourceRef;
+  const schemaPresent = text.includes(RETROSPECTIVE_SCHEMA);
+  const driverVersionPresent = text.includes(HOSTED_DRIVER_VERSION);
+  const distinctSourceNotes = new Set(
+    Array.from(codes).filter((code) => {
+      const parsed = parseNoteSections(input.notes.get(code) ?? "");
+      return Boolean(parsed.facts || parsed.ruledOut || parsed.hypothesis || parsed.nextStep);
+    }),
+  ).size;
+  return {
+    schemaPresent,
+    driverVersionPresent,
+    expectedBlocks: codes.size,
+    presentBlocks: blocks.size,
+    missingBlocks,
+    blocksWithSourceRef,
+    missingSourceRefs,
+    fieldsChecked,
+    untraceableFields: untraceable,
+    contradictions,
+    qualityClaimsConsistent,
+    distinctSourceNotes,
+    distinctFactStatements: quality.distinctFactStatements,
+    passed:
+      schemaPresent &&
+      driverVersionPresent &&
+      missingBlocks === 0 &&
+      missingSourceRefs === 0 &&
+      untraceable === 0 &&
+      contradictions === 0 &&
+      qualityClaimsConsistent,
+  };
+}

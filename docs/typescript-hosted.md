@@ -53,7 +53,7 @@ Hosted 镜像是一个独立的 TypeScript 程序，不 import 主仓 `harness`�
 - 可行动下一步数量与去重事实陈述数量；
 - 红线：摘要不能复制 flag/凭据/提交结果，不能把未验证 claim 当事实；原始 flags/裁决仍以平台为准，独立审计需回到平台记录或原始文件。
 
-`tests/hosted/blackboard.test.mts` 断言上述字段、来源路径、脱敏和边界；`src/harness/hosted/blackboard.mts` 的 `summaryQuality()` 提供同一口径的纯函数。主仓历史运行记录仍以 `result.json` / trace / World 为原始档案，离线审计由 `harness/integrity` 与 `harness/offline` 独立完成。
+`tests/hosted/blackboard.test.mts` 断言上述字段、来源路径、脱敏和边界；`src/harness/hosted/blackboard.mts` 的 `summaryQuality()` 提供同一口径的纯函数，`auditRetrospective()` 则独立解析已生成的 retrospective，与源笔记逐字段核对 schema/version、块完整性、来源引用、字段可追溯性、矛盾数和自报质量数字是否一致，不依赖 driver 自报。主仓历史运行记录仍以 `result.json` / trace / World 为原始档案，离线审计由 `harness/integrity` 与 `harness/offline` 独立完成。
 
 ## 构建与验证
 
