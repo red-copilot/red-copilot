@@ -95,7 +95,9 @@ export function initialPrompt(env: NodeJS.ProcessEnv = process.env): string {
     `- knowledge: ${knowledgeDir(env)} (read-only methodology & category playbooks; ` +
       "inspect README.md on demand, do not dump all files)",
     `- playbooks: ${playbookDir(env)} (per-direction strategy cards; one is inlined below)`,
-    "- The model endpoint is already configured; do not reconfigure it.",
+    "- The model endpoint is already configured through the driver's local credential " +
+      "proxy; do not reconfigure it. Real model keys live in root-only state and are " +
+      "not present in your environment.",
     "",
     "## Driver-managed hierarchy and shared blackboard",
     "The driver runs up to three main workers (a squad), each owns exactly one " +

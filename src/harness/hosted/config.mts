@@ -95,9 +95,8 @@ export function createLogger(
     process.stdout.write(line + "\n");
   },
 ): Logger {
-  const secrets = commanderSecrets(env);
   return (message: string) => {
-    sink(`[arena] ${redact(message, secrets)}`);
+    sink(`[arena] ${redact(message, commanderSecrets(env))}`);
   };
 }
 

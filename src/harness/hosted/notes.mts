@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   constants,
   fstatSync,
@@ -150,12 +151,13 @@ export function publishNote(name: string, text: string, env: NodeJS.ProcessEnv):
     try {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
         constants.O_NOFOLLOW;
-      const descriptor = openSync(temporaryPath, flags, 0o600);
+      const descriptor = openSync(temporaryPath, flags, 0o664);
       try {
         writeFileSync(descriptor, text, {encoding: "utf8"});
       } finally {
         closeSync(descriptor);
       }
+      chmodSync(temporaryPath, 0o664);
       renameSync(temporaryPath, procPath(directory, name));
     } finally {
       try {

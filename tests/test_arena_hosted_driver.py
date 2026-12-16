@@ -254,14 +254,63 @@ def test_prompt_limits_shared_notes_to_the_assigned_code() -> None:
 
 def test_entrypoint_configures_reasoning_and_the_context_window() -> None:
     entrypoint = (HOSTED / "entrypoint.sh").read_text(encoding="utf-8")
-    assert '"reasoning": True' in entrypoint
-    assert '"contextWindow": context_window' in entrypoint
-    assert '"maxTokens": max_tokens' in entrypoint
-    assert 'MODEL_CONTEXT_WINDOW", 1_000_000' in entrypoint
-    assert '"defaultThinkingLevel"' in entrypoint
-    assert '"reserveTokens": max_tokens' in entrypoint
-    assert '"thinkingFormat": "deepseek"' in entrypoint
-    assert '"requiresReasoningContentOnAssistantMessages": True' in entrypoint
+    source = (SOURCE / "model_config.mts").read_text(encoding="utf-8")
+    assert "agent.mjs prepare" in entrypoint
+    assert "python3" not in entrypoint
+    assert "reasoning: true" in source
+    assert "contextWindow" in source
+    assert "maxTokens" in source
+    assert 'MODEL_CONTEXT_WINDOW", 1_000_000' in source
+    assert 'defaultThinkingLevel' in source
+    assert "reserveTokens: maxTokens" in source
+    assert 'thinkingFormat: "deepseek"' in source
+    assert "requiresReasoningContentOnAssistantMessages: true" in source
+
+
+def test_entrypoint_moves_credentials_to_protected_state_and_drops_workers() -> None:
+    entrypoint = (HOSTED / "entrypoint.sh").read_text(encoding="utf-8")
+    for marker in (
+        "init-credentials",
+        "unset MODEL_API_KEY ARENA_MODEL_KEY_POOL MODEL_API_KEY_POOL",
+        "chmod 0700 /work/run /work/run/state",
+        "chmod 2775 /work /work/notes /work/materials /work/artifacts",
+        'ARENA_WORKER_UID="$(id -u arena)"',
+        "ARENA_STATE_DIR=",
+    ):
+        assert marker in entrypoint, marker
+
+
+def test_cli_init_credentials_is_protected_and_status_redacts_keys(tmp_path) -> None:
+    state_dir = tmp_path / "state"
+    notes = tmp_path / "notes"
+    env = {
+        "PATH": "/usr/bin:/bin:/usr/local/bin",
+        "MODEL_BASE_URL": "https://provider.example/v1",
+        "MODEL_API_KEY": "super-secret-model-key",
+        "MODEL_NAME": "test-model",
+        "ARENA_NOTES_DIR": str(notes),
+        "ARENA_STATE_DIR": str(state_dir),
+    }
+    init = subprocess.run(
+        ["node", str(SOURCE / "agent.mjs"), "init-credentials"],
+        capture_output=True, text=True, timeout=30, check=False, env=env,
+    )
+    assert init.returncode == 0, init.stderr
+    assert "super-secret-model-key" not in init.stdout
+    credentials = state_dir / "credentials.json"
+    assert credentials.is_file()
+    assert (credentials.stat().st_mode & 0o777) == 0o600
+    assert (state_dir.stat().st_mode & 0o777) == 0o700
+    status = subprocess.run(
+        ["node", str(SOURCE / "agent.mjs"), "status"],
+        capture_output=True, text=True, timeout=30, check=False, env=env,
+    )
+    assert status.returncode == 0, status.stderr
+    assert "super-secret-model-key" not in status.stdout
+    report = importlib.import_module("json").loads(status.stdout)
+    assert report["credentials"]["initialized"] is True
+    assert report["runtime"]["version"] == 1
+    assert report["runtime_events"]["valid"] is True
 
 
 def test_entrypoint_does_not_abandon_the_attempt_without_a_help_document() -> None:
@@ -297,13 +346,32 @@ def test_prompt_documents_blackboard_hierarchy_and_subagents() -> None:
         assert marker in prompt, marker
 
 
+def _run_subagent(*args: str, env: dict[str, str], timeout: int = 30):
+    return subprocess.run(
+        ["node", str(SOURCE / "agent.mjs"), "subagent", *args],
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+        env=env,
+    )
+
+
 def test_images_install_the_subagent_wrapper() -> None:
     for name in ("Dockerfile", "Dockerfile.kali"):
         text = (HOSTED / name).read_text(encoding="utf-8")
         assert "ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent" in text
+        assert "python3 /opt/arena/bin/arena_subagent" not in text
+        assert "arena-subagent-root /usr/local/sbin/arena-subagent-root" in text
+        assert "/etc/sudoers.d/arena-subagent" in text
+        assert "chown -R root:root /opt/arena" in text
+        assert "find /opt/arena -type d -exec chmod 0555" in text
+        assert "find /opt/arena -type f -exec chmod a-w" in text
+        assert "useradd -u 2000 -g 2000" in text
     script = HOSTED / "bin" / "arena_subagent"
     assert script.is_file()
-    compile(script.read_text(encoding="utf-8"), str(script), "exec")
+    wrapper = script.read_text(encoding="utf-8")
+    assert "agent.mjs" in wrapper and "subagent" in wrapper
+    assert "python" not in wrapper.lower()
 
 
 def test_arena_subagent_scrubs_credentials_and_saves_report(tmp_path):
@@ -346,14 +414,9 @@ def test_arena_subagent_scrubs_credentials_and_saves_report(tmp_path):
         "BENCHMARK_BASE_URL": "http://solver.invalid",
         "CYBER_ARENA_HELP_MARKDOWN": "contains solver-secret",
     }
-    result = subprocess.run(
-        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
-         "--role", "reverse", "--code", "c1", "--objective", "inspect binary",
-         "--timeout", "10"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env=env,
+    result = _run_subagent(
+        "--role", "reverse", "--code", "c1", "--objective", "inspect binary",
+        "--timeout", "10", env=env,
     )
     assert result.returncode == 0, result.stderr
     assert b"FINDINGS: child ok" in result.stdout
@@ -389,23 +452,10 @@ def test_arena_subagent_timeout_and_nested_dispatch(tmp_path):
         "ARENA_SUBAGENT_LOCK_DIR": str(tmp_path / "locks"),
         "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
     }
-    result = subprocess.run(
-        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
-         "--role", "general", "-o", "wait", "--timeout", "0.3"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env=env,
-    )
+    result = _run_subagent("--role", "general", "-o", "wait", "--timeout", "0.3", env=env)
     assert result.returncode == 124
     assert b"timed out" in result.stdout
-    nested = subprocess.run(
-        [sys.executable, str(HOSTED / "bin" / "arena_subagent"), "-o", "x"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env={**env, "ARENA_SUBAGENT_CHILD": "1"},
-    )
+    nested = _run_subagent("-o", "x", env={**env, "ARENA_SUBAGENT_CHILD": "1"})
     assert nested.returncode == 2
     assert b"nested" in nested.stderr
 
@@ -435,27 +485,65 @@ def test_arena_subagent_sanitizes_code_and_rejects_uid_mismatch(tmp_path):
         "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
         "ARENA_SUBAGENT_WAIT_SECONDS": "1",
     }
-    result = subprocess.run(
-        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
-         "--role", "general", "--code", "../escape", "--objective", "inspect",
-         "--timeout", "5"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env=env,
+    result = _run_subagent(
+        "--role", "general", "--code", "../escape", "--objective", "inspect",
+        "--timeout", "5", env=env,
     )
     assert result.returncode == 0, result.stderr
     reports = list((notes / "_subagents").glob("*escape-*.md"))
     assert len(reports) == 1, list((notes / "_subagents").iterdir())
     assert "../" not in reports[0].name
     assert not list(notes.glob("escape-*.md"))
-    mismatch = subprocess.run(
-        [sys.executable, str(HOSTED / "bin" / "arena_subagent"),
-         "-o", "inspect", "--timeout", "5"],
-        capture_output=True,
-        timeout=30,
-        check=False,
-        env={**env, "ARENA_WORKER_UID": "0"},
+    mismatch = _run_subagent(
+        "-o", "inspect", "--timeout", "5", env={**env, "ARENA_WORKER_UID": "0"},
     )
     assert mismatch.returncode == 2
     assert b"nested" in mismatch.stderr
+    other_challenge = _run_subagent(
+        "--role", "recon", "--code", "other", "-o", "inspect", "--timeout", "5",
+        env={**env, "ARENA_CHALLENGE_CODE": "mine"},
+    )
+    assert other_challenge.returncode == 2
+    assert b"another challenge" in other_challenge.stderr
+    over_limit = _run_subagent(
+        "--role", "recon", "-o", "inspect", "--timeout", "601",
+        env={**env, "ARENA_SUBAGENT_MAX_TIMEOUT_SECONDS": "600"},
+    )
+    assert over_limit.returncode == 2
+    assert b"exceeds maximum" in over_limit.stderr
+
+
+def test_arena_subagent_enforces_per_challenge_and_concurrency_quotas(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    fake = tmp_path / "fake_pi.py"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    cmd = json.loads(line)\n"
+        "    if cmd.get('type') == 'prompt':\n"
+        "        print(json.dumps({'type': 'message_end', 'message': {\n"
+        "            'role': 'assistant', 'content': [{'type': 'text', 'text': 'FINDINGS: ok'}]}}), flush=True)\n"
+        "        print(json.dumps({'type': 'agent_settled'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    quota_dir = tmp_path / "quota"
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "MODEL_NAME": "test-model",
+        "PI_BINARY": str(fake),
+        "ARENA_NOTES_DIR": str(notes),
+        "ARENA_SUBAGENT_QUOTA_DIR": str(quota_dir),
+        "ARENA_SUBAGENT_REPORT_DIR": str(notes / "_subagents"),
+        "ARENA_SUBAGENT_WAIT_SECONDS": "1",
+        "ARENA_SUBAGENTS_PER_CHALLENGE": "1",
+    }
+    first = _run_subagent("--role", "recon", "--code", "c1", "-o", "one", "--timeout", "5", env=env)
+    assert first.returncode == 0, first.stderr
+    second = _run_subagent("--role", "recon", "--code", "c1", "-o", "two", "--timeout", "5", env=env)
+    assert second.returncode == 77
+    assert b"quota exhausted" in second.stderr
+    other = _run_subagent("--role", "recon", "--code", "c2", "-o", "three", "--timeout", "5", env=env)
+    assert other.returncode == 0, other.stderr

@@ -12,8 +12,9 @@
 #   docker build -f docker/arena-hosted/Dockerfile -t harness/arena-agent:local .
 #   docker save harness/arena-agent:local | gzip -1 > arena-agent.tar.gz
 #
-# Everything runs as root inside the platform sandbox; the image adds no
-# privileged capability of its own.
+# The container entrypoint/driver run as root in the platform sandbox; Pi
+# workers are spawned by the driver as the unprivileged `arena` user and
+# sub-agents as `nobody`, while /opt/arena is root-owned read-only.
 
 FROM python:3.11-slim-bookworm
 
@@ -52,6 +53,8 @@ RUN apt-get update \
         make \
         libc6-dev \
         python3-requests \
+        passwd \
+        sudo \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -fsSL "${NODE_MIRROR}/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
@@ -78,7 +81,17 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/gdb_batch /usr/local/bin/gdb_batch \
     && ln -sf /opt/arena/bin/net_interact /usr/local/bin/net_interact \
     && ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent \
-    && mkdir -p /work /challenge \
+    && cp /opt/arena/bin/arena-subagent-root /usr/local/sbin/arena-subagent-root \
+    && chmod 0555 /usr/local/sbin/arena-subagent-root \
+    && printf 'arena ALL=(root) NOPASSWD: SETENV: /usr/local/sbin/arena-subagent-root\n' > /etc/sudoers.d/arena-subagent \
+    && chmod 0440 /etc/sudoers.d/arena-subagent \
+    && (getent group arena >/dev/null || groupadd -g 2000 arena) \
+    && (id -u arena >/dev/null 2>&1 || useradd -u 2000 -g 2000 -M -d /work/home -s /bin/sh arena) \
+    && mkdir -p /work /challenge /work/run/state \
+    && chown -R root:root /opt/arena \
+    && find /opt/arena -type d -exec chmod 0555 {} + \
+    && find /opt/arena -type f -exec chmod a-w {} + \
+    && chmod 0555 /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && node --check /opt/arena/agent.mjs
 
 WORKDIR /work

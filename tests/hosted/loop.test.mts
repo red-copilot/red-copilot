@@ -6,6 +6,12 @@ import {createLogger} from "../../src/harness/hosted/config.mts";
 import type {DriverConfig} from "../../src/harness/hosted/config.mts";
 import {main} from "../../src/harness/hosted/driver.mts";
 import type {DriverOptions} from "../../src/harness/hosted/driver.mts";
+import {readModelMarker, writeModelMarker} from "../../src/harness/hosted/model_proxy.mts";
+import {
+  loadRuntimeState,
+  recordBudget,
+  verifyRuntimeEvents,
+} from "../../src/harness/hosted/runtime_state.mts";
 import {codeOf, Solver, SolverError} from "../../src/harness/hosted/solver.mts";
 import type {SolverLike} from "../../src/harness/hosted/solver.mts";
 import {PiRpc} from "../../src/harness/hosted/worker.mts";
@@ -965,4 +971,48 @@ test("commander receives prior retrospective even when note slots are full", asy
   });
   assert.equal(result.code, 0);
   assert.ok(prompts.some((prompt) => prompt.includes("PRIOR_MARKER")));
+});
+
+
+test("driver consumes structured model markers and persists key-rotation budget", async (t) => {
+  const tmp = tempDir(t);
+  const env = {ARENA_NOTES_DIR: join(tmp, "notes")};
+  writeModelMarker(env, {
+    id: "evt-1",
+    ts: new Date().toISOString(),
+    kind: "quota",
+    action: "rotated",
+    status: 402,
+    generation: 2,
+  });
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 1,
+    env: {ARENA_PARALLEL: "1"},
+  });
+  assert.equal(result.code, 0);
+  const state = loadRuntimeState(env);
+  assert.equal(state.global.key_rotation, 1);
+  assert.equal(readModelMarker(env).pending, false);
+  assert.equal(verifyRuntimeEvents(env).valid, true);
+  assert.ok(result.logs.join("\n").includes("model credential event"));
+});
+
+test("persisted task-failure budget prevents retrying an exhausted challenge", async (t) => {
+  const tmp = tempDir(t);
+  const env = {ARENA_NOTES_DIR: join(tmp, "notes")};
+  recordBudget(env, "task_failure", {code: "c1", reason: "earlier failures", delta: 3});
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1"), challenge("c2")],
+    wall: 2,
+    env: {ARENA_PARALLEL: "1", ARENA_POLL_SECONDS: "0.1"},
+  });
+  assert.equal(result.code, 0);
+  const starts = result.calls.filter((call) => call.kind === "start").map((call) => call.detail);
+  assert.ok(!starts.includes("c1"), JSON.stringify(starts));
+  assert.ok(starts.includes("c2"), JSON.stringify(starts));
+  const state = loadRuntimeState(env);
+  assert.equal(state.codes.c1?.task_failure, 3);
 });

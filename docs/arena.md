@@ -127,9 +127,23 @@ Sources live in `docker/arena-hosted/`:
   (`_retrospective.md`), and runs the bounded commander with dispatch advice.
   A worker turn cap triggers rotation; the driver requests
   `POST /challenges/finish` on normal queue exhaustion or at the attempt
-  deadline. The image also installs `arena_subagent` (isolated focused child Pi
-  workers without solver credentials or submission access). See
+  deadline. The image also installs an `arena_subagent` shell wrapper over
+  `agent.mjs subagent` (TypeScript isolated focused child Pi workers without
+  solver credentials or submission access, with per-challenge/per-parent
+  quotas and a sudo-allowed root wrapper that drops children to `nobody`). See
   [typescript-hosted.md](typescript-hosted.md).
+
+Hosted hardening (2026-12-16). `/opt/arena` policies, playbooks, knowledge and
+helper scripts are root-owned read-only (`0555`/`0444` with write bits
+removed); the driver stays root, model credentials are initialized into a
+root-only `0700` state directory as `0600` `credentials.json` and scrubbed from
+the environment, and Pi workers run as the unprivileged `arena` user through a
+loopback OpenAI-compatible proxy that injects the model key. The proxy turns
+upstream auth/quota/rate-limit responses into structured `model-events.jsonl` /
+`model-marker.json` records consumed by the driver (no screen-text regex), and
+`runtime.json` persists separate `pane_restart` / `key_rotation` /
+`task_failure` budgets across driver restarts with a hash-chained
+`runtime-events.jsonl` audit trail.
 - `prompt.md` — the solver protocol (solver API, start-before-submit, close
   environments, duplicate handling, tool discipline, report).
 

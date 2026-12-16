@@ -144,6 +144,8 @@ export interface PiRpcOptions {
   log?: Logger;
   onActivity?: () => void;
   args?: string[];
+  uid?: number;
+  gid?: number;
 }
 
 /** Minimal long-lived ``pi --mode rpc`` client. */
@@ -184,11 +186,20 @@ export class PiRpc implements WorkerAgent {
     const childEnv: NodeJS.ProcessEnv = options.env
       ? {...process.env, ...options.env}
       : process.env;
-    this.child = spawn(command, args.slice(1), {
+    const spawnOptions: {
+      stdio: ["pipe", "pipe", "ignore"];
+      detached: boolean;
+      env: NodeJS.ProcessEnv;
+      uid?: number;
+      gid?: number;
+    } = {
       stdio: ["pipe", "pipe", "ignore"],
       detached: true,
       env: childEnv,
-    });
+    };
+    if (options.uid !== undefined) spawnOptions.uid = options.uid;
+    if (options.gid !== undefined) spawnOptions.gid = options.gid;
+    this.child = spawn(command, args.slice(1), spawnOptions);
     this.exitPromise = new Promise<void>((resolve) => {
       this.exitResolver = resolve;
     });

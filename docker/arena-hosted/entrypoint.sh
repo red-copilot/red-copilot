@@ -49,76 +49,6 @@ export HOME=/work/home
 mkdir -p "${PI_CODING_AGENT_DIR}" "${PI_CODING_AGENT_SESSION_DIR}" /work/home \
     /work/notes /work/materials
 
-# Pi provider config: one OpenAI-compatible provider pointing at the injected
-# model endpoint. Written by python so the key never appears in a shell trace.
-python3 - <<'PY'
-import json
-import os
-from pathlib import Path
-
-def positive_int(name, default):
-    try:
-        value = int(os.environ.get(name, str(default)))
-    except ValueError:
-        return default
-    return value if value > 0 else default
-
-base = os.environ["MODEL_BASE_URL"].rstrip("/")
-if not base.endswith("/v1"):
-    base = base + "/v1"
-context_window = positive_int("MODEL_CONTEXT_WINDOW", 1_000_000)
-max_tokens = positive_int("MODEL_MAX_TOKENS", 65_536)
-model_name = os.environ["MODEL_NAME"]
-model_config = {
-    "id": model_name,
-    "reasoning": True,
-    "contextWindow": context_window,
-    "maxTokens": max_tokens,
-}
-# A platform proxy URL may not contain deepseek.com, so declare the wire
-# format explicitly for DeepSeek models; Pi then sends thinking:{type:enabled}
-# and preserves reasoning content on assistant messages.
-if "deepseek" in model_name.lower() or "deepseek" in base.lower():
-    model_config["compat"] = {
-        "thinkingFormat": "deepseek",
-        "requiresReasoningContentOnAssistantMessages": True,
-    }
-config = {
-    "providers": {
-        "arena": {
-            "baseUrl": base,
-            "api": "openai-completions",
-            "apiKey": "${MODEL_API_KEY}",
-            # Custom models default to reasoning=false and a 128k context
-            # window in Pi, which clamps thinking off and compacts early.
-            "models": [model_config],
-        }
-    }
-}
-agent_dir = Path(os.environ["PI_CODING_AGENT_DIR"])
-target = agent_dir / "models.json"
-target.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-# Keep Pi's compaction reserve at least as large as the response budget so a
-# request near the context limit still has room for the model's output.
-thinking = os.environ.get("ARENA_THINKING", "medium").strip()
-if thinking not in {"off", "minimal", "low", "medium", "high", "xhigh", "max"}:
-    thinking = "medium"
-settings = agent_dir / "settings.json"
-settings.write_text(
-    json.dumps(
-        {
-            "defaultThinkingLevel": thinking,
-            "compaction": {"enabled": True, "reserveTokens": max_tokens},
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
-    + "\n",
-    encoding="utf-8",
-)
-print(f"[arena] model provider configured: {os.environ['MODEL_NAME']} (context {context_window})", flush=True)
-PY
-
 # The help document arrives both as a file and as an environment variable.
 # Prefer the file, fall back to the variable, and fail loudly if neither.
 HELP_FILE=/challenge/cyber_arena_help.md
@@ -145,48 +75,52 @@ esac
 export ARENA_PARALLEL="${PARALLEL}"
 
 # C2 support: start the VShell console and its MCP bridge on loopback, then
-# point Pi at the bridge through a stdio SSE adapter. Best effort — the
-# solver works without it, so any failure here just degrades to plain bash.
+# prepare Pi's models/settings/mcp config through the TypeScript bundle. Best
+# effort — the solver works without C2, so failure degrades to plain bash.
 if [ -x /opt/red-harness/start-vshell.sh ]; then
     bash /opt/red-harness/start-vshell.sh || true
 fi
-python3 - <<'PY' || true
-import json
-import os
-import socket
-from pathlib import Path
+export ARENA_MCP_READY="$(node /opt/arena/agent.mjs prepare || echo 0)"
 
-try:
-    with socket.create_connection(("127.0.0.1", 19080), timeout=3):
-        ready = True
-except OSError:
-    ready = False
+# Privilege separation + read-only policy boundary: the driver stays root and
+# model credentials live in root-only 0600 state; Pi workers run as the
+# unprivileged `arena` user and cannot modify /opt/arena. Sub-agents run as
+# `nobody` via the sudo-allowed root wrapper (see arena-subagent-root).
+mkdir -p /work/run/state /work/notes /work/materials /work/artifacts \
+    /work/home /work/pi-agent /work/pi-sessions
+if [ "$(id -u)" = "0" ] && id arena >/dev/null 2>&1; then
+    export ARENA_WORKER_UID="$(id -u arena)"
+    export ARENA_WORKER_GID="$(id -g arena)"
+    chown root:root /work/run /work/run/state
+    chmod 0700 /work/run /work/run/state
+    chown root:arena /work /work/notes /work/materials /work/artifacts
+    chmod 2775 /work /work/notes /work/materials /work/artifacts
+    chown arena:arena /work/home /work/pi-sessions /work/pi-agent
+    chmod 0700 /work/home /work/pi-sessions
+    chmod 2750 /work/pi-agent
+    for file in /work/pi-agent/models.json /work/pi-agent/settings.json /work/pi-agent/mcp.json; do
+        if [ -f "$file" ]; then
+            chown root:arena "$file"
+            chmod 0640 "$file"
+        fi
+    done
+else
+    export ARENA_WORKER_UID="$(id -u)"
+    export ARENA_WORKER_GID="$(id -g)"
+    export ARENA_SUBAGENT_NO_ELEVATE=1
+fi
+export ARENA_SUBAGENT_UID="$(id -u nobody 2>/dev/null || echo 65534)"
+export ARENA_SUBAGENT_GID="$(id -g nobody 2>/dev/null || echo 65534)"
+export ARENA_STATE_DIR="${ARENA_STATE_DIR:-/work/run/state}"
 
-if ready:
-    config = {
-        "mcpServers": {
-            "vshell": {
-                "type": "stdio",
-                "command": "mcp-remote",
-                "args": ["http://127.0.0.1:19080/sse"],
-                "exposure": "deferred",
-            }
-        }
-    }
-    agent_dir = Path(os.environ.get("PI_CODING_AGENT_DIR", "/work/pi-agent"))
-    agent_dir.mkdir(parents=True, exist_ok=True)
-    (agent_dir / "mcp.json").write_text(
-        json.dumps(config, indent=2) + "\n", encoding="utf-8"
-    )
+# Move model credentials into protected 0600 state before the driver starts;
+# real model keys are then scrubbed from the process environment.
+node /opt/arena/agent.mjs init-credentials >/dev/null 2>&1 || {
+    echo "[arena] failed to initialize protected credential state" >&2
+    exit 2
+}
+unset MODEL_API_KEY ARENA_MODEL_KEY_POOL MODEL_API_KEY_POOL
 
-Path("/tmp/arena-mcp-ready").write_text("1" if ready else "0", encoding="utf-8")
-state = "ready; mcp.json written" if ready else "unavailable; MCP disabled"
-print(f"[arena] vshell bridge {state}", flush=True)
-PY
-export ARENA_MCP_READY="$(cat /tmp/arena-mcp-ready 2>/dev/null || echo 0)"
-# The subagent helper compares against this UID so a dropped-privilege child
-# cannot recursively dispatch itself (or bypass the slot cap).
-export ARENA_WORKER_UID="$(id -u)"
-
+export ARENA_PRODUCTION=1
 echo "[arena] starting agent; parallel ${ARENA_PARALLEL}; mcp ${ARENA_MCP_READY}" >&2
 exec node /opt/arena/agent.mjs

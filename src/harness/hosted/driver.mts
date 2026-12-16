@@ -34,6 +34,25 @@ import {
 import {brief, continuationPrompt, initialPrompt} from "./prompts.mts";
 import type {BriefOptions} from "./prompts.mts";
 import {
+  activeCredential,
+  loadOrCreateCredentials,
+  writeModelConfig,
+} from "./credentials.mts";
+import {
+  consumeModelMarker,
+  startModelProxy,
+} from "./model_proxy.mts";
+import {
+  workerProcessEnv,
+  workerSpawnIdentity,
+} from "./isolation.mts";
+import {
+  loadRuntimeState,
+  recordBudget,
+  resetCodeBudget,
+} from "./runtime_state.mts";
+import type {BudgetKind} from "./runtime_state.mts";
+import {
   codeOf,
   completed,
   correctCount,
@@ -175,7 +194,14 @@ export interface DriverOptions {
 
 /** Drive Pi RPC workers for one Cyber Arena hosted attempt. */
 export async function main(options: DriverOptions = {}): Promise<number> {
-  const env = options.env ?? process.env;
+  const env: NodeJS.ProcessEnv = {...(options.env ?? process.env)};
+  const initialCredentials = loadOrCreateCredentials(env);
+  if (initialCredentials) {
+    const active = activeCredential(initialCredentials);
+    if (!env.MODEL_BASE_URL) env.MODEL_BASE_URL = active.base_url;
+    if (!env.MODEL_API_KEY) env.MODEL_API_KEY = active.api_key;
+    if (!env.MODEL_NAME) env.MODEL_NAME = active.model_name;
+  }
   const config = loadConfig(env, options.config);
   const log = options.log ?? createLogger(env);
   const writeStdout = options.stdout ?? ((text: string) => {
@@ -183,10 +209,33 @@ export async function main(options: DriverOptions = {}): Promise<number> {
   });
   const solver: SolverLike = options.solver ?? new Solver({env, log});
   const makePiArgs = options.piArgs ?? piArgs;
+  const workerIdentity = workerSpawnIdentity(env);
+  const slotChallengeCodes = new Map<number, string>();
+  let modelProxy: Awaited<ReturnType<typeof startModelProxy>> | null = null;
+  if (initialCredentials) {
+    try {
+      modelProxy = await startModelProxy({env, log});
+      writeModelConfig(env, modelProxy.url);
+    } catch (error) {
+      log(`model credential proxy unavailable: ${errorName(error)}`);
+      modelProxy = null;
+    }
+  }
   const makePiRpc = options.piRpc ??
     (async (slot: number, wake: () => void): Promise<PiRpc> => {
       const args = makePiArgs(env);
-      return await PiRpc.launch(slot, {env, log, onActivity: wake, args});
+      const childEnv = workerProcessEnv(env, {
+        challengeCode: slotChallengeCodes.get(slot),
+        slot,
+        proxyUrl: modelProxy?.url,
+      });
+      return await PiRpc.launch(slot, {
+        env: childEnv,
+        log,
+        onActivity: wake,
+        args,
+        ...(workerIdentity ?? {}),
+      });
     });
   const startCommanderCall = options.commanderCallModel ?? callModel;
   const reorder = options.reorderEntries ?? reorderEntriesDefault;
@@ -246,7 +295,46 @@ export async function main(options: DriverOptions = {}): Promise<number> {
   // A slot whose challenge start is in flight; the loop adopts it when done.
   const starting = new Map<number, {entry: Entry; pending: Pending<Entry>}>();
   const used = new Set<string>();
+  const persistedState = loadRuntimeState(env);
   const retries = new Map<string, number>();
+  for (const [code, budget] of Object.entries(persistedState.codes)) {
+    if (budget.task_failure > 0) retries.set(code, budget.task_failure);
+  }
+  const persistedPaneRestarts = new Map<string, number>();
+  for (const [code, budget] of Object.entries(persistedState.codes)) {
+    if (budget.pane_restart > 0) persistedPaneRestarts.set(code, budget.pane_restart);
+  }
+  function recordBudgetEvent(
+    kind: BudgetKind,
+    code: string | undefined,
+    reason: string,
+  ): void {
+    try {
+      recordBudget(env, kind, {code, reason});
+    } catch (error) {
+      log(`runtime budget write failed: ${errorName(error)}`);
+    }
+  }
+  function consumeModelEvents(): void {
+    try {
+      const event = consumeModelMarker(env);
+      if (!event) return;
+      recordBudgetEvent("key_rotation", undefined, `model ${event.kind} (${event.action})`);
+      const active = loadOrCreateCredentials(env);
+      if (active) {
+        const credential = activeCredential(active);
+        env.MODEL_BASE_URL = credential.base_url;
+        env.MODEL_API_KEY = credential.api_key;
+        env.MODEL_NAME = credential.model_name;
+      }
+      log(
+        `model credential event: kind=${event.kind} action=${event.action} ` +
+          `status=${event.status} generation=${event.generation ?? "?"}`,
+      );
+    } catch (error) {
+      log(`model marker read failed: ${errorName(error)}`);
+    }
+  }
   // How many times a challenge was actually given to a worker. The queue
   // orders never-tried challenges ahead of any retried one so a rotated
   // priority tier cannot starve the rest of the set.
@@ -466,9 +554,11 @@ export async function main(options: DriverOptions = {}): Promise<number> {
   function startCommander(now: number): void {
     if (!config.commanderEnabled || commanderExpired || now >= deadline) return;
     if (commanderFuture !== null || entries.length === 0) return;
-    const base = (env.MODEL_BASE_URL ?? "").trim();
-    const key = (env.MODEL_API_KEY ?? "").trim();
-    const model = (env.MODEL_NAME ?? "").trim();
+    const credentialState = loadOrCreateCredentials(env);
+    const credential = credentialState ? activeCredential(credentialState) : null;
+    const base = (credential?.base_url ?? env.MODEL_BASE_URL ?? "").trim();
+    const key = (credential?.api_key ?? env.MODEL_API_KEY ?? "").trim();
+    const model = (credential?.model_name ?? env.MODEL_NAME ?? "").trim();
     if (!(base && key && model)) {
       if (!commanderUnavailableLogged) {
         log("commander disabled: MODEL_BASE_URL/MODEL_API_KEY/MODEL_NAME missing");
@@ -633,6 +723,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
     used.delete(code);
     startRetryAt.set(code, monotonicSeconds() + config.startRetrySeconds);
     retries.set(code, (retries.get(code) ?? 0) + 1);
+    recordBudgetEvent("task_failure", code, `worker launch failed: ${reason}`);
     // Start succeeded, so close before a retry can start this code again.
     void control.submit(() => solver.close(code)).catch(() => undefined);
     if ((retries.get(code) ?? 0) < config.maxRetries) {
@@ -664,6 +755,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         } else {
           const count = (retries.get(code) ?? 0) + 1;
           retries.set(code, count);
+          recordBudgetEvent("task_failure", code, `challenge start failed: ${errorName(error)}`);
           if (count < config.maxRetries) {
             queue.push(entry);
             queue.splice(0, queue.length, ...queueOrder(queue, {attempts}));
@@ -681,6 +773,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         continue;
       }
       let agent: PiRpc | null = null;
+      slotChallengeCodes.set(slot, code);
       try {
         agent = await makePiRpc(slot, () => waker.wake());
         agent.send(steeringModeCommand());
@@ -691,7 +784,12 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         retryWorkerLaunch(slot, entry, errorName(error));
         continue;
       }
-      workers.set(slot, new Worker(slot, entry, agent));
+      const created = new Worker(slot, entry, agent);
+      const persistedRestarts = persistedPaneRestarts.get(code) ?? 0;
+      if (persistedRestarts > 0) {
+        created.sessionRestarts = Math.min(persistedRestarts, config.maxSessionRestarts);
+      }
+      workers.set(slot, created);
       attempts.set(code, (attempts.get(code) ?? 0) + 1);
       ran = true;
       log(`worker ${slot} -> ${code}`);
@@ -725,6 +823,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
     const worker = workers.get(slot);
     if (!worker) throw new Error(`worker ${slot} not found`);
     workers.delete(slot);
+    slotChallengeCodes.delete(slot);
     await worker.agent.close();
     return worker;
   }
@@ -740,6 +839,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
       // note the worker just wrote.
       await worker.agent.close();
       let agent: PiRpc | null = null;
+      slotChallengeCodes.set(worker.slot, worker.code);
       try {
         agent = await makePiRpc(worker.slot, () => waker.wake());
         agent.send(steeringModeCommand());
@@ -748,6 +848,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         if (agent !== null) await agent.close();
         if (!isSystemError(error)) throw error;
         log(`worker ${worker.slot} restart failed: ${errorName(error)}`);
+        recordBudgetEvent("task_failure", worker.code, "session restart launch failed");
         const done = await stopWorker(worker.slot);
         void control.submit(() => solver.close(done.code)).catch(() => undefined);
         // A Pi session restart failure is infrastructure recovery, not
@@ -758,6 +859,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
       }
       worker.resetSession(agent);
       worker.sessionRestarts += 1;
+      recordBudgetEvent("pane_restart", worker.code, "session restart handoff");
       refreshBlackboard();
       refreshRetrospective();
       log(
@@ -823,6 +925,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         break;
       }
       await settleStarts();
+      consumeModelEvents();
       applyCommanderPlan();
       if (commanderFuture === null) {
         for (const slot of Array.from(commanderWaitingSlots).sort((a, b) => a - b)) {
@@ -900,6 +1003,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
             } catch (error) {
               if (!isSystemError(error)) throw error;
               log(`worker ${slot} continuation failed: ${errorName(error)}`);
+              recordBudgetEvent("pane_restart", worker.code, "continuation prompt failed");
               const done = await stopWorker(slot);
               void control.submit(() => solver.close(done.code)).catch(() => undefined);
               requeue(done, {front: true, failed: true});
@@ -931,6 +1035,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
             `worker ${slot} silent for ${Math.trunc(silent)}s; restarting a ` +
               "worker that is holding its slot without progress",
           );
+          recordBudgetEvent("pane_restart", worker.code, "worker stalled");
           const done = await stopWorker(slot);
           void control.submit(() => solver.close(done.code)).catch(() => undefined);
           requeue(done);
@@ -952,6 +1057,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         if (!worker) continue;
         if (worker.pending !== null || worker.agent.poll() === null) continue;
         log(`worker ${slot} exited on its own`);
+        recordBudgetEvent("pane_restart", worker.code, "worker process exited");
         const done = await stopWorker(slot);
         requeue(done, {front: true, failed: true});
         spawn(slot);
@@ -1030,6 +1136,11 @@ export async function main(options: DriverOptions = {}): Promise<number> {
             worker.lastProgressTurn = worker.turns;
             // New progress earns a fresh session-restart allowance.
             worker.sessionRestarts = 0;
+            try {
+              resetCodeBudget(env, worker.code, "pane_restart", "new flag progress");
+            } catch (error) {
+              log(`runtime budget reset failed: ${errorName(error)}`);
+            }
             log(
               `worker ${slot} progress ${worker.code}: ` +
                 `${correct}/${flagTotal(entry)}`,
@@ -1063,6 +1174,14 @@ export async function main(options: DriverOptions = {}): Promise<number> {
     await control.idle();
     pollAbort?.abort();
     (commanderAbort as AbortController | null)?.abort();
+    consumeModelEvents();
+    if (modelProxy) {
+      try {
+        await modelProxy.close();
+      } catch {
+        // Proxy cleanup must never mask a driver fault.
+      }
+    }
     refreshBlackboard();
     refreshRetrospective();
     // Cleanup must never issue an irreversible finish after a driver fault.
