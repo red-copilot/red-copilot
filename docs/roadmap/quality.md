@@ -330,3 +330,26 @@ Wave 3 continued the migration toward the ≥90% target:
   lines (78.71% TypeScript; up from 53.29% at review start and 72.01% after wave 2). The remaining
   gap to 90% is dominated by `benchmark.py`, Pydantic contract modules and the Python compatibility
   shells for async callbacks.
+
+### QA-04 follow-up · 2026-12-16 (TypeScript production target reached: 91.28%)
+
+A final migration wave reduced Python production source from 8,339 to 3,076 lines while
+expanding the TypeScript engines to 172 files / 32,211 lines:
+- benchmark engine extended (`benchmark.py` 2,499 -> 591; runner/sweep/evaluation/submission ops).
+- core/runtime/world metadata and checkpoint validation moved to TS, Python adapters consolidated
+  (`core.py` 359 -> 91, `runtime.py` 483 -> 123, `world_engine.py` 145 -> 32, world package
+  -> ~181).
+- orchestration shells compacted (`pi_container.py` 490 -> 175, `orchestrator.py` 321 -> 133,
+  `solver_loop.py` 318 -> 85, `cli.py` 400 -> 109, `gateway.py` 291 -> 112).
+- remaining adapters and contracts consolidated (`agent.py`, `agent_workspace.py`, `audit.py`,
+  `models.py`, `secureio.py`, `ts_runtime.py`, etc.; preflight fact collection and checkpoint
+  validation extended in TS).
+- Hosted retrospective quality follow-up: provenance line refs, schema/driver version,
+  `summaryQuality()` acceptance counters and independent `auditRetrospective()` cross-check
+  added and pushed on main.
+- Final verification: `npm run check` 497 tests (482 pass, 15 namespace skips);
+  `npm run test:coverage` 97.71% lines / 91.82% branches / 97.42% funcs; full Python pytest
+  781 passed / 85.24%; ruff and mypy gates clean; extracted offline package check still passes.
+- Production `src/harness` is now 172 TS files / 32,211 lines vs 43 Python files / 3,076 lines
+  (**91.28% TypeScript**). CI workflow fix remains local on `ci/typescript-verify` because the
+  PAT lacks `workflow` write scope.
