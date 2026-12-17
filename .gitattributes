@@ -1,0 +1,4 @@
+# TypeScript build outputs stay tracked for runtime and offline execution, but
+# they are generated from the .mts sources and must not inflate GitHub language stats.
+src/harness/**/*.mjs linguist-generated=true
+examples/offline-ctf/agent.mjs linguist-generated=true
