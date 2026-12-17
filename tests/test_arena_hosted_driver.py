@@ -286,7 +286,7 @@ def test_entrypoint_moves_credentials_to_protected_state_and_drops_workers() -> 
         "chmod 0700 /work/run /work/run/state",
         "chmod 2775 /work /work/materials /work/artifacts",
         "chmod 3775 /work/notes",
-        "chmod 0750 /work/pi-agent",
+        "chmod 3770 /work/pi-agent",
         'ARENA_WORKER_UID="$(id -u arena)"',
         "ARENA_STATE_DIR=",
     ):

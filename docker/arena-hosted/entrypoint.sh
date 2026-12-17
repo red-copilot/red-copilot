@@ -106,9 +106,10 @@ if [ "$(id -u)" = "0" ] && id arena >/dev/null 2>&1; then
     chmod 3775 /work/notes
     chown arena:arena /work/home /work/pi-sessions
     chmod 0700 /work/home /work/pi-sessions
-    # Config dir stays root-owned; workers only read models/settings/mcp.
+    # Config dir stays root-owned; sticky + group write lets Pi create its
+    # lock/cache files as arena while protecting root-owned models/settings/mcp.
     chown root:arena /work/pi-agent
-    chmod 0750 /work/pi-agent
+    chmod 3770 /work/pi-agent
     for file in /work/pi-agent/models.json /work/pi-agent/settings.json /work/pi-agent/mcp.json; do
         if [ -f "$file" ]; then
             chown root:arena "$file"
