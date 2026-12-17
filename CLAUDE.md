@@ -106,10 +106,6 @@ The former `kernel/` shadow ledger and `ledger.py` were deleted by ADR 0003; do 
 them. `src/harness/typescript-sources.json` tracks every `.mts` source and bundled `.mjs` engine,
 and `tests/test_typescript_contract.py` verifies the manifest and git tracking.
 
-`src/spike_swarm/` and `spike/` are a deliberately disconnected experiment: they import nothing
-from `harness`, are unreachable from the CLI, and are not wired into CI. Do not couple them to
-the production package.
-
 ### Enforced boundaries
 
 `tests/test_architecture.py` parses imports without executing modules and enforces:

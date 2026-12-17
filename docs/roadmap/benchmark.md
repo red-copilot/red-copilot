@@ -67,8 +67,8 @@ The historical constraints, measured against the tree on 2026-10-17, were: the c
 `opencode-go` and `openai`, neither of which is on the allowlist and neither of which has an
 env-driven endpoint (only `env_passthrough` for the key); `harness run`/`harness tsec` drive the
 container from outside, so "starts solving on launch" needs an in-image entrypoint that owns the
-loop; the Pi container asks for 4 CPU and 8 GB, and `src/spike_swarm` defaults to three concurrent
-challenges with three solvers each, which does not fit one 8 vCPU / 16 GB submission; the
+loop; the Pi container asks for 4 CPU and 8 GB, and the removed standalone spike defaulted to
+three concurrent challenges with three solvers each, which did not fit one 8 vCPU / 16 GB submission; the
 `--seed-notes-from` continuity channel must not ship inside an uploaded image. The image side is
 already inside the limit: 2,983,477,199 bytes on disk, 766,589,952 bytes as `docker save` output
 (763,061,574 gzipped). Decision needed before implementation: what exactly the uploaded artifact

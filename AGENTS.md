@@ -7,10 +7,7 @@
 append-only core spine: log, effect admission, evidence/verdict, stop law, loop, read model). Top-level
 modules include `cli.py`, `orchestrator.py`, `agent.py`,
 `solver_loop.py`, and `gateway.py` (the FastAPI host tool/model proxy — there is no
-`harness/api/` package; it was deliberately deleted). `src/spike_swarm/` plus `spike/` are a
-deliberately disconnected, disposable experiment (three challenges × three Pi solvers with a
-shared blackboard); they import nothing from `harness`, are unreachable from the CLI, are not in
-CI, and must not be coupled to the production package. Cognition belongs to the Agent, not the
+`harness/api/` package; it was deliberately deleted). Cognition belongs to the Agent, not the
 Harness: the runtime only keeps deterministic infrastructure and the bounded stop law
 (`solver_policy.py`, `budget.py`, `extract.py`, `progress.py`), all of which must stay testable
 without model credentials. The one scoped exception is the Arena hosted commander
@@ -81,8 +78,6 @@ module:
   domestic-only model upstream (`HARNESS_MODEL_API_KEY`, `--model-upstream`); the adapter
   refuses foreign provider domains. Runs land in `.harness/arena-runs`, handouts in
   `.harness/arena-materials`.
-- `python -m spike_swarm sweep` - the disconnected experiment only; it is not part of
-  `harness` and needs the TSec VPN plus the Kali image. Never wire it into the package or CI.
 
 Prerequisites: Docker for the Pi RPC Agent and Docker verifiers;
 `sudo apt-get install -y bubblewrap` for the verifier sandbox; gVisor only when a run sets

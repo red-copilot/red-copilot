@@ -62,6 +62,9 @@ HISTORICAL_PATH_REFERENCES = frozenset(
         "src/harness/benchmark/runner.py",
         "src/harness/benchmark/tsec_adapter.py",
         "src/harness/benchmark/tsec_client.py",
+        # The disconnected spike experiment was removed from the repository;
+        # the historical hosted architecture notes still name its blackboard.
+        "src/spike_swarm/blackboard.py",
     }
 )
 

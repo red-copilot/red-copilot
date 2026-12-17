@@ -35,7 +35,7 @@ dev = [
 harness = "harness.cli:app"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/harness", "src/spike_swarm"]
+packages = ["src/harness"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
