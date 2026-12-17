@@ -33,6 +33,15 @@ import {
   rejectSymlinkedVerifierPath,
   validateAgentTaskPaths,
 } from "./taskview.mts";
+import {
+  createWorkspace,
+  prepareTaskView,
+  prepareWorkspaceForContainer,
+  seedAttempt,
+  seedSummary,
+  syncWorkspace,
+  validateTaskInputs,
+} from "./fsops.mts";
 import {isRecord} from "./util.mts";
 import type {Fields} from "./util.mts";
 
@@ -213,6 +222,36 @@ export class RpcEngine {
         return planTaskCopy(manifestPairs(data["manifest"]));
       case "validate_copied_file":
         return validateCopiedFile(copiedFileInput(data));
+      case "create_workspace":
+        return createWorkspace(String(data["run_dir"] ?? ""));
+      case "seed_summary":
+        return seedSummary(
+          String(data["workspace"] ?? ""),
+          String(data["previous_run_dir"] ?? ""),
+        );
+      case "seed_attempt":
+        return seedAttempt(
+          String(data["workspace"] ?? ""),
+          String(data["previous_run_dir"] ?? ""),
+        );
+      case "validate_task_inputs":
+        return validateTaskInputs(
+          String(data["task_dir"] ?? ""),
+          String(data["entrypoint"] ?? ""),
+        );
+      case "prepare_task_view":
+        return prepareTaskView(
+          String(data["task_dir"] ?? ""),
+          String(data["run_root"] ?? ""),
+          String(data["entrypoint"] ?? ""),
+        );
+      case "prepare_workspace_for_container":
+        return prepareWorkspaceForContainer(String(data["workspace"] ?? ""));
+      case "sync_workspace":
+        return syncWorkspace(
+          String(data["run_dir"] ?? ""),
+          String(data["workspace"] ?? ""),
+        );
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }

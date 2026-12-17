@@ -11,7 +11,7 @@ import json
 import os
 import subprocess
 import threading  # noqa: E702
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any  # noqa: E702
 
@@ -51,8 +51,10 @@ class RpcClient:
         default: Callable[[Any], Any] | None = None,
         transform: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         engine_error: type[Exception] = EngineError,
+        engine_args: Sequence[str] = (),
     ) -> None:
         self._engine = Path(engine)
+        self._engine_args = tuple(engine_args)
         self._label = label
         self._default = default
         self._transform = transform
@@ -81,7 +83,12 @@ class RpcClient:
         if not self._engine.is_file():
             raise self._engine_error(f"{self._label} engine bundle is missing; run npm run build")  # noqa: E701
         self._process = subprocess.Popen(
-            [node, "--disable-warning=ExperimentalWarning", str(self._engine)],
+            [
+                node,
+                "--disable-warning=ExperimentalWarning",
+                str(self._engine),
+                *self._engine_args,
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,

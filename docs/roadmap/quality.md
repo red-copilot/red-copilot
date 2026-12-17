@@ -378,3 +378,31 @@ physical-line ratio:
   (485 pass, 15 namespace skips); `npm run test:coverage` 97.51% lines /
   91.87% branches / 97.32% funcs; full Python pytest 782 passed / 83.83%;
   ruff and mypy gates clean; metrics/docs/architecture gates pass.
+
+### QA-04 follow-up · 2026-12-17 (Phase 1 I/O adapter migration)
+
+The first safe I/O adapter slice moved runtime host operations into TypeScript
+while preserving Python public APIs and existing durability test seams:
+- `audit.py` 263 -> 228 lines: legacy/core audit dispatch, limits, prefetched
+  entries and secure engine response validation now go through
+  `audit/rpc.mts` over JSON-lines RPC (`audit/cli.mts --rpc`); Python keeps the
+  Pydantic report contract, the `_read` prefetch seam and the fail-closed
+  boundary. `ts_runtime.RpcClient` gained optional `engine_args` for engines
+  that expose an RPC mode beside their CLI.
+- `agent_workspace.py` 263 -> 76 lines: workspace creation, seed reading/writing,
+  manifest hashing, task-view copy/verification, container permission
+  preparation and atomic view sync moved to `agent_workspace/fsops.mts` using
+  no-follow directory traversal and same-directory atomic replace semantics.
+  Python keeps only the thin RPC adapter, constants and warning logging.
+- Progress/World durability writers stay in Python because their tests inject
+  fsync/replace failures at the Python OS boundary; only the non-durability
+  orchestration layers are safe to move without changing that contract.
+- Verification: `npm run check` 516 tests (501 pass / 15 namespace skips);
+  `npm run test:coverage` 95.97% lines / 90.20% branches / 96.93% funcs; full
+  Python pytest 722 passed / 84%; ruff and mypy gates clean; metrics/docs/
+  architecture gates pass.
+- Production `src/harness`: 181 TS files / 35,833 lines (180 `.mts` + Pi `.ts`)
+  vs 43 Python files / 12,315 lines (74.42% physical TypeScript; src Python
+  down 215 lines). Remaining Phase 1 candidates are blocked by explicit Python
+  durability/monkeypatch seams; the next large step is the Phase 2/3 host
+  migration requiring a public-contract decision.

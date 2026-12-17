@@ -7,6 +7,7 @@ import {auditDirectory} from "../integrity/audit.mts";
 import {isRecord} from "./json.mts";
 import {auditLegacy} from "./legacy.mts";
 import type {LegacyAuditOptions, PrefetchedEntry} from "./legacy.mts";
+import {AuditRpcEngine, encodeError} from "./rpc.mts";
 import {defaultLimits} from "./types.mts";
 import type {AuditLimits, AuditReport} from "./types.mts";
 
@@ -176,6 +177,36 @@ export function runCli(args: readonly string[], io: CliIo = DEFAULT_IO): number 
   return writeReport(outcome.report);
 }
 
+function serveRpc(): void {
+  const engine = new AuditRpcEngine();
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    buffer += chunk;
+    let index = buffer.indexOf("\n");
+    while (index !== -1) {
+      const line = buffer.slice(0, index);
+      buffer = buffer.slice(index + 1);
+      index = buffer.indexOf("\n");
+      if (!line.trim()) continue;
+      let id: unknown = null;
+      let response: Record<string, unknown>;
+      try {
+        const request = JSON.parse(line) as Record<string, unknown>;
+        id = request["id"] ?? null;
+        response = {id, ok: true, result: engine.handle(String(request["op"]), request["args"])};
+      } catch (error) {
+        response = {id, ok: false, error: encodeError(error)};
+      }
+      process.stdout.write(JSON.stringify(response) + "\n");
+    }
+  });
+  const shutdown = () => process.exit(0);
+  process.stdin.on("end", shutdown);
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
+
 function isDirectEntry(): boolean {
   const entry = process.argv[1];
   if (entry === undefined) return false;
@@ -183,5 +214,6 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
-  process.exitCode = runCli(process.argv.slice(2));
+  if (process.argv.includes("--rpc")) serveRpc();
+  else process.exitCode = runCli(process.argv.slice(2));
 }

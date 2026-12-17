@@ -2,18 +2,24 @@ import assert from "node:assert/strict";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   ftruncateSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
+  readFileSync,
+  readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import {tmpdir} from "node:os";
-import {join} from "node:path";
+import {basename, join} from "node:path";
 import {test} from "node:test";
+import * as fsops from "../../src/harness/agent_workspace/fsops.mts";
 import * as layout from "../../src/harness/agent_workspace/layout.mts";
 import * as manifest from "../../src/harness/agent_workspace/manifest.mts";
 import {RpcEngine, encodeError} from "../../src/harness/agent_workspace/rpc.mts";
@@ -22,9 +28,26 @@ import * as taskview from "../../src/harness/agent_workspace/taskview.mts";
 import * as util from "../../src/harness/agent_workspace/util.mts";
 import type {Fields} from "../../src/harness/agent_workspace/util.mts";
 
+function makeWritable(path: string): void {
+  try {
+    const info = lstatSync(path);
+    if (info.isDirectory()) {
+      chmodSync(path, 0o700);
+      for (const name of readdirSync(path)) makeWritable(join(path, name));
+    } else if (info.isFile()) {
+      chmodSync(path, 0o600);
+    }
+  } catch {
+    // Best-effort cleanup for read-only task views.
+  }
+}
+
 function temp(t: {after(fn: () => void): void}): string {
   const dir = mkdtempSync(join(tmpdir(), "workspace-ts-"));
-  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  t.after(() => {
+    makeWritable(dir);
+    rmSync(dir, {recursive: true, force: true});
+  });
   return dir;
 }
 
@@ -509,4 +532,166 @@ test("workspace RPC exposes every operation", (t) => {
   const named = new Error("named");
   named.name = "ValueError";
   assert.deepEqual(encodeError(named), {name: "ValueError", message: "named"});
+});
+
+test("workspace fsops create, sync, permissions and error paths", (t) => {
+  const root = temp(t);
+  const runDir = join(root, "run");
+  mkdirSync(runDir);
+  const workspace = fsops.createWorkspace(runDir);
+  assert.equal(workspace, join(runDir, "agent-workspace"));
+  assert.equal((statSync(workspace).mode & 0o777), 0o700);
+  assert.equal((statSync(join(workspace, "notes")).mode & 0o777), 0o700);
+  assert.deepEqual(fsops.prepareWorkspaceForContainer(workspace), [0, 0]);
+  writeFileSync(join(runDir, "world.context.txt"), "facts\n");
+  writeFileSync(join(runDir, "progress.json"), "{}\n");
+  assert.equal(fsops.syncWorkspace(runDir, workspace), null);
+  const rendered = join(workspace, "world.context.txt");
+  assert.equal(readFileSync(rendered, "utf8"), "facts\n");
+  assert.equal((statSync(rendered).mode & 0o777), 0o644);
+  const script = join(workspace, "run.sh");
+  writeFileSync(script, "#!/bin/sh\n");
+  chmodSync(script, 0o711);
+  const link = join(workspace, "notes", "alias.md");
+  symlinkSync("/etc/passwd", link);
+  fsops.prepareWorkspaceForContainer(workspace);
+  assert.equal((statSync(script).mode & 0o777), 0o711);
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  const notDir = join(root, "not-a-dir");
+  writeFileSync(notDir, "x");
+  assert.throws(
+    () => fsops.prepareWorkspaceForContainer(notDir),
+    /agent workspace must be a real directory/,
+  );
+  assert.throws(
+    () => fsops.createWorkspace(join(root, "missing-parent")),
+    /ENOENT/,
+  );
+  assert.equal(fsops.syncWorkspace(join(root, "absent"), workspace), null);
+});
+
+test("workspace fsops seeding preserves summary and bounded notes", (t) => {
+  const root = temp(t);
+  const previous = join(root, "previous");
+  mkdirSync(join(previous, "notes"), {recursive: true});
+  writeFileSync(join(previous, "agent.summary.md"), "summary");
+  writeFileSync(join(previous, "notes", "b.md"), "B");
+  writeFileSync(join(previous, "notes", "a.md"), "A");
+  writeFileSync(join(previous, "notes", "ignored.txt"), "ignored");
+  const workspace = join(root, "next");
+  mkdirSync(workspace);
+  const seeded = fsops.seedAttempt(workspace, previous);
+  assert.equal(seeded.warned, false);
+  assert.deepEqual(
+    seeded.written.map((item) => basename(item)),
+    ["prior-summary.md", "01-a.md", "02-b.md"],
+  );
+  assert.equal(readFileSync(join(workspace, "notes", "prior-summary.md"), "utf8"), "summary");
+
+  const legacy = join(root, "legacy");
+  mkdirSync(join(legacy, "agent-workspace", "notes"), {recursive: true});
+  writeFileSync(join(legacy, "agent-workspace", "agent.summary.md"), "legacy-summary");
+  writeFileSync(join(legacy, "agent-workspace", "notes", "one.md"), "ONE");
+  writeFileSync(
+    join(legacy, "agent-workspace", "notes", "huge.md"),
+    "x".repeat(seed.MAX_PRIOR_NOTE_BYTES + 1),
+  );
+  const workspaceTwo = join(root, "next-two");
+  mkdirSync(workspaceTwo);
+  const legacySeeded = fsops.seedAttempt(workspaceTwo, legacy);
+  assert.equal(legacySeeded.warned, false);
+  assert.deepEqual(
+    legacySeeded.written.map((item) => basename(item)),
+    ["prior-summary.md", "01-one.md"],
+  );
+
+  const notesOnly = join(root, "notes-only");
+  mkdirSync(join(notesOnly, "notes"), {recursive: true});
+  writeFileSync(join(notesOnly, "notes", "one.md"), "ONE");
+  const workspaceThree = join(root, "next-three");
+  mkdirSync(workspaceThree);
+  const warned = fsops.seedAttempt(workspaceThree, notesOnly);
+  assert.equal(warned.warned, true);
+  assert.deepEqual(warned.written.map((item) => basename(item)), ["01-one.md"]);
+
+  const empty = join(root, "empty");
+  mkdirSync(empty);
+  const workspaceFour = join(root, "next-four");
+  mkdirSync(workspaceFour);
+  assert.throws(
+    () => fsops.seedSummary(workspaceFour, empty),
+    /seed notes require an existing summary/,
+  );
+  const missing = fsops.seedAttempt(workspaceFour, join(root, "absent"));
+  assert.equal(missing.warned, true);
+  assert.deepEqual(missing.written, []);
+});
+
+test("workspace fsops task view copies, verifies and rejects drift", (t) => {
+  const root = temp(t);
+  const taskDir = join(root, "task");
+  mkdirSync(join(taskDir, "sub"), {recursive: true});
+  writeFileSync(join(taskDir, "verifier.py"), "print('verify')\n");
+  writeFileSync(join(taskDir, "sub", "data.txt"), "payload\n");
+  const runRoot = join(root, "runs", "run");
+  assert.equal(fsops.validateTaskInputs(taskDir, "verifier.py"), null);
+  const destination = fsops.prepareTaskView(taskDir, runRoot, "verifier.py");
+  assert.equal(destination, join(runRoot, "agent-task-input"));
+  assert.equal(existsSync(join(destination, "verifier.py")), false);
+  assert.equal(readFileSync(join(destination, "sub", "data.txt"), "utf8"), "payload\n");
+  assert.equal((statSync(join(destination, "sub", "data.txt")).mode & 0o777), 0o444);
+  assert.equal((statSync(join(destination, "sub")).mode & 0o777), 0o555);
+  assert.equal(fsops.prepareTaskView(taskDir, runRoot, "verifier.py"), destination);
+
+  makeWritable(join(destination, "sub"));
+  writeFileSync(join(destination, "sub", "data.txt"), "tampered\n");
+  assert.throws(
+    () => fsops.prepareTaskView(taskDir, runRoot, "verifier.py"),
+    /task input view does not match source/,
+  );
+});
+
+test("workspace rpc exposed fsops operations", (t) => {
+  const root = temp(t);
+  const engine = new RpcEngine();
+  const handle = (op: string, args?: unknown): unknown => engine.handle(op, args);
+  const runDir = join(root, "run");
+  mkdirSync(runDir);
+  const workspace = handle("create_workspace", {run_dir: runDir}) as string;
+  assert.equal(workspace, join(runDir, "agent-workspace"));
+  assert.deepEqual(
+    handle("prepare_workspace_for_container", {workspace}),
+    [0, 0],
+  );
+  writeFileSync(join(runDir, "progress.json"), "{}\n");
+  assert.equal(handle("sync_workspace", {run_dir: runDir, workspace}), null);
+  const taskDir = join(root, "task");
+  mkdirSync(taskDir);
+  writeFileSync(join(taskDir, "verifier.py"), "x");
+  assert.equal(
+    handle("validate_task_inputs", {task_dir: taskDir, entrypoint: "verifier.py"}),
+    null,
+  );
+  const runRoot = join(root, "view");
+  const view = handle("prepare_task_view", {
+    task_dir: taskDir,
+    run_root: runRoot,
+    entrypoint: "verifier.py",
+  });
+  assert.equal(view, join(runRoot, "agent-task-input"));
+  const previous = join(root, "prior");
+  mkdirSync(previous);
+  writeFileSync(join(previous, "agent.summary.md"), "prior");
+  const next = join(root, "next");
+  mkdirSync(next);
+  assert.equal(
+    handle("seed_summary", {workspace: next, previous_run_dir: previous}),
+    join(next, "notes", "prior-summary.md"),
+  );
+  const seeded = handle("seed_attempt", {
+    workspace: next,
+    previous_run_dir: previous,
+  }) as {written: string[]; warned: boolean};
+  assert.equal(seeded.warned, false);
+  assert.equal(seeded.written.length, 1);
 });

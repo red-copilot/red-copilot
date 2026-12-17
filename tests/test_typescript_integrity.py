@@ -1,7 +1,6 @@
 """Offline contract tests for the packaged TypeScript ledger reader."""
 
 import json
-import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -105,29 +104,29 @@ def test_no_fallback_if_engine_missing(tmp_path: Path, monkeypatch):
     assert report.issues[0].code == "audit_engine_unavailable"
 
 
-@pytest.mark.parametrize("mode", ["timeout", "garbage", "wrong_status", "wrong_schema", "empty"])
+@pytest.mark.parametrize("mode", ["timeout", "garbage", "wrong_counts", "wrong_schema", "empty"])
 def test_adapter_rejects_bad_reply(tmp_path: Path, mode: str, monkeypatch):
     (tmp_path / "core.db").touch()
-    monkeypatch.setenv("NODE_OPTIONS", "--invalid-argument")
     monkeypatch.setattr(audit, "node_executable", lambda: "/usr/bin/node")
 
-    def fake(args, **kwargs):
-        assert kwargs["env"] == {"TMPDIR": kwargs["cwd"]}
-        assert kwargs["stdin"] == subprocess.DEVNULL
+    def fake(op: str, /, **kwargs):
+        assert op == "run_core"
+        assert kwargs["run_dir"] == str(tmp_path.absolute())
         if mode == "timeout":
-            raise subprocess.TimeoutExpired(args, 30)
-        payload = audit.AuditReport(run_id="r", status="consistent")
+            raise TimeoutError("injected timeout")
+        if mode == "garbage":
+            return "invalid"
+        payload = audit.AuditReport(run_id="r", status="consistent").model_dump(mode="json")
         if mode != "empty":
-            payload.inputs = {"result.json": {}, "core.db": {}}
-            payload.counts = {"events": 5, "objective_verdicts": 1}
+            payload["inputs"] = {"result.json": {}, "core.db": {}}
+            payload["counts"] = {"events": 5, "objective_verdicts": 1}
         if mode == "wrong_schema":
-            payload.schema_version = "unknown"
-        return subprocess.CompletedProcess(
-            args, int(mode == "wrong_status"),
-            stdout=b"invalid" if mode == "garbage" else payload.model_dump_json().encode(),
-        )
+            payload["schema_version"] = "unknown"
+        if mode == "wrong_counts":
+            payload["counts"] = {"events": 0, "objective_verdicts": 0}
+        return payload
 
-    monkeypatch.setattr(audit.subprocess, "run", fake)
+    monkeypatch.setattr(audit, "_call", fake)
     report = audit.audit_run(tmp_path)
     assert report.status == "incomplete"
     assert report.issues[0].code == "audit_engine_failed"

@@ -1,17 +1,20 @@
-"""Read-only consistency audit for completed Harness run artifacts."""
+"""Read-only consistency audit for completed Harness run artifacts.
+
+The audit decisions and secure file reads live in the TypeScript audit and
+integrity engines. Python keeps the public report schema, the bounded prefetch
+seam used by durability race tests, and the fail-closed boundary around the
+engine response.
+"""
 
 from __future__ import annotations
 import base64
 import hashlib
-import json
 import os
-import subprocess  # noqa: E702
 from pathlib import Path
-from tempfile import TemporaryDirectory  # noqa: E702
 from typing import Any, Literal
 from pydantic import BaseModel, Field
 from .secureio import open_regular_file
-from .ts_runtime import node_executable  # noqa: E702
+from .ts_runtime import RpcClient, node_executable  # noqa: E702
 
 SCHEMA_VERSION = "harness/audit/v1"
 MAX_INPUT_BYTES = 64 * 1024 * 1024
@@ -20,6 +23,12 @@ MAX_JSONL_LINE_BYTES = 256 * 1024
 MAX_EVIDENCE_BYTES = 1024 * 1024  # noqa: E702
 _REQUIRED = ("result.json", "trace.jsonl")
 _OPTIONAL = ("progress.json", "world.events.jsonl", "world.snapshot.json")  # noqa: E702
+_ENGINE = Path(__file__).resolve().with_name("audit") / "engine.mjs"
+_client = RpcClient(_ENGINE, label="audit", engine_args=("--rpc",))
+
+
+def _call(op: str, /, **args: Any) -> Any:
+    return _client.call(op, args)
 
 
 class AuditIssue(BaseModel):
@@ -102,37 +111,8 @@ def _read(path: Path, name: str, remaining: int) -> tuple[bytes, dict[str, Any]]
 _DEFAULT_READ = _read
 
 
-def _run_engine(
-    node: str,
-    script: Path,
-    flags: list[str],
-    root_argument: str,
-    *,
-    request: dict[str, Any] | None = None,
-) -> subprocess.CompletedProcess[bytes]:
-    with TemporaryDirectory() as scratch:
-        args = [str(Path(node).absolute()), str(script), *flags]
-        if request is not None:
-            request_path = Path(scratch) / "request.json"
-            request_path.write_text(
-                json.dumps(request, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-            )
-            args.extend(["--request", str(request_path)])  # noqa: E702
-        args.append(root_argument)
-        return subprocess.run(
-            args,
-            cwd=scratch,
-            env={"TMPDIR": scratch},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=30,
-            check=False,
-        )
-
-
-def _parse_report(stdout: bytes, *, core: bool) -> AuditReport:
-    report = AuditReport.model_validate_json(stdout, strict=True)
+def _parse_report(raw: Any, *, core: bool) -> AuditReport:
+    report = AuditReport.model_validate(raw, strict=True)
     if not set(AuditReport.model_fields).issubset(report.model_fields_set):
         raise ValueError("missing report fields")  # noqa: E701
     if report.status == "consistent":
@@ -157,9 +137,6 @@ def _parse_report(stdout: bytes, *, core: bool) -> AuditReport:
     return report
 
 
-_EXPECTED_EXIT = {"consistent": 0, "contradictory": 1, "incomplete": 2}
-
-
 def _failed(root: Path, file: str, code: str) -> AuditReport:
     report = AuditReport(run_id=root.name or None, status="incomplete")
     _add(report.issues, code, "warning", file)
@@ -167,17 +144,12 @@ def _failed(root: Path, file: str, code: str) -> AuditReport:
 
 
 def _audit_core(root: Path) -> AuditReport:
-    script = Path(__file__).resolve().with_name("integrity") / "engine.mjs"
     node = node_executable()  # noqa: E702
-    if not node or not script.is_file():
+    if not node or not _ENGINE.is_file():
         return _failed(root, "core.db", "audit_engine_unavailable")  # noqa: E701
     try:
-        result = _run_engine(node, script, [], str(root.absolute()))
-        report = _parse_report(result.stdout, core=True)  # noqa: E702
-        if result.returncode != _EXPECTED_EXIT[report.status]:
-            raise ValueError("invalid engine reply")  # noqa: E701
-        return report
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return _parse_report(_call("run_core", run_dir=str(root.absolute())), core=True)
+    except Exception:  # noqa: BLE001 - fail closed on any engine or reply failure
         return _failed(root, "core.db", "audit_engine_failed")  # noqa: E701
 
 
@@ -211,9 +183,8 @@ def _prefetch_entries(root: Path) -> dict[str, Any]:
 
 
 def _audit_legacy(root: Path) -> AuditReport:
-    script = Path(__file__).resolve().with_name("audit") / "engine.mjs"
     node = node_executable()  # noqa: E702
-    if not node or not script.is_file():
+    if not node or not _ENGINE.is_file():
         return _failed(root, ".", "audit_engine_unavailable")  # noqa: E701
     prefetched: dict[str, Any] | None = None
     if _read is not _DEFAULT_READ:
@@ -223,34 +194,28 @@ def _audit_legacy(root: Path) -> AuditReport:
             root_is_dir = False  # noqa: E701
         if root_is_dir:
             prefetched = _prefetch_entries(root)  # noqa: E701
-    flags = [
-        "--adapter",
-        "--max-input-bytes",
-        str(MAX_INPUT_BYTES),
-        "--max-trace-events",
-        str(MAX_TRACE_EVENTS),
-        "--max-jsonl-line-bytes",
-        str(MAX_JSONL_LINE_BYTES),
-        "--max-evidence-bytes",
-        str(MAX_EVIDENCE_BYTES),
-        "--run-name",
-        root.name,
-    ]
+    limits = {
+        "max_input_bytes": MAX_INPUT_BYTES,
+        "max_trace_events": MAX_TRACE_EVENTS,
+        "max_jsonl_line_bytes": MAX_JSONL_LINE_BYTES,
+        "max_evidence_bytes": MAX_EVIDENCE_BYTES,
+    }
     try:
-        result = _run_engine(node, script, flags, str(root.absolute()), request=prefetched)
-        if result.returncode == 3:
-            try:
-                marker = json.loads(result.stdout)  # noqa: E701
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ValueError("invalid engine reply") from exc  # noqa: E701
-            if marker != {"dispatch": "core"}:
-                raise ValueError("invalid engine reply")  # noqa: E701
-            return _audit_core(root)
-        report = _parse_report(result.stdout, core=False)
-        if result.returncode != _EXPECTED_EXIT[report.status]:
+        result = _call(
+            "run_legacy",
+            run_dir=str(root.absolute()),
+            limits=limits,
+            run_name=root.name,
+            prefetched=None if prefetched is None else prefetched["entries"],
+        )
+        if not isinstance(result, dict):
             raise ValueError("invalid engine reply")  # noqa: E701
-        return report
-    except (OSError, subprocess.TimeoutExpired, ValueError):
+        if result.get("dispatch") == "core":
+            return _audit_core(root)
+        if result.get("dispatch") not in (None, "core"):
+            raise ValueError("invalid engine reply")  # noqa: E701
+        return _parse_report(result.get("report"), core=False)
+    except Exception:  # noqa: BLE001 - fail closed on any engine or reply failure
         return _failed(root, ".", "audit_engine_failed")  # noqa: E701
 
 

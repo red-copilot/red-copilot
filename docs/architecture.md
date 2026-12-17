@@ -47,8 +47,9 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
 - `integrity/` owns offline SQLite input checks, chain validation, accounting replay,
   evidence checks and terminal comparison. It receives a directory path and returns
   a versioned JSON report. No code on the control spine consumes this report.
-- `audit.py` validates engine responses, exposes the Python CLI contract and reads
-  legacy trace-only runs.
+- `audit.py` exposes the Python report contract, the bounded prefetch durability seam
+  and the fail-closed RPC boundary; the TypeScript audit engine reads the inputs and
+  decides both SQLite-core and legacy trace-only runs.
 - `runtime/`: TypeScript lifecycle, result finalization, executor planning, checkpoint/recovery,
   objective evidence and summary projections (`runtime/*.mts`, bundled as `runtime/engine.mjs`),
   with `runtime.py` as the transitional Python RPC adapter and the remaining solver composition.
@@ -65,8 +66,9 @@ are consolidated in [agent-architecture.md](agent-architecture.md) (Chinese).
   that keeps async orchestration, HTTP/SDK clients and the legacy submodule import aliases.
 - `agent/`, `verifier/`, `agent_workspace/`, `pi_adapter/`, `audit/`, `extract/`, `hints/`,
   `network_policy/`, `policy/`, `solver_policy/`, `agent_events/`: TypeScript engines for the
-  top-level execution and policy logic, each bundled to `engine.mjs`; the historical Python
-  modules are thin RPC adapters over `ts_runtime.py`. `session.py`, `progress.py`, `trace.py`,
+  top-level execution, policy, workspace file operations and audit logic, each bundled to
+  `engine.mjs`; the historical Python modules (including `agent_workspace.py` and `audit.py`) are
+  thin RPC adapters over `ts_runtime.py`. `session.py`, `progress.py`, `trace.py`,
   `gateway.py`, `pi_container.py`, `orchestrator.py`, `solver_loop.py` and `cli.py` still hold the
   remaining async orchestration until their next migration slices.
 - `tool_adapter.py`: domain-neutral async tool plugin contract; concrete tools are explicitly selected by application composition and remain subject to Gateway authorization.

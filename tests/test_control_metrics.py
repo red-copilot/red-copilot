@@ -189,8 +189,14 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # Pi `.ts` extension) vs 43 Python files / 12,539 lines — 73.69% physical
 # lines, with the control and domain logic already TypeScript-led. Stop
 # chasing physical-line ratios; keep the ceiling at the measured tree.
+#
+# Phase 1 I/O adapter migration (2026-12-17): audit orchestration/file-read RPC
+# and workspace filesystem/seeding/task-view/sync operations moved into
+# `audit/rpc.mts` and `agent_workspace/fsops.mts`. Python drops from 12,539 to
+# 12,315 physical lines (43 modules); `audit.py` and `agent_workspace.py` are
+# thin RPC adapters. Re-measured from the tree rather than estimated.
 MAX_MODULES = 43
-MAX_SRC_LINES = 12_539
+MAX_SRC_LINES = 12_315
 
 
 def _module_names() -> set[str]:

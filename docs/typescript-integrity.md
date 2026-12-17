@@ -10,7 +10,7 @@
 node --disable-warning=ExperimentalWarning src/harness/integrity/engine.mjs /path/to/run
 ```
 
-安装了 Python 项目的用户也可运行 `harness audit-run /path/to/run`。Python 入口会根据文件选择读取器。只要发现数据库或 WAL，就调用同一份 TypeScript 引擎。旧版仅含 `trace.jsonl` 和结果文件的运行仍由 Python 处理。独立包仅支持 SQLite 账本。
+安装了 Python 项目的用户也可运行 `harness audit-run /path/to/run`。Python 入口根据文件选择读取器，并通过 JSON-lines RPC 调用同一个 TypeScript 审计引擎：发现数据库或 WAL 时进入 SQLite core 审计，旧版仅含 `trace.jsonl` 和结果文件的运行也由 TypeScript 的 legacy 审计路径处理。独立包仅支持 SQLite 账本。
 
 | 退出码 | 状态 | 含义 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ node --disable-warning=ExperimentalWarning src/harness/integrity/engine.mjs /pat
 | 1 | `contradictory` | 链、证据、记账或结果字段存在矛盾 |
 | 2 | `incomplete` | 输入缺失、运行未结束、超出限制或检查无法完成 |
 
-Python 适配层仅向子进程传递运行目录和临时目录设置，超时为 30 秒。缺少 Node、脚本缺失、响应结构错误或退出码不匹配时，适配层返回 `incomplete`。直接运行 Node 命令需自行保证运行时已安装。两种入口都不会修复或重写账本。
+Python 适配层只保留公开报告契约、有界 prefetch 测试缝和 fail-closed 边界，通过 RPC 传递运行目录、限制与 prefetched entries；不匹配 Node、响应结构错误或引擎错误时返回 `incomplete`。直接运行 Node 命令需自行保证运行时已安装。两种入口都不会修复或重写账本。
 
 ## 模块职责
 
@@ -47,4 +47,4 @@ python -m pytest tests/test_typescript_contract.py tests/test_typescript_integri
 
 `tests/test_typescript_contract.py` 是跨语言一致性回归：同一份合法/非法结果分别交给 Python 旧版审计与 TypeScript 离线报告，要求两者接受或拒绝的字段、状态和退出码一致。
 
-当前 TypeScript 行覆盖率（`npm run test:coverage`，整体门槛 95%）：整体 95.24%，`integrity/audit.mts` 94.97%，`integrity/replay.mts` 100%，`integrity/accounting.mts` 100%，`integrity/evidence.mts` 97.27%。
+当前 TypeScript 覆盖率（`npm run test:coverage`，整体门槛 95%）：行 95.97%、分支 90.20%、函数 96.93%。

@@ -468,6 +468,520 @@ function inspectTaskViewDestination(pathInput) {
   return "directory";
 }
 
+// src/harness/agent_workspace/fsops.mts
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  chownSync,
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  lstatSync as lstatSync3,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync as readdirSync2,
+  readFileSync,
+  readSync,
+  renameSync,
+  rmSync,
+  statSync as statSync3,
+  unlinkSync,
+  writeSync
+} from "node:fs";
+import { dirname } from "node:path";
+var flag = (name) => constants[name] ?? 0;
+var O_CLOEXEC = flag("O_CLOEXEC");
+var O_DIRECTORY = flag("O_DIRECTORY");
+var O_NOFOLLOW = flag("O_NOFOLLOW");
+var O_NONBLOCK = flag("O_NONBLOCK");
+var DIR_FLAGS = constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+var READ_FLAGS = constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
+var WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+function errnoCode(error) {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code;
+    if (typeof code === "string") return code;
+  }
+  return void 0;
+}
+function errorName(error) {
+  return error instanceof Error ? error.name : "";
+}
+function isMissing(error) {
+  return errnoCode(error) === "ENOENT" || errorName(error) === "FileNotFoundError";
+}
+function isSeedFailure(error) {
+  const name = errorName(error);
+  return isMissing(error) || name === "OSError" || name === "ValueError" || name === "TypeError";
+}
+function mapError(error) {
+  if (error instanceof Error) {
+    if (error.name === "ValueError" || error.name === "FileNotFoundError" || error.name === "OSError") {
+      throw error;
+    }
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  const mapped = errorWithName(isMissing(error) ? "FileNotFoundError" : "OSError", message);
+  throw mapped;
+}
+function guard(fn) {
+  try {
+    return fn();
+  } catch (error) {
+    mapError(error);
+  }
+}
+function procPath(fd, name) {
+  return name === void 0 ? `/proc/self/fd/${fd}` : `/proc/self/fd/${fd}/${name}`;
+}
+function relativeParts(relative) {
+  const normalized = normalizePosixPath(relative);
+  if (normalized.startsWith("/")) throw errorWithName("OSError", "workspace path traversal is not allowed");
+  if (normalized === ".") return [];
+  const parts = normalized.split("/").filter((part) => part !== "");
+  if (parts.some((part) => part === "..")) {
+    throw errorWithName("OSError", "workspace path traversal is not allowed");
+  }
+  return parts;
+}
+function openDirBeneath(root, relative, create = false) {
+  const parts = relativeParts(relative);
+  let fd = openSync(root, DIR_FLAGS);
+  try {
+    for (const part of parts) {
+      const childPath = procPath(fd, part);
+      let child;
+      try {
+        child = openSync(childPath, DIR_FLAGS);
+      } catch (error) {
+        if (!create || errnoCode(error) !== "ENOENT") throw error;
+        mkdirSync(childPath, { mode: 448 });
+        child = openSync(childPath, DIR_FLAGS);
+      }
+      closeSync(fd);
+      fd = child;
+    }
+    return fd;
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+    }
+    throw error;
+  }
+}
+function writeAll(fd, data) {
+  let offset = 0;
+  while (offset < data.length) {
+    const written = writeSync(fd, data, offset, data.length - offset);
+    if (written <= 0) throw errorWithName("OSError", "short write");
+    offset += written;
+  }
+}
+function splitRelative(relative) {
+  const normalized = normalizePosixPath(relative);
+  const parts = relativeParts(normalized);
+  if (parts.length === 0) {
+    throw errorWithName("OSError", "workspace path must name a file");
+  }
+  const name = parts[parts.length - 1];
+  if (!name || name === "." || name === "..") {
+    throw errorWithName("OSError", "workspace path must name a file");
+  }
+  return { parent: parts.slice(0, -1).join("/") || ".", name };
+}
+function readSeed(root, relative, limit) {
+  const { parent, name } = splitRelative(relative);
+  const dirFd = openDirBeneath(root, parent, false);
+  let fd = -1;
+  try {
+    fd = openSync(procPath(dirFd, name), READ_FLAGS);
+    if (!fstatSync(fd, { bigint: true }).isFile()) {
+      throw errorWithName("OSError", `expected a regular file: ${relative}`);
+    }
+    const chunks = [];
+    let length = 0;
+    const cap = limit + 1;
+    while (length < cap) {
+      const want = Math.min(1024 * 1024, cap - length);
+      const buffer = Buffer.allocUnsafe(want);
+      const count = readSync(fd, buffer, 0, want, null);
+      if (count === 0) break;
+      chunks.push(count === want ? buffer : buffer.subarray(0, count));
+      length += count;
+    }
+    validateSeedBytes(length, limit, relative);
+    return (length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, length)).toString("utf8");
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {
+      }
+    }
+    try {
+      closeSync(dirFd);
+    } catch {
+    }
+  }
+}
+function writeSeed(workspace, relative, text) {
+  const normalized = normalizePosixPath(relative);
+  const { parent, name } = splitRelative(normalized);
+  const dirFd = openDirBeneath(workspace, parent, true);
+  const temporary = seedTemporaryName(randomUUID().replaceAll("-", ""));
+  const tempPath = procPath(dirFd, temporary);
+  let fd = -1;
+  try {
+    fd = openSync(tempPath, WRITE_FLAGS | constants.O_EXCL, 384);
+    writeAll(fd, Buffer.from(text, "utf8"));
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = -1;
+    renameSync(tempPath, procPath(dirFd, name));
+  } catch (error) {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {
+      }
+    }
+    try {
+      unlinkSync(tempPath);
+    } catch {
+    }
+    throw error;
+  } finally {
+    try {
+      closeSync(dirFd);
+    } catch {
+    }
+  }
+  return joinPath(workspace, normalized);
+}
+function createWorkspace(runDir) {
+  return guard(() => {
+    const plan = createWorkspacePlan(runDir);
+    mkdirSync(plan.workspace, { mode: plan.mode });
+    try {
+      mkdirSync(plan.notes, { mode: plan.mode });
+    } catch (error) {
+      if (errnoCode(error) !== "EEXIST" || !statSync3(plan.notes).isDirectory()) throw error;
+    }
+    return plan.workspace;
+  });
+}
+function seedSummary(workspace, previousRunDir) {
+  return guard(() => {
+    const plan = seedSummaryPlan(previousRunDir);
+    for (const source of plan.sources) {
+      let text;
+      try {
+        text = readSeed(previousRunDir, source, plan.limit);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
+      }
+      return writeSeed(workspace, plan.destination, text);
+    }
+    throw valueError(plan.error);
+  });
+}
+function seedAttempt(workspace, previousRunDir) {
+  return guard(() => {
+    const written = [];
+    let warned = false;
+    try {
+      written.push(seedSummary(workspace, previousRunDir));
+    } catch (error) {
+      if (!isSeedFailure(error)) throw error;
+      warned = true;
+    }
+    const plan = seedAttemptPlan();
+    let source = null;
+    let names = [];
+    for (const candidate of plan.note_sources) {
+      try {
+        const fd = openDirBeneath(previousRunDir, candidate, false);
+        try {
+          names = readdirSync2(procPath(fd));
+        } finally {
+          closeSync(fd);
+        }
+        source = candidate;
+        break;
+      } catch {
+      }
+    }
+    if (source === null) return { written, warned };
+    let copied = 0;
+    for (const name of organizeSeedNoteNames(names)) {
+      const target = seedNoteTarget(
+        plan.destination_dir,
+        copied,
+        plan.max_files,
+        name
+      );
+      if (target === null) break;
+      try {
+        const text = readSeed(previousRunDir, joinPath(source, name), plan.max_note_bytes);
+        written.push(writeSeed(workspace, target, text));
+      } catch (error) {
+        if (!isSeedFailure(error)) throw error;
+        continue;
+      }
+      copied += 1;
+    }
+    return { written, warned };
+  });
+}
+function statId(info) {
+  return {
+    ino: info.ino.toString(),
+    size: info.size.toString(),
+    mtime_ns: info.mtimeNs.toString()
+  };
+}
+function hashFile(root, relative, chunkBytes) {
+  const { parent, name } = splitRelative(relative);
+  let dirFd = -1;
+  let fd = -1;
+  try {
+    dirFd = openDirBeneath(root, parent, false);
+    fd = openSync(procPath(dirFd, name), READ_FLAGS);
+    if (!fstatSync(fd, { bigint: true }).isFile()) {
+      throw errorWithName("OSError", "expected a regular file");
+    }
+    const hash = createHash("sha256");
+    while (true) {
+      const buffer = Buffer.allocUnsafe(chunkBytes);
+      const count = readSync(fd, buffer, 0, chunkBytes, null);
+      if (count === 0) break;
+      hash.update(count === chunkBytes ? buffer : buffer.subarray(0, count));
+    }
+    const after = statId(fstatSync(fd, { bigint: true }));
+    return { ...after, digest: hash.digest("hex") };
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {
+      }
+    }
+    if (dirFd >= 0) {
+      try {
+        closeSync(dirFd);
+      } catch {
+      }
+    }
+  }
+}
+function treeManifest(root, excludeSubtree) {
+  const plan = planTreeManifest(root, excludeSubtree);
+  const entries = [];
+  for (const file of plan.files) {
+    let hashed;
+    try {
+      hashed = hashFile(root, file.relative, plan.chunk_bytes);
+    } catch {
+      throw valueError("task input view contains an unsafe file");
+    }
+    entries.push({ relative: file.relative, digest: hashed.digest, after: hashed });
+  }
+  return finalizeTreeManifest(plan.files, entries);
+}
+function validateTaskInputs(taskDir, entrypoint) {
+  return guard(() => {
+    const paths = validateAgentTaskPaths(taskDir, entrypoint);
+    treeManifest(paths.source, null);
+    return null;
+  });
+}
+function chmodTree(root, fileMode, dirMode) {
+  const children = readdirSync2(root);
+  for (const name of children) {
+    const child = joinPath(root, name);
+    const info = lstatSync3(child);
+    if (info.isDirectory()) {
+      chmodTree(child, fileMode, dirMode);
+    } else if (info.isFile()) {
+      chmodSync(child, fileMode);
+    }
+  }
+  chmodSync(root, dirMode);
+}
+function prepareTaskView(taskDir, runRoot, entrypoint) {
+  return guard(() => {
+    const paths = validateAgentTaskPaths(taskDir, entrypoint);
+    const source = paths.source;
+    const excluded = paths.entrypoint;
+    mkdirSync(runRoot, { recursive: true, mode: 448 });
+    const pathPlan = planTaskViewPaths(source, runRoot);
+    const destination = pathPlan.destination;
+    const sourcePairs = treeManifest(source, pathPlan.exclude_subtree).filter(([relative]) => relative !== excluded);
+    if (inspectTaskViewDestination(destination) === "directory") {
+      verifyTaskViewManifest(sourcePairs, treeManifest(destination, null));
+      return destination;
+    }
+    const copyPlan = planTaskCopy(sourcePairs);
+    const stage = mkdtempSync(joinPath(runRoot, copyPlan.stage_prefix));
+    let totalBytes = 0;
+    try {
+      for (const [relative, expectedSize, expectedHash] of copyPlan.entries) {
+        const sourceParts = splitRelative(relative);
+        const target = joinPath(stage, relative);
+        mkdirSync(dirname(target), { recursive: true });
+        let dirFd = -1;
+        let inputFd = -1;
+        let outputFd = -1;
+        try {
+          dirFd = openDirBeneath(source, sourceParts.parent, false);
+          const before = fstatSync(
+            inputFd = openSync(procPath(dirFd, sourceParts.name), READ_FLAGS),
+            { bigint: true }
+          );
+          if (!before.isFile()) throw errorWithName("OSError", "expected a regular file");
+          outputFd = openSync(target, WRITE_FLAGS | constants.O_EXCL, 438);
+          const hash = createHash("sha256");
+          let copied = 0;
+          while (true) {
+            const buffer = Buffer.allocUnsafe(copyPlan.chunk_bytes);
+            const count = readSync(inputFd, buffer, 0, copyPlan.chunk_bytes, null);
+            if (count === 0) break;
+            const chunk = count === copyPlan.chunk_bytes ? buffer : buffer.subarray(0, count);
+            copied += count;
+            totalBytes += count;
+            if (totalBytes > copyPlan.max_bytes) throw valueError(copyPlan.size_error);
+            hash.update(chunk);
+            writeAll(outputFd, chunk);
+          }
+          const after = fstatSync(inputFd, { bigint: true });
+          validateCopiedFile({
+            before: statId(before),
+            after: statId(after),
+            copied,
+            expected_size: expectedSize,
+            digest: hash.digest("hex"),
+            expected_hash: expectedHash
+          });
+        } finally {
+          if (outputFd >= 0) {
+            try {
+              closeSync(outputFd);
+            } catch {
+            }
+          }
+          if (inputFd >= 0) {
+            try {
+              closeSync(inputFd);
+            } catch {
+            }
+          }
+          if (dirFd >= 0) {
+            try {
+              closeSync(dirFd);
+            } catch {
+            }
+          }
+        }
+      }
+      chmodTree(stage, copyPlan.file_mode, copyPlan.dir_mode);
+      renameSync(stage, destination);
+    } catch (error) {
+      rmSync(stage, { recursive: true, force: true });
+      throw error;
+    }
+    verifyTaskViewManifest(sourcePairs, treeManifest(destination, null));
+    return destination;
+  });
+}
+function prepareWorkspaceForContainer(workspace) {
+  return guard(() => {
+    const identity = workspaceIdentity(lstatSync3(workspace).mode);
+    const walk = (directory) => {
+      let names;
+      const entries = [];
+      try {
+        names = readdirSync2(directory);
+      } catch {
+        return;
+      }
+      for (const name of names) {
+        const child = joinPath(directory, name);
+        let info;
+        try {
+          info = lstatSync3(child);
+        } catch {
+          continue;
+        }
+        entries.push({ path: child, mode: info.mode });
+      }
+      entries.push({ path: directory, mode: null });
+      for (const action of workspacePermissionActions(entries)) {
+        chmodSync(action.path, action.mode);
+      }
+      for (const name of names) {
+        const child = joinPath(directory, name);
+        let info;
+        try {
+          info = lstatSync3(child);
+        } catch {
+          continue;
+        }
+        if (info.isDirectory()) walk(child);
+      }
+    };
+    walk(workspace);
+    return identity;
+  });
+}
+function uniqueTempName(workspace, prefix) {
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const candidate = joinPath(workspace, `${prefix}${randomBytes(8).toString("hex")}.tmp`);
+    try {
+      lstatSync3(candidate);
+    } catch (error) {
+      if (isMissing(error)) return candidate;
+      throw error;
+    }
+  }
+  throw errorWithName("OSError", "could not allocate workspace temp file");
+}
+function syncWorkspace(runDir, workspace) {
+  return guard(() => {
+    for (const entry of syncViewPlan(runDir, workspace)) {
+      const data = readFileSync(entry.source);
+      const temp = uniqueTempName(workspace, entry.prefix);
+      let fd = -1;
+      try {
+        fd = openSync(temp, WRITE_FLAGS | constants.O_EXCL, 384);
+        writeAll(fd, data);
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = -1;
+        const info = statSync3(workspace);
+        chownSync(temp, info.uid, info.gid);
+        chmodSync(temp, entry.mode);
+        renameSync(temp, entry.destination);
+      } finally {
+        if (fd >= 0) {
+          try {
+            closeSync(fd);
+          } catch {
+          }
+        }
+        try {
+          if (lstatSync3(temp)) unlinkSync(temp);
+        } catch {
+        }
+      }
+    }
+    return null;
+  });
+}
+
 // src/harness/agent_workspace/rpc.mts
 var RpcError = class extends Error {
   errorName;
@@ -638,6 +1152,36 @@ var RpcEngine = class {
         return planTaskCopy(manifestPairs(data["manifest"]));
       case "validate_copied_file":
         return validateCopiedFile(copiedFileInput(data));
+      case "create_workspace":
+        return createWorkspace(String(data["run_dir"] ?? ""));
+      case "seed_summary":
+        return seedSummary(
+          String(data["workspace"] ?? ""),
+          String(data["previous_run_dir"] ?? "")
+        );
+      case "seed_attempt":
+        return seedAttempt(
+          String(data["workspace"] ?? ""),
+          String(data["previous_run_dir"] ?? "")
+        );
+      case "validate_task_inputs":
+        return validateTaskInputs(
+          String(data["task_dir"] ?? ""),
+          String(data["entrypoint"] ?? "")
+        );
+      case "prepare_task_view":
+        return prepareTaskView(
+          String(data["task_dir"] ?? ""),
+          String(data["run_root"] ?? ""),
+          String(data["entrypoint"] ?? "")
+        );
+      case "prepare_workspace_for_container":
+        return prepareWorkspaceForContainer(String(data["workspace"] ?? ""));
+      case "sync_workspace":
+        return syncWorkspace(
+          String(data["run_dir"] ?? ""),
+          String(data["workspace"] ?? "")
+        );
       default:
         throw new RpcError("ValueError", `unknown operation: ${op}`);
     }
