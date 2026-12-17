@@ -11,7 +11,7 @@ from dataclasses import asdict, make_dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterable, Literal
-from pydantic import BaseModel, Field, create_model, model_validator  # noqa: E702
+from pydantic import BaseModel, Field, model_validator  # noqa: E702
 from .agent_workspace import sync_agent_workspace
 from .budget import FINALIZE_GRACE_SECONDS
 from .models import MAX_EXECUTOR_SESSIONS, AgentSpec, BudgetSpec
@@ -359,45 +359,36 @@ def _validate_recovery_data(self: Any) -> Any:
     return self  # noqa: E702, E704
 
 
-RunCheckpoint = create_model(
-    "RunCheckpoint",
-    __base__=BaseModel,
-    __module__=__name__,
-    schema_version=(
-        Literal["harness/checkpoint/v2", "harness/checkpoint/v3"],
-        "harness/checkpoint/v2",
-    ),  # type: ignore[arg-type]
-    run_id=(str, ...),
-    world_revision=(int, Field(ge=0)),
-    event_offset=(int, Field(ge=0)),
-    feedback_offset=(int, Field(ge=0)),
-    gateway_event_offset=(int, Field(default=0, ge=0)),
-    budget_used=(dict[str, int | float], Field(default_factory=dict)),
-    pending_actions=(list[dict[str, Any]], Field(default_factory=list)),
-    agent_session_id=(
-        str | None,
-        Field(default=None, min_length=1, max_length=256),
-    ),  # type: ignore[arg-type]
-    session_checkpoint_id=(str | None, None),  # type: ignore[arg-type]
-    processed_event_ids=(dict[str, str], Field(default_factory=dict)),
-    progress_event_count=(int | None, Field(default=None, ge=0)),  # type: ignore[arg-type]
-    __validators__={
-        "validate_budget_usage_types": model_validator(mode="before")(  # type: ignore[dict-item]
-            classmethod(_validate_budget_types)  # type: ignore[arg-type]
-        ),
-        "validate_recovery_data": model_validator(mode="after")(  # type: ignore[dict-item]
-            _validate_recovery_data
-        ),
-    },
-)
-ActionReconciliation = create_model(
-    "ActionReconciliation",
-    __base__=BaseModel,
-    __module__=__name__,
-    run_id=(str, ...),
-    reconciled_at=(datetime, Field(default_factory=lambda: datetime.now(UTC))),
-    outcomes=(dict[str, Literal["succeeded", "failed", "unknown"]], ...),
-)
+class RunCheckpoint(BaseModel):
+    schema_version: Literal["harness/checkpoint/v2", "harness/checkpoint/v3"] = (
+        "harness/checkpoint/v2"
+    )
+    run_id: str
+    world_revision: int = Field(ge=0)
+    event_offset: int = Field(ge=0)
+    feedback_offset: int = Field(ge=0)
+    gateway_event_offset: int = Field(default=0, ge=0)
+    budget_used: dict[str, int | float] = Field(default_factory=dict)
+    pending_actions: list[dict[str, Any]] = Field(default_factory=list)
+    agent_session_id: str | None = Field(default=None, min_length=1, max_length=256)
+    session_checkpoint_id: str | None = None
+    processed_event_ids: dict[str, str] = Field(default_factory=dict)
+    progress_event_count: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_budget_usage_types(cls, value: Any) -> Any:
+        return _validate_budget_types(cls, value)
+
+    @model_validator(mode="after")
+    def validate_recovery_data(self) -> Any:
+        return _validate_recovery_data(self)
+
+
+class ActionReconciliation(BaseModel):
+    run_id: str
+    reconciled_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    outcomes: dict[str, Literal["succeeded", "failed", "unknown"]]
 
 
 def _atomic_write(path: Path, payload: bytes) -> None:
