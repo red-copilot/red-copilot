@@ -1,11 +1,10 @@
 from __future__ import annotations
-import os, sqlite3, threading  # noqa: E401
+import sqlite3, threading  # noqa: E401
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 from pydantic import BaseModel
-from ..secureio import fsync_directory
 from ..world_engine import _KIND_MODELS, _client
 from .models import KIND_COLLECTIONS, WorldEvent, WorldObjectKind, WorldSnapshot
 
@@ -185,37 +184,10 @@ class SQLiteWorldRepository:
         )
 
     def _import_legacy_jsonl_if_needed(self) -> None:
-        with self._lock:
-            if self.revision == 0 and self.export_event_path.is_file():
-                events = [
-                    WorldEvent.model_validate_json(line)
-                    for line in self.export_event_path.read_text(encoding="utf-8").splitlines()
-                    if line.strip()
-                ]
-                [self.append(event) for event in events]  # noqa: E701, E702
-
-    def _write_exports(self) -> None:
-        data = self._store("export_data")
-        temp_events = self.export_event_path.with_suffix(self.export_event_path.suffix + ".tmp")
-        temp_snapshot = self.snapshot_path.with_suffix(self.snapshot_path.suffix + ".tmp")  # noqa: E702
-        try:
-            for path, text in (
-                (temp_events, data["events_text"]),
-                (temp_snapshot, data["snapshot_text"]),
-            ):
-                with open(path, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                    handle.flush()
-                    os.fsync(handle.fileno())  # noqa: E701, E702
-            os.replace(temp_events, self.export_event_path)
-            os.replace(temp_snapshot, self.snapshot_path)
-            fsync_directory(self.export_event_path.parent)  # noqa: E702
-        finally:
-            temp_events.unlink(missing_ok=True)
-            temp_snapshot.unlink(missing_ok=True)  # noqa: E701, E702
+        self._store("import_legacy")
 
     def flush(self) -> None:
-        self._write_exports()
+        self._store("flush_exports")
 
     def integrity_check(self) -> dict[str, object]:
         report = self._store("integrity")
@@ -231,8 +203,7 @@ class SQLiteWorldRepository:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         self.flush()  # noqa: E702
-        with self._connect() as source, closing(sqlite3.connect(destination)) as target:
-            source.backup(target)  # noqa: E701
+        self._store("backup", destination=str(destination))
         restored = SQLiteWorldRepository(destination, snapshot_interval=self.snapshot_interval)
         restored.flush()
         report = restored.integrity_check()  # noqa: E702

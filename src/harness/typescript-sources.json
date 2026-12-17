@@ -178,8 +178,8 @@
     "src/harness/world/focus.mts": "f7c4247f592da4b7936b41553f8662272387fa6fe0eae7c1321ada9e6d123d96",
     "src/harness/world/reducer.mts": "e968d2f77de126dec15f1467b72a32b9986313c4913b26bf032e7402c085cf7e",
     "src/harness/world/retrieval.mts": "cdbd930e7b0494a4f3597078d39318f26c94d40b5525633ca5a4c7c191ae7ab7",
-    "src/harness/world/rpc.mts": "078788de392630918c22a6c06025bf77be22138b637fe78af739b2c4b4c84bbb",
-    "src/harness/world/store.mts": "5c51f686afe45142c86648d64c86c9800751183b459db9554f1cce014f52321d",
+    "src/harness/world/rpc.mts": "595969600455d7f47ea3c4b2a6b8ba61bafc086313f5cdda878cd5ddcf72efa0",
+    "src/harness/world/store.mts": "3203cf9557dbbaea4c4cd2c4d346330cc7da6cdfe219f5f51e9708a6c647714c",
     "src/harness/world/util.mts": "0679f3158b52f3031eb24762da529fa6fb2c1ca916f71aa6c2e2c55fc05b159b"
   },
   "bundles": {
@@ -219,6 +219,6 @@
     "src/harness/trace/engine.mjs": "448acfae5b28cab5ae39e725f9cef49ce4976fb99c61ed77c2630299f4da0ea4",
     "src/harness/verification/engine.mjs": "0ade56011f4f8665eb97741f47f2fbcea63fa6312f060a9b977a227ca691a476",
     "src/harness/verifier/engine.mjs": "ea49615f694f289d34d9323ef89ac087981881870c83e43a9b951f711cff0b70",
-    "src/harness/world/engine.mjs": "b0dd327b60ae4b37856633de997cd80a1b0caae40f53a4c4ab8d97ec048fd057"
+    "src/harness/world/engine.mjs": "cc162fadee28bbe98af6064a9ff3b3836551806625d0f41da299e2cabd028249"
   }
 }

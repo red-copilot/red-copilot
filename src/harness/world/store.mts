@@ -1,4 +1,16 @@
-import {mkdirSync, readFileSync, statSync} from "node:fs";
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import {randomUUID} from "node:crypto";
 import {dirname} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {
@@ -305,6 +317,111 @@ export class WorldStore {
     return {events_text: eventsText, snapshot_text: snapshotText};
   }
 
+  flushExports(): void {
+    const data = this.exportData();
+    const tempEvents = this.paths.export_event_path + ".tmp";
+    const tempSnapshot = this.paths.snapshot_path + ".tmp";
+    const publish = this.paths.export_event_path;
+    const snapshot = this.paths.snapshot_path;
+    mkdirSync(dirname(publish), {recursive: true});
+    mkdirSync(dirname(snapshot), {recursive: true});
+    try {
+      writeDurableText(tempEvents, data.events_text);
+      writeDurableText(tempSnapshot, data.snapshot_text);
+      renameSync(tempEvents, publish);
+      renameSync(tempSnapshot, snapshot);
+      fsyncDirectory(dirname(publish));
+    } finally {
+      removeIfExists(tempEvents);
+      removeIfExists(tempSnapshot);
+    }
+  }
+
+  importLegacy(): null {
+    if (this.revision() !== 0) return null;
+    let text: string;
+    try {
+      text = readFileSync(this.paths.export_event_path, "utf8");
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return null;
+      throw new StoreError("OSError", errorMessage(error));
+    }
+    const events: Fields[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = parseJsonLossless(line);
+      } catch {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (!isRecord(parsed)) {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      const event: Fields = {...parsed};
+      if (event["schema_version"] === undefined) event["schema_version"] = "harness/world/v1";
+      if (event["schema_version"] !== "harness/world/v1") {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      const kind = event["kind"];
+      if (typeof kind !== "string" || !Object.hasOwn(KIND_COLLECTIONS, kind)) {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (event["op"] === undefined) event["op"] = "upsert";
+      if (event["op"] !== "upsert" && event["op"] !== "remove") {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (event["id"] === undefined) event["id"] = `wevt_${randomUUID().replaceAll("-", "")}`;
+      if (typeof event["id"] !== "string") {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (event["ts"] === undefined) event["ts"] = new Date().toISOString();
+      if (typeof event["ts"] !== "string") {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (event["actor"] === undefined) event["actor"] = "harness";
+      if (typeof event["actor"] !== "string") {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (event["source_event_id"] === undefined) event["source_event_id"] = null;
+      if (
+        event["source_event_id"] !== null && typeof event["source_event_id"] !== "string"
+      ) {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      if (!isRecord(event["object"])) {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      try {
+        reduceEvent(event);
+      } catch {
+        throw new StoreError("ValueError", "invalid legacy world event");
+      }
+      events.push(event);
+    }
+    for (const event of events) {
+      this.append(event, stringifyJsonLossless(event), null);
+    }
+    return null;
+  }
+
+  backup(destination: string): null {
+    this.flushExports();
+    mkdirSync(dirname(destination), {recursive: true});
+    removeIfExists(destination);
+    const escaped = destination.replaceAll("'", "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
+    let fd = -1;
+    try {
+      fd = openSync(destination, constants.O_RDONLY);
+      fsyncSync(fd);
+    } finally {
+      if (fd >= 0) closeSync(fd);
+    }
+    fsyncDirectory(dirname(destination));
+    return null;
+  }
+
   integrity(): Fields {
     this.db.exec("BEGIN");
     let sqliteResults: string[] = [];
@@ -377,5 +494,59 @@ function statSyncExist(path: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function flag(name: string): number {
+  return (constants as Record<string, number | undefined>)[name] ?? 0;
+}
+
+function errorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as {code?: unknown}).code;
+    if (typeof code === "string") return code;
+  }
+  return undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function removeIfExists(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") throw error;
+  }
+}
+
+function writeDurableText(path: string, text: string): void {
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | flag("O_CLOEXEC");
+  let fd = -1;
+  try {
+    fd = openSync(path, flags, 0o666);
+    const data = Buffer.from(text, "utf8");
+    let offset = 0;
+    while (offset < data.length) {
+      const written = writeSync(fd, data, offset, data.length - offset);
+      if (written <= 0) throw new Error("short write");
+      offset += written;
+    }
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = -1;
+  } finally {
+    if (fd >= 0) closeSync(fd);
+  }
+}
+
+function fsyncDirectory(path: string): void {
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | flag("O_CLOEXEC");
+  const fd = openSync(path, flags);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
   }
 }

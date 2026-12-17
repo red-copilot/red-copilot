@@ -100,6 +100,14 @@ export class RpcEngine {
         return this.store(data).replay();
       case "store.export_data":
         return this.store(data).exportData();
+      case "store.flush_exports": {
+        this.store(data).flushExports();
+        return null;
+      }
+      case "store.import_legacy":
+        return this.store(data).importLegacy();
+      case "store.backup":
+        return this.store(data).backup(String(data["destination"] ?? ""));
       case "store.integrity":
         return this.store(data).integrity();
       case "store.compact": {

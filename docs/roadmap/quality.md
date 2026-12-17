@@ -406,3 +406,22 @@ while preserving Python public APIs and existing durability test seams:
   down 215 lines). Remaining Phase 1 candidates are blocked by explicit Python
   durability/monkeypatch seams; the next large step is the Phase 2/3 host
   migration requiring a public-contract decision.
+
+### QA-04 follow-up · 2026-12-17 (World store I/O migration)
+
+The durable World store operations moved to TypeScript without changing the
+Python repository API:
+- `world/store.mts` now owns atomic `world.events.jsonl` / `world.snapshot.json`
+  export writes with file and directory fsync, `VACUUM INTO` backup creation,
+  and idempotent legacy JSONL import with full pre-validation before appending.
+- `world/sqlite.py` 249 -> 220 lines: flush/export, backup and legacy import are
+  thin RPC calls; Python keeps snapshot caching, Pydantic conversion, revision
+  wrappers and the append path.
+- World TS tests cover export durability artifacts, backup restore/overwrite,
+  legacy import defaults/idempotency and malformed-event rejection before any
+  append; Python store tests exercise the compatible repository API.
+- Verification: `npm run check` 518 tests (503 pass / 15 namespace skips);
+  `npm run test:coverage` 95.96% lines / 90.19% branches / 96.89% funcs; full
+  Python pytest 722 passed / 84%; ruff and mypy gates clean.
+- Production `src/harness`: 181 TS files / 36,012 lines vs 43 Python files /
+  12,286 lines (74.56% physical TypeScript).

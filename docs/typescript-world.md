@@ -6,7 +6,7 @@ Python 侧保留少量兼容代码：
 
 - `src/harness/world_engine.py`：World 的 Python 兼容适配层（JSON-lines RPC 调用引擎），并保留 `WorldReducer`、`WorldRetriever`、`FocusBuilder`、`FocusRequest/FocusItem/FocusSet`、`WorldContextBuilder`、`CHARS_PER_TOKEN`、`estimate_tokens` 等历史 API。
 - `src/harness/world/models.py`：Pydantic 数据契约（与测试和调用方共享的类型定义）。
-- `src/harness/world/sqlite.py`：`SQLiteWorldRepository` 兼容外壳；事务、事件/对象读写、快照、回放与完整性检查由 TypeScript `store.mts` 执行，Python 侧只保留文件导出/fsync、SQLite backup 和 Pydantic 对象转换。
+- `src/harness/world/sqlite.py`：`SQLiteWorldRepository` 兼容外壳；事务、事件/对象读写、快照、回放、导出/fsync、备份、旧格式 JSONL 导入与完整性检查均由 TypeScript `store.mts` 执行，Python 侧只保留 Pydantic 对象转换、快照缓存和薄 RPC 包装。
 - `src/harness/world/protocol.py`、`src/harness/world/live.py`、`src/harness/world/repository.py`：提交协议、受限收件箱游标与仓储协议类型。
 
 旧的 `context.py`、`focus.py`、`retrieval.py`、`reducer.py` 已删除；历史设计文档对这些路径的引用在 `tests/test_docs_consistency.py` 中作为历史路径登记。
@@ -17,7 +17,7 @@ Python 侧保留少量兼容代码：
 - `retrieval.mts`：按方向权重、词面匹配、confidence、recency 与状态对十个集合排序，返回 id 列表；文本 token 缓存按规范化记录内容复用。
 - `focus.mts`：选择已建立事实、开放未知项与未验证线索，处理 supersede/contradict 移除与 claim 阈值，输出有界工作集与 missing 提示。
 - `context.mts`：确定性渲染 `world.context.txt`，包含 focus 块、运行 telemetry、重新开放的 hypothesis、Ruled out / Unconfirmed negatives、bookkeeping 折叠、动作 tally 与字符预算截断。
-- `store.mts`：`node:sqlite` 事务存储。`world_events`/`world_objects`/`world_meta` 表结构与原实现兼容；支持 WAL、`synchronous=FULL`、重复事件幂等、所有权检查、revision 冲突、事件/快照导出、重放与完整性校验。
+- `store.mts`：`node:sqlite` 事务存储。`world_events`/`world_objects`/`world_meta` 表结构与原实现兼容；支持 WAL、`synchronous=FULL`、重复事件幂等、所有权检查、revision 冲突、事件/快照原子导出、`VACUUM INTO` 备份、旧格式 JSONL 幂等导入、重放与完整性校验。
 - `rpc.mts` / `cli.mts`：本地 JSON-lines RPC 服务，只在被直接执行时启动。
 
 ## 边界与兼容

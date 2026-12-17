@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -679,4 +679,106 @@ test("context configure applies token budgets and rejects invalid budgets", () =
   assert.equal(limited.focus_max_chars, 100);
   assert.equal(limited.max_chars, 300);
   assert.throws(() => configureContext({...base, token_budget: 0}), /positive number of tokens/);
+});
+
+test("WorldStore flushes exports, backs up and imports legacy JSONL", (t) => {
+  const root = temp(t);
+  const paths = {
+    db_path: join(root, "world.db"),
+    export_event_path: join(root, "world.events.jsonl"),
+    snapshot_path: join(root, "world.snapshot.json"),
+    snapshot_interval: 500,
+  };
+  const store = new WorldStore(paths);
+  t.after(() => store.close());
+  const first = event("goal", {id: "goal-1", description: "durable"});
+  store.append(first, stringifyJsonLossless(first), null);
+  store.flushExports();
+  assert.equal(existsSync(paths.export_event_path), true);
+  assert.equal(existsSync(paths.snapshot_path), true);
+  assert.equal(JSON.parse(readFileSync(paths.snapshot_path, "utf8"))["revision"], 1);
+  assert.equal(existsSync(paths.export_event_path + ".tmp"), false);
+
+  const backupPath = join(root, "backup", "world.db");
+  store.backup(backupPath);
+  assert.equal(existsSync(backupPath), true);
+  const backupStore = new WorldStore({
+    db_path: backupPath,
+    export_event_path: join(root, "backup", "world.events.jsonl"),
+    snapshot_path: join(root, "backup", "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => backupStore.close());
+  assert.equal(backupStore.revision(), 1);
+  assert.equal(backupStore.integrity()["ok"], true);
+  store.backup(backupPath);
+  assert.equal(backupStore.revision(), 1);
+
+  const legacyDir = join(root, "legacy");
+  mkdirSync(legacyDir);
+  const legacyExport = join(legacyDir, "world.events.jsonl");
+  const legacyEvent = event("goal", {id: "legacy-goal", description: "legacy"}, "harness", "wevt-1");
+  const defaultsOnly = {kind: "observation", object: {id: "legacy-obs", type: "note", content: {}}};
+  writeFileSync(
+    legacyExport,
+    stringifyJsonLossless(legacyEvent) + "\n\n" + stringifyJsonLossless(defaultsOnly) + "\n",
+  );
+  const legacyStore = new WorldStore({
+    db_path: join(legacyDir, "world.db"),
+    export_event_path: legacyExport,
+    snapshot_path: join(legacyDir, "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => legacyStore.close());
+  assert.equal(legacyStore.importLegacy(), null);
+  assert.equal(legacyStore.revision(), 2);
+  const legacySnap = legacyStore.snapshot();
+  assert.equal((legacySnap["goals"] as Fields)["legacy-goal"] !== undefined, true);
+  assert.equal((legacySnap["observations"] as Fields)["legacy-obs"] !== undefined, true);
+  assert.equal(legacyStore.importLegacy(), null);
+  assert.equal(legacyStore.revision(), 2);
+
+  const missingExport = join(root, "missing");
+  mkdirSync(missingExport);
+  const emptyStore = new WorldStore({
+    db_path: join(missingExport, "world.db"),
+    export_event_path: join(missingExport, "world.events.jsonl"),
+    snapshot_path: join(missingExport, "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => emptyStore.close());
+  assert.equal(emptyStore.importLegacy(), null);
+  assert.equal(emptyStore.revision(), 0);
+});
+
+test("WorldStore importLegacy rejects malformed events before appending", (t) => {
+  const badPayloads: unknown[] = [
+    "not-json",
+    "[]",
+    {...event("entity", {id: "x", type: "host"}), schema_version: "bad"},
+    {...event("unknown-kind", {id: "x"}), kind: "unknown"},
+    {...event("entity", {id: "x", type: "host"}), op: "bad"},
+    {...event("entity", {id: "x", type: "host"}), id: 7},
+    {...event("entity", {id: "x", type: "host"}), ts: 7},
+    {...event("entity", {id: "x", type: "host"}), actor: 7},
+    {...event("entity", {id: "x", type: "host"}), source_event_id: 7},
+    {...event("entity", {id: "x", type: "host"}), object: null},
+    {...event("goal", {description: "missing id"}), id: "wevt-no-id"},
+  ];
+  for (const [index, bad] of badPayloads.entries()) {
+    const root = temp(t);
+    const exportPath = join(root, "world.events.jsonl");
+    const valid = event("goal", {id: "goal-ok", description: "ok"}, "harness", "wevt-ok");
+    const badLine = typeof bad === "string" ? bad : stringifyJsonLossless(bad as Fields);
+    writeFileSync(exportPath, stringifyJsonLossless(valid) + "\n" + badLine + "\n");
+    const store = new WorldStore({
+      db_path: join(root, `world-${index}.db`),
+      export_event_path: exportPath,
+      snapshot_path: join(root, "world.snapshot.json"),
+      snapshot_interval: 500,
+    });
+    t.after(() => store.close());
+    assert.throws(() => store.importLegacy(), /invalid legacy world event/);
+    assert.equal(store.revision(), 0);
+  }
 });

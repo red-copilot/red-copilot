@@ -195,8 +195,13 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # `audit/rpc.mts` and `agent_workspace/fsops.mts`. Python drops from 12,539 to
 # 12,315 physical lines (43 modules); `audit.py` and `agent_workspace.py` are
 # thin RPC adapters. Re-measured from the tree rather than estimated.
+#
+# World store I/O migration (2026-12-17): world export/fsync, SQLite backup and
+# legacy JSONL import moved into `world/store.mts`; `world/sqlite.py` is a thin
+# adapter around store/import/backup ops. Python drops from 12,315 to 12,286
+# physical lines (43 modules). Re-measured from the tree.
 MAX_MODULES = 43
-MAX_SRC_LINES = 12_315
+MAX_SRC_LINES = 12_286
 
 
 def _module_names() -> set[str]:

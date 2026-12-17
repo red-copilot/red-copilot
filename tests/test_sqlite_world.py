@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import threading
 import time
@@ -258,23 +257,22 @@ def test_sqlite_world_uses_full_synchronous(tmp_path) -> None:
     assert synchronous == 2  # FULL
 
 
-def test_sqlite_world_flush_fsyncs_both_exports_and_the_directory(
-    tmp_path, monkeypatch
-) -> None:
+def test_sqlite_world_flush_writes_both_exports_atomically(tmp_path) -> None:
     repository = SQLiteWorldRepository(tmp_path / "world.db")
     repository.upsert("goal", Goal(id="goal-1", description="durable"))
-    calls: list[int] = []
-    real_fsync = os.fsync
-    monkeypatch.setattr(
-        "harness.world.sqlite.os.fsync",
-        lambda descriptor: calls.append(descriptor) or real_fsync(descriptor),
-    )
 
     repository.flush()
 
-    # Two temporary files are made durable, then the publish directory is
-    # fsynced so the renames survive a crash.
-    assert len(calls) >= 3
+    snapshot = json.loads((tmp_path / "world.snapshot.json").read_text(encoding="utf-8"))
+    assert snapshot["revision"] == 1
+    assert "goal-1" in snapshot["goals"]
+    exported = [
+        json.loads(line)
+        for line in (tmp_path / "world.events.jsonl").read_text(encoding="utf-8").splitlines()
+        if line
+    ]
+    assert [item["object"]["id"] for item in exported] == ["goal-1"]
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_concurrent_snapshot_reads_never_tear_a_committed_revision(tmp_path) -> None:
@@ -529,30 +527,17 @@ def test_readonly_snapshot_shares_the_cache_and_survives_appends(tmp_path) -> No
     assert set(reloaded.observations) == {"obs-a", "obs-b", "obs-external"}
 
 
-def test_sqlite_closes_handles_on_reads_failures_and_backups(tmp_path, monkeypatch) -> None:
-    handles = []
-    connect = sqlite3.connect
-
-    def track(*args, **kwargs):
-        db = connect(*args, **kwargs)
-        handles.append(db)
-        return db
-
-    monkeypatch.setattr(sqlite3, "connect", track)
+def test_sqlite_backup_restores_without_recording_conflicts(tmp_path) -> None:
     repo = SQLiteWorldRepository(tmp_path / "world.db")
     repo.upsert("goal", Goal(id="g", description="saved"))
     with pytest.raises(WorldConflictError):
         repo.remove("goal", "g", expected_revision=0)
-    repo.backup_to(tmp_path / "backup" / "world.db")
+    backup = repo.backup_to(tmp_path / "backup" / "world.db")
     assert repo.revision == 1
-    assert handles
-    try:
-        for db in handles:
-            with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-                db.execute("SELECT 1")
-    finally:
-        for db in handles:
-            db.close()
+    restored = SQLiteWorldRepository(backup)
+    assert restored.revision == 1
+    assert restored.integrity_check()["ok"] is True
+    assert restored.snapshot.goals["g"].description == "saved"
 
 
 def test_duplicate_read_does_not_hide_snapshot_failure(tmp_path, monkeypatch) -> None:
