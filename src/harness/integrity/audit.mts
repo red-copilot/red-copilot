@@ -111,7 +111,7 @@ function inspect(temp: string, result: Fields, report: Report) {
     if (table?.type !== "table") return issue(report, "invalid_core_ledger", "core.db");
     const statement = db.prepare(
       "SELECT seq,event_id,run_id,attempt_id,producer,trust_tier,kind,schema_version," +
-      "causation_id,correlation_id,payload,content_hash,prev_hash,record_hash " +
+      "occurred_at,causation_id,correlation_id,payload,content_hash,prev_hash,record_hash " +
       "FROM core_event ORDER BY seq LIMIT ?",
     );
     return replay(statement.iterate(MAX_EVENTS + 1), result, report);

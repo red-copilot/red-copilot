@@ -24,11 +24,12 @@ MAX_EVIDENCE_BYTES = 1024 * 1024  # noqa: E702
 _REQUIRED = ("result.json", "trace.jsonl")
 _OPTIONAL = ("progress.json", "world.events.jsonl", "world.snapshot.json")  # noqa: E702
 _ENGINE = Path(__file__).resolve().with_name("audit") / "engine.mjs"
+_AUDIT_TIMEOUT_SECONDS = 30.0
 _client = RpcClient(_ENGINE, label="audit", engine_args=("--rpc",))
 
 
 def _call(op: str, /, **args: Any) -> Any:
-    return _client.call(op, args)
+    return _client.call(op, args, timeout=_AUDIT_TIMEOUT_SECONDS)
 
 
 class AuditIssue(BaseModel):

@@ -19,6 +19,11 @@ const FORBIDDEN_CODES: ReadonlySet<string> = new Set([
   "_board",
   "_commander",
   "_families",
+  "_blackboard",
+  "_retrospective",
+  "_retrospective_audit",
+  "_subagents",
+  "_lifecycle",
   "final-report",
 ]);
 

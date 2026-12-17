@@ -81,6 +81,7 @@ import {
   Worker,
 } from "./worker.mts";
 import type {HandoffAction} from "./worker.mts";
+import {writeSubagentConfig} from "./subagent.mts";
 import {
   errorDescription,
   errorName,
@@ -221,6 +222,11 @@ export async function main(options: DriverOptions = {}): Promise<number> {
       modelProxy = null;
     }
   }
+  try {
+    writeSubagentConfig(env, {proxyUrl: modelProxy?.url ?? null});
+  } catch (error) {
+    log(`subagent config write failed: ${errorName(error)}`);
+  }
   const makePiRpc = options.piRpc ??
     (async (slot: number, wake: () => void): Promise<PiRpc> => {
       const args = makePiArgs(env);
@@ -299,6 +305,14 @@ export async function main(options: DriverOptions = {}): Promise<number> {
   const retries = new Map<string, number>();
   for (const [code, budget] of Object.entries(persistedState.codes)) {
     if (budget.task_failure > 0) retries.set(code, budget.task_failure);
+  }
+  const exhausted = queue.filter((entry) =>
+    (retries.get(codeOf(entry)) ?? 0) >= config.maxRetries
+  );
+  if (exhausted.length > 0) {
+    const exhaustedCodes = new Set(exhausted.map((entry) => codeOf(entry)));
+    queue.splice(0, queue.length, ...queue.filter((entry) => !exhaustedCodes.has(codeOf(entry))));
+    log(`dropping persisted exhausted challenges: ${Array.from(exhaustedCodes).join(", ")}`);
   }
   const persistedPaneRestarts = new Map<string, number>();
   for (const [code, budget] of Object.entries(persistedState.codes)) {
@@ -1059,6 +1073,7 @@ export async function main(options: DriverOptions = {}): Promise<number> {
         log(`worker ${slot} exited on its own`);
         recordBudgetEvent("pane_restart", worker.code, "worker process exited");
         const done = await stopWorker(slot);
+        void control.submit(() => solver.close(done.code)).catch(() => undefined);
         requeue(done, {front: true, failed: true});
         spawn(slot);
       }

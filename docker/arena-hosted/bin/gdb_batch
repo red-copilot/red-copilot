@@ -15,12 +15,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 INLINE_LIMIT = 8192
 PREVIEW_LINES = 40
+PREVIEW_BYTES = 1024
 ARTIFACT_DIR = Path(os.environ.get("ARENA_ARTIFACT_DIR", "/work/artifacts"))
 DEFAULT_TIMEOUT = 60.0
 EXIT_TIMEOUT = 124
@@ -34,8 +36,10 @@ def _bounded(out: bytes) -> str:
     log_path = ARTIFACT_DIR / f"gdb-{digest}.log"
     log_path.write_bytes(out)
     parts = out.splitlines(keepends=True)
-    head = b"".join(parts[:PREVIEW_LINES]).decode("utf-8", "replace")
-    tail = b"".join(parts[-PREVIEW_LINES:]).decode("utf-8", "replace")
+    head_bytes = b"".join(parts[:PREVIEW_LINES])[:PREVIEW_BYTES]
+    tail_bytes = b"".join(parts[-PREVIEW_LINES:])[-PREVIEW_BYTES:]
+    head = head_bytes.decode("utf-8", "replace")
+    tail = tail_bytes.decode("utf-8", "replace")
     return (
         f"[truncated: total {len(out)} bytes, full log: {log_path}]\n"
         f"--- first {PREVIEW_LINES} lines ---\n{head}"
@@ -65,25 +69,35 @@ def main(argv: list[str]) -> int:
 
     stdin_bytes = stdin_path.read_bytes() if stdin_path is not None else b""
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             args,
-            input=stdin_bytes,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=DEFAULT_TIMEOUT,
-            check=False,
+            start_new_session=True,
         )
     except FileNotFoundError:
         sys.stderr.write("gdb_batch: gdb is not installed in this image\n")
         return 127
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout or b""
-        sys.stdout.write(_bounded(out))
+    try:
+        out, _ = process.communicate(input=stdin_bytes, timeout=DEFAULT_TIMEOUT)
+        code = process.returncode
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            out, _ = process.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            out, _ = process.communicate()
+        sys.stdout.write(_bounded(out or b""))
         sys.stderr.write(f"gdb_batch: timed out after {DEFAULT_TIMEOUT:g}s\n")
         return EXIT_TIMEOUT
 
-    sys.stdout.write(_bounded(completed.stdout))
-    return completed.returncode
+    sys.stdout.write(_bounded(out))
+    return code
 
 
 if __name__ == "__main__":

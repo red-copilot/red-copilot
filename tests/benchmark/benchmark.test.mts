@@ -183,6 +183,8 @@ test("arena parsing and helpers cover platform metadata edge cases", (t) => {
   assert.equal(Buffer.from(utf.data_base64 ?? "", "base64").toString("utf8"), "hé");
   const empty = arena.decodeDownload({});
   assert.equal(empty.data_base64, null);
+  assert.equal(arena.decodeDownload({encoding: "base64", content: "aGk="}, 1).data_base64, null);
+  assert.equal(arena.decodeDownload({encoding: "base64", content: "aGk="}, 2).data_base64, "aGk=");
   const raw64 = arena.decodeDownload(Buffer.from("raw").toString("base64"));
   assert.equal(raw64.encoding, "base64");
   assert.equal(Buffer.from(raw64.data_base64 ?? "", "base64").toString("utf8"), "raw");
@@ -190,6 +192,7 @@ test("arena parsing and helpers cover platform metadata edge cases", (t) => {
   assert.equal(rawText.encoding, "utf-8");
   assert.equal(Buffer.from(rawText.data_base64 ?? "", "base64").toString("utf8"), "!!!notb64");
   assert.equal(arena.decodeDownload(123).encoding, "unknown");
+  assert.equal(arena.bodyText(true), "boolean");
 
   assert.deepEqual(arena.accessLines({}), []);
   assert.deepEqual(arena.accessLines({wireguard: "wg", vpn: {host: "h", port: 1, bad: {}}, socks: 5, proxy: true}), [

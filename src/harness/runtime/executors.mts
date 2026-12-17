@@ -125,6 +125,20 @@ export function planExecutorSessions(input: ExecutorPlanInput): ExecutorPlanResu
     };
   }
   const share = splitBudgets(input.budgets, specs.length);
+  for (const field of SPLIT_BUDGET_FIELDS) {
+    const original = input.budgets[field];
+    const perSession = share[field];
+    if (original === null || original === undefined) continue;
+    if (perSession === null || perSession === undefined) continue;
+    const total = asNumber(perSession) * specs.length;
+    const declared = asNumber(original);
+    const tolerance = field === "max_cost_usd" ? 1e-12 * Math.max(1, Math.abs(declared)) : 0;
+    if (total > declared + tolerance) {
+      throw new ValueError(
+        `${field}=${declared} cannot be split across ${specs.length} executors without exceeding the declared budget`,
+      );
+    }
+  }
   const sessions = specs.map((sessionId, index) => {
     const executorId = input.executor_ids[index] ?? sessionId;
     const root = join(
@@ -248,7 +262,7 @@ export function findingsSnapshot(input: FindingsSnapshotInput): FindingsSnapshot
   const findings = join(input.run_dir, SHARED_DIRNAME, SHARED_FINDINGS_NAME);
   const raw = secureReadRegular(findings, MAX_FINDINGS_BYTES);
   if (raw === null) return null;
-  const payload = Buffer.from(raw.toString("utf8"), "utf8");
+  const payload = Buffer.from(raw);
   const digest = createHash("sha256").update(payload).digest("hex");
   if (digest === input.digest) return null;
   const limit = Math.max(input.limit, 1);

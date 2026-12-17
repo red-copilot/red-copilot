@@ -1,9 +1,9 @@
 import {createHash, randomBytes, randomUUID} from "node:crypto";
 import {
-  chmodSync,
-  chownSync,
   closeSync,
   constants,
+  fchmodSync,
+  fchownSync,
   fstatSync,
   fsyncSync,
   lstatSync,
@@ -11,11 +11,9 @@ import {
   mkdtempSync,
   openSync,
   readdirSync,
-  readFileSync,
   readSync,
   renameSync,
   rmSync,
-  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -27,7 +25,6 @@ import {
   workspaceIdentity,
   workspacePermissionActions,
 } from "./layout.mts";
-import type {PermissionEntry} from "./layout.mts";
 import {
   finalizeTreeManifest,
   planTaskCopy,
@@ -55,12 +52,26 @@ const flag = (name: string): number =>
   (constants as Record<string, number | undefined>)[name] ?? 0;
 
 const O_CLOEXEC = flag("O_CLOEXEC");
-const O_DIRECTORY = flag("O_DIRECTORY");
-const O_NOFOLLOW = flag("O_NOFOLLOW");
 const O_NONBLOCK = flag("O_NONBLOCK");
-const DIR_FLAGS = constants.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
-const READ_FLAGS = constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC;
-const WRITE_FLAGS = constants.O_WRONLY | constants.O_CREAT | O_NOFOLLOW | O_CLOEXEC;
+
+function requireFlag(name: string): number {
+  const value = flag(name);
+  if (value === 0) throw errorWithName("OSError", `platform does not support ${name}`);
+  return value;
+}
+
+function dirFlags(): number {
+  return constants.O_RDONLY | requireFlag("O_DIRECTORY") |
+    requireFlag("O_NOFOLLOW") | O_CLOEXEC;
+}
+
+function readFlags(): number {
+  return constants.O_RDONLY | requireFlag("O_NOFOLLOW") | O_NONBLOCK | O_CLOEXEC;
+}
+
+function writeFlags(): number {
+  return constants.O_WRONLY | constants.O_CREAT | requireFlag("O_NOFOLLOW") | O_CLOEXEC;
+}
 
 function errnoCode(error: unknown): string | undefined {
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -79,25 +90,43 @@ function isMissing(error: unknown): boolean {
 }
 
 function isSeedFailure(error: unknown): boolean {
+  const code = errnoCode(error);
+  if (code !== undefined && /^E[A-Z0-9]+$/.test(code)) return true;
   const name = errorName(error);
   return (
     isMissing(error) ||
     name === "OSError" ||
     name === "ValueError" ||
-    name === "TypeError"
+    name === "FileExistsError" ||
+    name === "PermissionError" ||
+    name === "NotADirectoryError" ||
+    name === "IsADirectoryError"
   );
 }
 
+const ERRNO_ERROR_NAMES: Record<string, string> = {
+  ENOENT: "FileNotFoundError",
+  EEXIST: "FileExistsError",
+  EACCES: "PermissionError",
+  EPERM: "PermissionError",
+  ENOTDIR: "NotADirectoryError",
+  EISDIR: "IsADirectoryError",
+};
+
 function mapError(error: unknown): never {
-  if (error instanceof Error) {
-    if (error.name === "ValueError" || error.name === "FileNotFoundError" ||
-        error.name === "OSError") {
-      throw error;
-    }
+  const name = errorName(error);
+  if (error instanceof Error && (
+    name === "ValueError" || name === "TypeError" || name === "FileNotFoundError" ||
+    name === "FileExistsError" || name === "PermissionError" ||
+    name === "NotADirectoryError" || name === "IsADirectoryError" || name === "OSError"
+  )) {
+    throw error;
   }
+  const code = errnoCode(error);
+  const mappedName = (code !== undefined ? ERRNO_ERROR_NAMES[code] : undefined) ??
+    (isMissing(error) ? "FileNotFoundError" : "OSError");
   const message = error instanceof Error ? error.message : String(error);
-  const mapped = errorWithName(isMissing(error) ? "FileNotFoundError" : "OSError", message);
-  throw mapped;
+  throw errorWithName(mappedName, message);
 }
 
 function guard<T>(fn: () => T): T {
@@ -125,17 +154,17 @@ function relativeParts(relative: string): string[] {
 
 function openDirBeneath(root: string, relative: string, create = false): number {
   const parts = relativeParts(relative);
-  let fd = openSync(root, DIR_FLAGS);
+  let fd = openSync(root, dirFlags());
   try {
     for (const part of parts) {
       const childPath = procPath(fd, part);
       let child: number;
       try {
-        child = openSync(childPath, DIR_FLAGS);
+        child = openSync(childPath, dirFlags());
       } catch (error) {
         if (!create || errnoCode(error) !== "ENOENT") throw error;
         mkdirSync(childPath, {mode: 0o700});
-        child = openSync(childPath, DIR_FLAGS);
+        child = openSync(childPath, dirFlags());
       }
       closeSync(fd);
       fd = child;
@@ -174,7 +203,7 @@ function readSeed(root: string, relative: string, limit: number): string {
   const dirFd = openDirBeneath(root, parent, false);
   let fd = -1;
   try {
-    fd = openSync(procPath(dirFd, name), READ_FLAGS);
+    fd = openSync(procPath(dirFd, name), readFlags());
     if (!fstatSync(fd, {bigint: true}).isFile()) {
       throw errorWithName("OSError", `expected a regular file: ${relative}`);
     }
@@ -199,6 +228,42 @@ function readSeed(root: string, relative: string, limit: number): string {
   }
 }
 
+function readRegularBytes(root: string, relative: string, limit: number | null): Buffer {
+  const {parent, name} = splitRelative(relative);
+  let dirFd = -1;
+  let fd = -1;
+  try {
+    dirFd = openDirBeneath(root, parent, false);
+    fd = openSync(procPath(dirFd, name), readFlags());
+    if (!fstatSync(fd, {bigint: true}).isFile()) {
+      throw errorWithName("OSError", `expected a regular file: ${relative}`);
+    }
+    const chunks: Buffer[] = [];
+    let length = 0;
+    const cap = limit === null ? null : limit + 1;
+    while (cap === null || length < cap) {
+      const want = cap === null ? 1024 * 1024 : Math.min(1024 * 1024, cap - length);
+      if (want <= 0) break;
+      const buffer = Buffer.allocUnsafe(want);
+      const count = readSync(fd, buffer, 0, want, null);
+      if (count === 0) break;
+      chunks.push(count === want ? buffer : buffer.subarray(0, count));
+      length += count;
+    }
+    if (limit !== null && length > limit) {
+      throw errorWithName("OSError", `file exceeds ${limit} bytes: ${relative}`);
+    }
+    return length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, length);
+  } finally {
+    if (fd >= 0) {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
+    if (dirFd >= 0) {
+      try { closeSync(dirFd); } catch { /* already closed */ }
+    }
+  }
+}
+
 function writeSeed(workspace: string, relative: string, text: string): string {
   const normalized = normalizePosixPath(relative);
   const {parent, name} = splitRelative(normalized);
@@ -207,7 +272,7 @@ function writeSeed(workspace: string, relative: string, text: string): string {
   const tempPath = procPath(dirFd, temporary);
   let fd = -1;
   try {
-    fd = openSync(tempPath, WRITE_FLAGS | constants.O_EXCL, 0o600);
+    fd = openSync(tempPath, writeFlags() | constants.O_EXCL, 0o600);
     writeAll(fd, Buffer.from(text, "utf8"));
     fsyncSync(fd);
     closeSync(fd);
@@ -232,7 +297,7 @@ export function createWorkspace(runDir: string): string {
     try {
       mkdirSync(plan.notes, {mode: plan.mode});
     } catch (error) {
-      if (errnoCode(error) !== "EEXIST" || !statSync(plan.notes).isDirectory()) throw error;
+      if (errnoCode(error) !== "EEXIST" || !lstatSync(plan.notes).isDirectory()) throw error;
     }
     return plan.workspace;
   });
@@ -326,7 +391,7 @@ function hashFile(root: string, relative: string, chunkBytes: number): ManifestE
   let fd = -1;
   try {
     dirFd = openDirBeneath(root, parent, false);
-    fd = openSync(procPath(dirFd, name), READ_FLAGS);
+    fd = openSync(procPath(dirFd, name), readFlags());
     if (!fstatSync(fd, {bigint: true}).isFile()) {
       throw errorWithName("OSError", "expected a regular file");
     }
@@ -373,17 +438,95 @@ export function validateTaskInputs(taskDir: string, entrypoint: string): null {
 }
 
 function chmodTree(root: string, fileMode: number, dirMode: number): void {
-  const children = readdirSync(root);
-  for (const name of children) {
-    const child = joinPath(root, name);
-    const info = lstatSync(child);
-    if (info.isDirectory()) {
-      chmodTree(child, fileMode, dirMode);
-    } else if (info.isFile()) {
-      chmodSync(child, fileMode);
+  const rootFd = openDirBeneath(root, ".", false);
+  const walk = (dirFd: number): void => {
+    const names = readdirSync(procPath(dirFd));
+    for (const name of names) {
+      const child = procPath(dirFd, name);
+      let info;
+      try {
+        info = lstatSync(child);
+      } catch (error) {
+        if (isMissing(error)) continue;
+        throw error;
+      }
+      if (info.isDirectory()) {
+        let childFd = -1;
+        try {
+          childFd = openSync(child, dirFlags());
+          if (!fstatSync(childFd).isDirectory()) continue;
+          walk(childFd);
+          fchmodSync(childFd, dirMode);
+        } catch (error) {
+          if (isMissing(error) || errnoCode(error) === "ELOOP") continue;
+          throw error;
+        } finally {
+          if (childFd >= 0) {
+            try { closeSync(childFd); } catch { /* already closed */ }
+          }
+        }
+      } else if (info.isFile()) {
+        let fileFd = -1;
+        try {
+          fileFd = openSync(child, readFlags());
+          if (!fstatSync(fileFd).isFile()) continue;
+          fchmodSync(fileFd, fileMode);
+        } catch (error) {
+          if (isMissing(error) || errnoCode(error) === "ELOOP") continue;
+          throw error;
+        } finally {
+          if (fileFd >= 0) {
+            try { closeSync(fileFd); } catch { /* already closed */ }
+          }
+        }
+      }
     }
+    fchmodSync(dirFd, dirMode);
+  };
+  try {
+    walk(rootFd);
+  } finally {
+    try { closeSync(rootFd); } catch { /* already closed */ }
   }
-  chmodSync(root, dirMode);
+}
+
+export function makeWritableTree(root: string): void {
+  let rootFd = -1;
+  try {
+    rootFd = openSync(root, dirFlags());
+  } catch {
+    return;
+  }
+  const walk = (dirFd: number): void => {
+    try { fchmodSync(dirFd, 0o700); } catch { /* best effort */ }
+    const names = readdirSync(procPath(dirFd));
+    for (const name of names) {
+      const child = procPath(dirFd, name);
+      const info = lstatSync(child);
+      if (info.isDirectory()) {
+        const childFd = openSync(child, dirFlags());
+        try {
+          if (fstatSync(childFd).isDirectory()) walk(childFd);
+        } finally {
+          closeSync(childFd);
+        }
+      } else if (info.isFile()) {
+        const fileFd = openSync(child, readFlags());
+        try {
+          if (fstatSync(fileFd).isFile()) fchmodSync(fileFd, 0o600);
+        } finally {
+          closeSync(fileFd);
+        }
+      }
+    }
+  };
+  try {
+    walk(rootFd);
+  } catch {
+    // Best-effort cleanup; the caller preserves the original failure.
+  } finally {
+    try { closeSync(rootFd); } catch { /* already closed */ }
+  }
 }
 
 export function prepareTaskView(
@@ -418,11 +561,11 @@ export function prepareTaskView(
         try {
           dirFd = openDirBeneath(source, sourceParts.parent, false);
           const before = fstatSync(
-            (inputFd = openSync(procPath(dirFd, sourceParts.name), READ_FLAGS)),
+            (inputFd = openSync(procPath(dirFd, sourceParts.name), readFlags())),
             {bigint: true},
           );
           if (!before.isFile()) throw errorWithName("OSError", "expected a regular file");
-          outputFd = openSync(target, WRITE_FLAGS | constants.O_EXCL, 0o666);
+          outputFd = openSync(target, writeFlags() | constants.O_EXCL, 0o666);
           const hash = createHash("sha256");
           let copied = 0;
           while (true) {
@@ -462,7 +605,12 @@ export function prepareTaskView(
       chmodTree(stage, copyPlan.file_mode, copyPlan.dir_mode);
       renameSync(stage, destination);
     } catch (error) {
-      rmSync(stage, {recursive: true, force: true});
+      try {
+        makeWritableTree(stage);
+        rmSync(stage, {recursive: true, force: true});
+      } catch {
+        // Preserve the original failure; cleanup is best effort.
+      }
       throw error;
     }
     verifyTaskViewManifest(sourcePairs, treeManifest(destination, null));
@@ -472,85 +620,144 @@ export function prepareTaskView(
 
 export function prepareWorkspaceForContainer(workspace: string): [number, number] {
   return guard(() => {
-    const identity = workspaceIdentity(lstatSync(workspace).mode);
-    const walk = (directory: string): void => {
-      let names: string[];
-      const entries: PermissionEntry[] = [];
-      try {
-        names = readdirSync(directory);
-      } catch {
-        return;
-      }
-      for (const name of names) {
-        const child = joinPath(directory, name);
-        let info;
-        try {
-          info = lstatSync(child);
-        } catch {
-          continue;
-        }
-        entries.push({path: child, mode: info.mode});
-      }
-      entries.push({path: directory, mode: null});
-      for (const action of workspacePermissionActions(entries)) {
-        chmodSync(action.path, action.mode);
-      }
-      for (const name of names) {
-        const child = joinPath(directory, name);
-        let info;
-        try {
-          info = lstatSync(child);
-        } catch {
-          continue;
-        }
-        if (info.isDirectory()) walk(child);
-      }
-    };
-    walk(workspace);
-    return identity;
-  });
-}
-
-function uniqueTempName(workspace: string, prefix: string): string {
-  for (let attempt = 0; attempt < 16; attempt += 1) {
-    const candidate = joinPath(workspace, `${prefix}${randomBytes(8).toString("hex")}.tmp`);
+    let rootFd: number;
     try {
-      lstatSync(candidate);
+      rootFd = openDirBeneath(workspace, ".", false);
     } catch (error) {
-      if (isMissing(error)) return candidate;
+      if (errnoCode(error) === "ENOTDIR" || errnoCode(error) === "ELOOP") {
+        throw valueError("agent workspace must be a real directory");
+      }
       throw error;
     }
-  }
-  throw errorWithName("OSError", "could not allocate workspace temp file");
+    try {
+      const rootInfo = fstatSync(rootFd);
+      if (!rootInfo.isDirectory()) {
+        throw errorWithName("OSError", "agent workspace must be a real directory");
+      }
+      const identity = workspaceIdentity(rootInfo.mode);
+      const dirMode = (): number | null => {
+        const actions = workspacePermissionActions([{path: "", mode: null}]);
+        return actions[0]?.mode ?? null;
+      };
+      const fileMode = (mode: number): number | null => {
+        const actions = workspacePermissionActions([{path: "", mode}]);
+        return actions[0]?.mode ?? null;
+      };
+      const walk = (dirFd: number): void => {
+        let names: string[];
+        try {
+          names = readdirSync(procPath(dirFd));
+        } catch {
+          const mode = dirMode();
+          if (mode !== null) {
+            try { fchmodSync(dirFd, mode); } catch { /* directory is not ours */ }
+          }
+          return;
+        }
+        for (const name of names) {
+          const child = procPath(dirFd, name);
+          let info;
+          try {
+            info = lstatSync(child);
+          } catch {
+            continue;
+          }
+          if (info.isSymbolicLink()) continue;
+          if (info.isDirectory()) {
+            let childFd = -1;
+            try {
+              childFd = openSync(child, dirFlags());
+              const actual = fstatSync(childFd);
+              if (!actual.isDirectory()) continue;
+              const mode = fileMode(actual.mode);
+              if (mode !== null) fchmodSync(childFd, mode);
+              walk(childFd);
+            } catch {
+              // Missing, symlinked or unreadable entries are skipped.
+            } finally {
+              if (childFd >= 0) {
+                try { closeSync(childFd); } catch { /* already closed */ }
+              }
+            }
+          } else if (info.isFile()) {
+            let fileFd = -1;
+            try {
+              fileFd = openSync(child, readFlags());
+              const actual = fstatSync(fileFd);
+              if (!actual.isFile()) continue;
+              const mode = fileMode(actual.mode);
+              if (mode !== null) fchmodSync(fileFd, mode);
+            } catch {
+              // Missing, symlinked or unreadable entries are skipped.
+            } finally {
+              if (fileFd >= 0) {
+                try { closeSync(fileFd); } catch { /* already closed */ }
+              }
+            }
+          }
+        }
+        const mode = dirMode();
+        if (mode !== null) fchmodSync(dirFd, mode);
+      };
+      walk(rootFd);
+      return identity;
+    } finally {
+      try { closeSync(rootFd); } catch { /* already closed */ }
+    }
+  });
 }
 
 export function syncWorkspace(runDir: string, workspace: string): null {
   return guard(() => {
-    for (const entry of syncViewPlan(runDir, workspace)) {
-      const data = readFileSync(entry.source);
-      const temp = uniqueTempName(workspace, entry.prefix);
-      let fd = -1;
-      try {
-        fd = openSync(temp, WRITE_FLAGS | constants.O_EXCL, 0o600);
-        writeAll(fd, data);
-        fsyncSync(fd);
-        closeSync(fd);
-        fd = -1;
-        const info = statSync(workspace);
-        chownSync(temp, info.uid, info.gid);
-        chmodSync(temp, entry.mode);
-        renameSync(temp, entry.destination);
-      } finally {
-        if (fd >= 0) {
-          try { closeSync(fd); } catch { /* already closed */ }
-        }
+    const rootFd = openDirBeneath(workspace, ".", false);
+    try {
+      const rootInfo = fstatSync(rootFd);
+      if (!rootInfo.isDirectory()) {
+        throw errorWithName("OSError", "agent workspace must be a real directory");
+      }
+      for (const entry of syncViewPlan(runDir, workspace)) {
+        const data = readRegularBytes(runDir, entry.name, null);
+        let fd = -1;
+        let temp = "";
+        let created = false;
         try {
-          if (lstatSync(temp)) unlinkSync(temp);
-        } catch {
-          // The rename removed the temporary entry.
+          for (let attempt = 0; attempt < 16; attempt += 1) {
+            const candidate = `.${entry.name}.${randomBytes(8).toString("hex")}.tmp`;
+            const candidatePath = procPath(rootFd, candidate);
+            try {
+              fd = openSync(candidatePath, writeFlags() | constants.O_EXCL, 0o600);
+              temp = candidatePath;
+              created = true;
+              break;
+            } catch (error) {
+              if (errnoCode(error) === "EEXIST") continue;
+              throw error;
+            }
+          }
+          if (!created) {
+            throw errorWithName("OSError", "could not allocate workspace temp file");
+          }
+          writeAll(fd, data);
+          fsyncSync(fd);
+          fchownSync(fd, rootInfo.uid, rootInfo.gid);
+          fchmodSync(fd, entry.mode);
+          closeSync(fd);
+          fd = -1;
+          renameSync(temp, procPath(rootFd, entry.name));
+          created = false;
+          fsyncSync(rootFd);
+        } finally {
+          if (fd >= 0) {
+            try { closeSync(fd); } catch { /* already closed */ }
+          }
+          if (created) {
+            try { unlinkSync(temp); } catch { /* best effort */ }
+          }
         }
       }
+      return null;
+    } finally {
+      try { closeSync(rootFd); } catch { /* already closed */ }
     }
-    return null;
   });
 }

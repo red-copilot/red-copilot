@@ -151,7 +151,10 @@ export class RpcEngine {
           data["name"] ?? null,
         );
       case "arena.decode_download":
-        return arena.decodeDownload(data["payload"]);
+        return arena.decodeDownload(
+          data["payload"],
+          typeof data["max_bytes"] === "number" ? data["max_bytes"] : null,
+        );
       case "arena.access_lines":
         return arena.accessLines(record(data["access"]));
       case "arena.build_objective":

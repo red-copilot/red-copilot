@@ -1,8 +1,19 @@
 #!/bin/sh
-# Root-side wrapper allowed by sudoers for the unprivileged arena user; the
-# TypeScript sub-agent helper drops the Pi child to nobody itself.
+# Root-side wrapper allowed by sudoers for the unprivileged arena user. It
+# clears worker-controlled environment variables before invoking the helper;
+# the helper reads its root-owned config and drops the Pi child to nobody.
+set -eu
 if [ "$(id -u)" != "0" ]; then
     echo "arena_subagent: root wrapper must be entered through sudo" >&2
     exit 2
 fi
-exec node /opt/arena/agent.mjs subagent "$@"
+exec env -i \
+    PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    HOME=/root \
+    LANG=C.UTF-8 \
+    ARENA_SUBAGENT_ELEVATED=1 \
+    ARENA_STATE_DIR=/work/run/state \
+    ARENA_SUBAGENT_CONFIG=/work/run/state/subagent-env.json \
+    SUDO_UID="${SUDO_UID:-}" \
+    SUDO_GID="${SUDO_GID:-}" \
+    node /opt/arena/agent.mjs subagent "$@"

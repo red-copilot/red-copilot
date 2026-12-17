@@ -158,15 +158,15 @@ test("arena attempt, participant, materials and handout planning", () => {
       session_metadata: {},
       case_id: "case",
     }),
-    "c1",
+    "case",
   );
   assert.equal(
     arena.submissionChallengeId({
       submission_metadata: {challenge_id: "c2"},
-      session_metadata: {},
+      session_metadata: {arena_challenge_id: "c3"},
       case_id: "case",
     }),
-    "c2",
+    "c3",
   );
   assert.equal(
     arena.submissionChallengeId({

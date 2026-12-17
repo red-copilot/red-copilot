@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import {chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from "node:fs";
 import {join} from "node:path";
 import {test} from "node:test";
-import {subagentMain} from "../../src/harness/hosted/subagent.mts";
+import {
+  safeCode,
+  subagentMain,
+  writeSubagentConfig,
+} from "../../src/harness/hosted/subagent.mts";
 import {tempDir} from "./support.mts";
 
 function fakePi(dir: string, body: string): string {
@@ -85,6 +89,12 @@ function subagentEnv(tmp: string, pi: string, extra: NodeJS.ProcessEnv = {}): No
     ...extra,
   };
 }
+
+test("subagent safeCode sanitizes paths and empty names", () => {
+  assert.equal(safeCode("../a b"), "a_b");
+  assert.equal(safeCode("..."), "unknown");
+  assert.equal(safeCode(""), "unknown");
+});
 
 test("subagent runs isolated Pi child, strips solver credentials and saves a report", async (t) => {
   const tmp = tempDir(t);
@@ -178,6 +188,38 @@ test("subagent rejects nested dispatch, cross-challenge spawning, bad args and o
   const noModel = await denied(["-o", "x"], {...base, MODEL_NAME: ""});
   assert.equal(noModel.code, 2);
   assert.match(noModel.stderr, /MODEL_NAME/);
+});
+
+test("subagent reports a missing executable promptly and writes a non-secret root config", async (t) => {
+  const tmp = tempDir(t);
+  const missing = join(tmp, "missing-pi");
+  const env = subagentEnv(tmp, missing, {MODEL_API_KEY: "real-secret-key"});
+  const started = Date.now();
+  const captured = await capture(() =>
+    subagentMain(["--role", "general", "-o", "x", "--timeout", "5"], {env})
+  );
+  assert.equal(captured.result, 127);
+  assert.ok(Date.now() - started < 3000);
+  const state = join(tmp, "state");
+  writeSubagentConfig(
+    {...env, ARENA_STATE_DIR: state, MODEL_BASE_URL: "https://upstream.example"},
+    {proxyUrl: "http://127.0.0.1:19090/v1"},
+  );
+  const configPath = join(state, "subagent-env.json");
+  const raw = readFileSync(configPath, "utf8");
+  assert.ok(!raw.includes("real-secret-key"));
+  assert.ok(!raw.includes("solver-secret"));
+  const parsed = JSON.parse(raw) as {version: number; env: Record<string, string>};
+  assert.equal(parsed.version, 1);
+  assert.equal(parsed.env["MODEL_API_KEY"], "arena-model-proxy-local");
+  assert.equal(parsed.env["MODEL_BASE_URL"], "http://127.0.0.1:19090/v1");
+  const stateTwo = join(tmp, "state-two");
+  writeSubagentConfig({...env, ARENA_STATE_DIR: stateTwo, MODEL_API_KEY: "another-secret"});
+  const withoutProxy = JSON.parse(
+    readFileSync(join(stateTwo, "subagent-env.json"), "utf8"),
+  ) as {env: Record<string, string>};
+  assert.equal(withoutProxy.env["MODEL_API_KEY"], undefined);
+  assert.ok(!JSON.stringify(withoutProxy).includes("another-secret"));
 });
 
 test("subagent enforces per-challenge quota and busy slots", async (t) => {

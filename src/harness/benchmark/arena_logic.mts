@@ -192,16 +192,25 @@ export function matchEntry(
   return matches.length === 1 ? matches[0] ?? null : null;
 }
 
-export function decodeDownload(payload: unknown): {data_base64: string | null; encoding: string} {
+export function decodeDownload(
+  payload: unknown,
+  maxBytes: number | null = null,
+): {data_base64: string | null; encoding: string} {
   const strictBase64 = (text: string): Buffer | null => {
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
       return null;
     }
-    try {
-      return Buffer.from(text, "base64");
-    } catch {
-      return null;
+    if (maxBytes !== null) {
+      const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+      const decodedSize = Math.floor(text.length * 3 / 4) - padding;
+      if (decodedSize > maxBytes) return null;
     }
+    return Buffer.from(text, "base64");
+  };
+  const utf8Base64 = (text: string): string | null => {
+    const encoded = Buffer.from(text, "utf8");
+    if (maxBytes !== null && encoded.length > maxBytes) return null;
+    return encoded.toString("base64");
   };
   if (isRecord(payload)) {
     const data = first(payload, ["base64", "content", "data", "body"]);
@@ -214,7 +223,7 @@ export function decodeDownload(payload: unknown): {data_base64: string | null; e
           encoding,
         };
       }
-      return {data_base64: Buffer.from(data, "utf8").toString("base64"), encoding};
+      return {data_base64: utf8Base64(data), encoding};
     }
     return {data_base64: null, encoding};
   }
@@ -223,7 +232,7 @@ export function decodeDownload(payload: unknown): {data_base64: string | null; e
     if (decoded !== null) {
       return {data_base64: decoded.toString("base64"), encoding: "base64"};
     }
-    return {data_base64: Buffer.from(payload, "utf8").toString("base64"), encoding: "utf-8"};
+    return {data_base64: utf8Base64(payload), encoding: "utf-8"};
   }
   return {data_base64: null, encoding: "unknown"};
 }
@@ -842,9 +851,8 @@ export function submissionChallengeId(input: {
   session_metadata: Fields;
   case_id: unknown;
 }): string | null {
-  const value = input.submission_metadata["challengeId"] ||
-    input.submission_metadata["challenge_id"];
-  if (typeof value === "string" && value) return value;
+  // Submission metadata is Agent-controlled; always route to the provisioned
+  // session challenge id instead of trusting the submission payload.
   const fallback = input.session_metadata["arena_challenge_id"] || input.case_id;
   return typeof fallback === "string" && fallback ? fallback : null;
 }

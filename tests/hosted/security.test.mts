@@ -16,6 +16,7 @@ import {
   subagentIdentity,
 } from "../../src/harness/hosted/isolation.mts";
 import {
+  normalizeModelBaseUrl,
   prepareRuntime,
   prepareVshellMcp,
   writeModelConfigFiles,
@@ -191,6 +192,92 @@ test("model proxy rotates on structured auth errors, retries, and emits a marker
   assert.equal(ackModelMarker(env), false);
 });
 
+test("model config writes the VShell MCP bridge when the loopback port is ready", async (t) => {
+  const tmp = tempDir(t);
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  t.after(() => server.close());
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("no port");
+  const readyPath = join(tmp, "ready");
+  const ready = await prepareVshellMcp(
+    {PI_CODING_AGENT_DIR: join(tmp, "pi-agent")},
+    {port: address.port, readyPath},
+  );
+  assert.equal(ready, true);
+  assert.equal(readFileSync(readyPath, "utf8"), "1");
+  const mcp = JSON.parse(readFileSync(join(tmp, "pi-agent", "mcp.json"), "utf8")) as {
+    mcpServers: {vshell: {args: string[]}};
+  };
+  assert.equal(mcp.mcpServers.vshell.args[0], `http://127.0.0.1:${address.port}/sse`);
+  const notReadyPath = join(tmp, "not-ready");
+  assert.equal(
+    await prepareVshellMcp({}, {port: 1, readyPath: notReadyPath}),
+    false,
+  );
+  assert.equal(readFileSync(notReadyPath, "utf8"), "0");
+});
+
+test("model URL normalization preserves provider version paths", () => {
+  assert.equal(normalizeModelBaseUrl("https://relay.example"), "https://relay.example/v1");
+  assert.equal(normalizeModelBaseUrl("https://relay.example/"), "https://relay.example/v1");
+  assert.equal(normalizeModelBaseUrl("https://relay.example/v1"), "https://relay.example/v1");
+  assert.equal(
+    normalizeModelBaseUrl("https://open.bigmodel.cn/api/paas/v4"),
+    "https://open.bigmodel.cn/api/paas/v4",
+  );
+  assert.equal(
+    normalizeModelBaseUrl("https://ark.example/api/v3/"),
+    "https://ark.example/api/v3",
+  );
+  assert.equal(
+    normalizeModelBaseUrl("https://relay.example/v1/chat/completions"),
+    "https://relay.example/v1",
+  );
+  assert.equal(normalizeModelBaseUrl(""), "");
+  assert.equal(normalizeModelBaseUrl("not a url"), "not a url");
+});
+
+test("model proxy redacts upstream error bodies and keeps context errors out of quota", async (t) => {
+  const tmp = tempDir(t);
+  const key = "super-secret-echo-key";
+  const upstream = await startServer((_request, response) => {
+    const body = JSON.stringify({
+      error: {
+        code: "context_length_exceeded",
+        message: `context_length_exceeded; rejected key ${key}`,
+      },
+    });
+    response.writeHead(400, {
+      "content-type": "application/json",
+      "content-length": String(Buffer.byteLength(body)),
+    });
+    response.end(body);
+  });
+  t.after(() => upstream.close());
+  const env: NodeJS.ProcessEnv = {
+    ARENA_NOTES_DIR: join(tmp, "notes"),
+    MODEL_BASE_URL: upstream.url,
+    MODEL_API_KEY: key,
+    MODEL_NAME: "m1",
+  };
+  initializeCredentials(env);
+  const proxy = await startModelProxy({env, port: 0});
+  t.after(() => proxy.close());
+  const response = await fetch(`${proxy.url}/chat/completions`, {
+    method: "POST",
+    headers: {"content-type": "application/json", authorization: "Bearer placeholder"},
+    body: JSON.stringify({model: "m1", messages: []}),
+  });
+  assert.equal(response.status, 400);
+  const text = await response.text();
+  assert.ok(!text.includes(key));
+  assert.match(text, /\[redacted\]/);
+  const events = readFileSync(modelEventsPath(env), "utf8");
+  assert.ok(events.includes("client_error"));
+  assert.ok(!events.includes("quota"));
+});
+
 test("model proxy treats rate limits as observe-only and denies single-key rotation", async (t) => {
   const tmp = tempDir(t);
   const upstream = await startServer((_request, response) => {
@@ -298,6 +385,24 @@ test("model config preparation writes reasoning, context window, and optional VS
   };
   assert.equal(settings.defaultThinkingLevel, "high");
   assert.deepEqual(settings.compaction, {enabled: true, reserveTokens: 8192});
+  const fallbackDir = join(tmp, "pi-agent-fallback");
+  writeModelConfigFiles({
+    PI_CODING_AGENT_DIR: fallbackDir,
+    MODEL_BASE_URL: "https://plain.example",
+    MODEL_NAME: "plain",
+    MODEL_CONTEXT_WINDOW: "invalid",
+    MODEL_MAX_TOKENS: "-5",
+    ARENA_THINKING: "bogus",
+  });
+  const fallbackModels = JSON.parse(
+    readFileSync(join(fallbackDir, "models.json"), "utf8"),
+  ) as {providers: {arena: {models: Array<{contextWindow: number; maxTokens: number}>}}};
+  assert.equal(fallbackModels.providers.arena.models[0]?.contextWindow, 1_000_000);
+  assert.equal(fallbackModels.providers.arena.models[0]?.maxTokens, 65_536);
+  const fallbackSettings = JSON.parse(
+    readFileSync(join(fallbackDir, "settings.json"), "utf8"),
+  ) as {defaultThinkingLevel: string};
+  assert.equal(fallbackSettings.defaultThinkingLevel, "medium");
   assert.ok(logs[0]?.includes("deepseek-v4.1-flash"));
 
   const plainEnv = {...env, MODEL_NAME: "plain-model", MODEL_BASE_URL: "https://plain.example/v1", ARENA_THINKING: "invalid"};

@@ -220,6 +220,38 @@ function contentHashForPayload(event, eventId, payloadJson) {
     "correlation_id",
     "event_id",
     "kind",
+    "occurred_at",
+    "payload",
+    "producer",
+    "run_id",
+    "schema_version",
+    "trust_tier"
+  ];
+  const values = {
+    attempt_id: event.attempt_id,
+    causation_id: event.causation_id,
+    correlation_id: event.correlation_id,
+    event_id: eventId,
+    kind: event.kind,
+    occurred_at: event.occurred_at,
+    producer: event.producer,
+    run_id: event.run_id,
+    schema_version: SCHEMA_VERSION,
+    trust_tier: trustTier(event.kind)
+  };
+  const parts = keys.map((key) => {
+    const serialized = key === "payload" ? payloadJson : JSON.stringify(values[key]);
+    return JSON.stringify(key) + ":" + serialized;
+  });
+  return sha256("{" + parts.join(",") + "}");
+}
+function legacyContentHashForPayload(event, eventId, payloadJson) {
+  const keys = [
+    "attempt_id",
+    "causation_id",
+    "correlation_id",
+    "event_id",
+    "kind",
     "payload",
     "producer",
     "run_id",
@@ -350,7 +382,13 @@ var EventLog = class {
         );
       }
       const digest = contentHashForPayload(normalized, eventId, payloadJson);
-      prepared.push({ normalized, event_id: eventId, digest, payload_json: payloadJson });
+      prepared.push({
+        normalized,
+        event_id: eventId,
+        digest,
+        payload_json: payloadJson,
+        explicit_occurred_at: raw.occurred_at !== void 0
+      });
     }
     if (prepared.length === 0) return [];
     this.db.exec("BEGIN IMMEDIATE");
@@ -360,7 +398,9 @@ var EventLog = class {
       for (const item of prepared) {
         const existing = this.byEventId(item.event_id);
         if (existing !== void 0) {
-          if (existing.content_hash !== item.digest) {
+          const normalized2 = item.normalized;
+          const sameContent = existing.kind === normalized2.kind && existing.producer === normalized2.producer && existing.run_id === normalized2.run_id && existing.attempt_id === normalized2.attempt_id && existing.causation_id === normalized2.causation_id && existing.correlation_id === normalized2.correlation_id && existing.schema_version === SCHEMA_VERSION && canonicalJson(existing.payload) === item.payload_json && (!item.explicit_occurred_at || existing.occurred_at === normalized2.occurred_at);
+          if (!sameContent) {
             throw new EventConflict(
               `event_id ${pyRepr2(item.event_id)} reused with different content`
             );
@@ -470,7 +510,10 @@ var EventLog = class {
       const payloadJson = canonicalJson(normalized.payload);
       const recomputed = contentHashForPayload(normalized, event.event_id, payloadJson);
       if (event.content_hash !== recomputed) {
-        throw new EventCorruption(`content hash mismatch at seq ${event.seq}`);
+        const legacy = legacyContentHashForPayload(normalized, event.event_id, payloadJson);
+        if (event.content_hash !== legacy) {
+          throw new EventCorruption(`content hash mismatch at seq ${event.seq}`);
+        }
       }
       const expectedHash = recordHash(previous, event.content_hash);
       if (event.record_hash !== expectedHash) {
@@ -1395,7 +1438,15 @@ var CoreLoop = class {
         amount = Amounts.parse(data, "usage");
       } catch (error) {
         if (!(error instanceof ValueError)) throw error;
-        this.log.append(claim);
+        this.log.append({
+          ...claim,
+          payload: {
+            ...claim.payload,
+            invalid_usage: true,
+            invalid_usage_reason: error.message
+          }
+        });
+        this.effects.charge({ model_calls: 1 });
         return { denial: null, turn_boundary: false };
       }
       this.effects.charge(amount, claim);
@@ -1421,6 +1472,9 @@ var CoreLoop = class {
     const payloadRaw = data["payload"] ?? {};
     if (!isRecord(payloadRaw)) return "invalid_intent";
     const requested = data["requested"];
+    if (requested !== void 0 && requested !== null && !isRecord(requested)) {
+      return "invalid_intent";
+    }
     try {
       const admission = this.effects.admit(this.lease_id, effect, {
         payload: payloadRaw,

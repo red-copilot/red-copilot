@@ -35,13 +35,25 @@ class SQLiteWorldRepository:
         self._import_legacy_jsonl_if_needed()
         self._snapshot_cache = self.snapshot  # noqa: E702
 
-    def __del__(self) -> None:
-        if (handle := getattr(self, "_handle", None)) is not None:
-            try:
-                _client.call("store.close", {"store_id": handle})  # noqa: E701
-            except Exception:  # noqa: BLE001
-                pass  # noqa: BLE001, E701
+    def close(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            handle = getattr(self, "_handle", None)
             self._handle = None
+        else:
+            with lock:
+                handle, self._handle = self._handle, None
+        if handle is not None:
+            try:
+                _client.call("store.close", {"store_id": handle})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def __del__(self) -> None:
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -202,13 +214,17 @@ class SQLiteWorldRepository:
     def backup_to(self, destination: Path) -> Path:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        self.flush()  # noqa: E702
         self._store("backup", destination=str(destination))
         restored = SQLiteWorldRepository(destination, snapshot_interval=self.snapshot_interval)
-        restored.flush()
-        report = restored.integrity_check()  # noqa: E702
-        if not report["ok"]:
-            raise ValueError(f"World backup failed integrity verification: {report['issues']}")  # noqa: E701
+        try:
+            restored.flush()
+            report = restored.integrity_check()
+            if not report["ok"]:
+                raise ValueError(
+                    f"World backup failed integrity verification: {report['issues']}"
+                )
+        finally:
+            restored.close()
         return destination
 
     def compact(self) -> dict[str, object]:

@@ -472,7 +472,12 @@ test("loop covers invalid input, refusals, settle branches and hints", (t) => {
     "invalid_intent");
   assert.equal(loop.ingest({type: "action.intent", data: {effect: "shell", requested: {"widgets": 1}}, event_id: "i2"}, 100).denial,
     "invalid_intent");
+  assert.equal(loop.ingest({type: "action.intent", data: {effect: "shell", requested: "bad"}, event_id: "i2b"}, 100).denial,
+    "invalid_intent");
   loop.ingest({type: "model.usage", data: {tokens: -1}, event_id: "u1"}, 100);
+  assert.equal(effects.charged.model_calls, 1);
+  assert.ok(log.records().some((event) =>
+    event.kind === "claim.recorded" && event.payload["invalid_usage"] === true));
   loop.ingest({type: "provider.refusal", data: {}, event_id: "r1"}, 100);
   assert.equal(loop.decision(100).reason, "within_bounds");
   loop.ingest({type: "provider.refusal", data: {}, event_id: "r2"}, 100);
@@ -484,6 +489,14 @@ test("loop covers invalid input, refusals, settle branches and hints", (t) => {
     payload: {cmd: "x"}, requested: {tokens: 1}, now: 100,
   });
   const actionId = admission.action_id as string;
+  assert.throws(
+    () => loop.ingest({
+      type: "tool.result",
+      data: {action_id: actionId, actual: {tokens: "bad"}},
+      event_id: "t-bad",
+    }, 100),
+    /tokens must be a number/,
+  );
   loop.ingest({type: "tool.result", data: {action_id: actionId, timed_out: true}, event_id: "t2"}, 100);
   assert.equal(effects.action(actionId).state, "unknown");
   const other = effects.admit(lease, "shell", {

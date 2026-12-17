@@ -10,6 +10,7 @@ const base = {
   seq: 1, event_id: "e1", run_id: "r", producer: "harness", trust_tier: "control",
   kind: "run.opened", schema_version: EVENT_SCHEMA, prev_hash: "0".repeat(64),
   attempt_id: null, causation_id: null, correlation_id: null,
+  occurred_at: "2026-01-01T00:00:00Z",
   payload: '{"cost":1.0,"note":"你好","run_id":"r"}',
 };
 function sealed(changes: Fields = {}) {
@@ -20,7 +21,7 @@ function sealed(changes: Fields = {}) {
 
 test("Python canonical v1 vector retains float spelling and UTF-8", () => {
   const row = sealed();
-  assert.equal(row.content_hash, "c99bd88506b1eafd0a5aebd13156a75eede2acd6a3dcd28f5cc6e0e77932a644");
+  assert.equal(row.content_hash, "c69070d81a067544565623d93c7e0eda02acb62e66c2f74ff02f6390f589628d");
   assert.equal(new Chain("r").read(row).payload.note, "你好");
   assert.throws(() => new Chain("r").read({...row, payload: "{}"}), InvalidLedger);
 });

@@ -10,12 +10,33 @@ function positiveInt(env: NodeJS.ProcessEnv, name: string, fallback: number): nu
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+/** Normalize an OpenAI-compatible base URL without discarding provider paths. */
+export function normalizeModelBaseUrl(raw: string): string {
+  const trimmed = (raw ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  let pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname.endsWith("/chat/completions")) {
+    pathname = pathname.slice(0, -"/chat/completions".length);
+  }
+  if (!pathname || pathname === "/") pathname = "/v1";
+  return `${parsed.origin}${pathname}`;
+}
+
+export function modelChatCompletionsUrl(raw: string): string {
+  return `${normalizeModelBaseUrl(raw)}/chat/completions`;
+}
+
 export function writeModelConfigFiles(
   env: NodeJS.ProcessEnv,
   log: (line: string) => void = () => undefined,
 ): void {
-  let base = (env.MODEL_BASE_URL ?? "").trim().replace(/\/+$/, "");
-  if (!base.endsWith("/v1")) base += "/v1";
+  const base = normalizeModelBaseUrl(env.MODEL_BASE_URL ?? "");
   const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 1_000_000);
   const maxTokens = positiveInt(env, "MODEL_MAX_TOKENS", 65_536);
   const modelName = (env.MODEL_NAME ?? "").trim();

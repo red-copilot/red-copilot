@@ -554,7 +554,11 @@ test("workspace fsops create, sync, permissions and error paths", (t) => {
   chmodSync(script, 0o711);
   const link = join(workspace, "notes", "alias.md");
   symlinkSync("/etc/passwd", link);
+  const locked = join(workspace, "locked");
+  mkdirSync(locked);
+  chmodSync(locked, 0o000);
   fsops.prepareWorkspaceForContainer(workspace);
+  chmodSync(locked, 0o700);
   assert.equal((statSync(script).mode & 0o777), 0o711);
   assert.equal(lstatSync(link).isSymbolicLink(), true);
   const notDir = join(root, "not-a-dir");
@@ -563,11 +567,52 @@ test("workspace fsops create, sync, permissions and error paths", (t) => {
     () => fsops.prepareWorkspaceForContainer(notDir),
     /agent workspace must be a real directory/,
   );
+  const workspaceLink = join(root, "workspace-link");
+  symlinkSync(workspace, workspaceLink);
+  assert.throws(
+    () => fsops.prepareWorkspaceForContainer(workspaceLink),
+    /agent workspace must be a real directory/,
+  );
   assert.throws(
     () => fsops.createWorkspace(join(root, "missing-parent")),
     /ENOENT/,
   );
+  assert.throws(
+    () => fsops.createWorkspace(runDir),
+    (error: unknown) => error instanceof Error && error.name === "FileExistsError",
+  );
   assert.equal(fsops.syncWorkspace(join(root, "absent"), workspace), null);
+  assert.throws(
+    () => fsops.syncWorkspace(runDir, join(root, "absent-workspace")),
+    (error: unknown) => error instanceof Error && error.name === "FileNotFoundError",
+  );
+  assert.throws(
+    () => fsops.syncWorkspace(runDir, workspaceLink),
+    (error: unknown) => error instanceof Error && error.name === "NotADirectoryError",
+  );
+  const unreadableTask = join(root, "unreadable-task");
+  mkdirSync(unreadableTask);
+  writeFileSync(join(unreadableTask, "verifier.py"), "x");
+  writeFileSync(join(unreadableTask, "secret.txt"), "x");
+  chmodSync(join(unreadableTask, "secret.txt"), 0o000);
+  assert.throws(
+    () => fsops.validateTaskInputs(unreadableTask, "verifier.py"),
+    /unsafe file/,
+  );
+  chmodSync(join(unreadableTask, "secret.txt"), 0o600);
+  const writable = join(root, "writable-tree");
+  mkdirSync(join(writable, "sub"), {recursive: true});
+  writeFileSync(join(writable, "sub", "file.txt"), "x");
+  writeFileSync(join(writable, "file.txt"), "x");
+  chmodSync(join(writable, "sub"), 0o500);
+  chmodSync(join(writable, "sub", "file.txt"), 0o400);
+  chmodSync(join(writable, "file.txt"), 0o400);
+  symlinkSync("/etc/passwd", join(writable, "alias"));
+  fsops.makeWritableTree(writable);
+  assert.equal(statSync(join(writable, "sub")).mode & 0o777, 0o700);
+  assert.equal(statSync(join(writable, "sub", "file.txt")).mode & 0o777, 0o600);
+  assert.equal(statSync(join(writable, "file.txt")).mode & 0o777, 0o600);
+  fsops.makeWritableTree(join(root, "missing-writable"));
 });
 
 test("workspace fsops seeding preserves summary and bounded notes", (t) => {
@@ -596,6 +641,8 @@ test("workspace fsops seeding preserves summary and bounded notes", (t) => {
     join(legacy, "agent-workspace", "notes", "huge.md"),
     "x".repeat(seed.MAX_PRIOR_NOTE_BYTES + 1),
   );
+  symlinkSync("/etc/passwd", join(legacy, "agent-workspace", "notes", "link.md"));
+  mkdirSync(join(legacy, "agent-workspace", "notes", "dir.md"));
   const workspaceTwo = join(root, "next-two");
   mkdirSync(workspaceTwo);
   const legacySeeded = fsops.seedAttempt(workspaceTwo, legacy);
@@ -625,6 +672,27 @@ test("workspace fsops seeding preserves summary and bounded notes", (t) => {
   const missing = fsops.seedAttempt(workspaceFour, join(root, "absent"));
   assert.equal(missing.warned, true);
   assert.deepEqual(missing.written, []);
+
+  const previousDir = join(root, "previous-dir");
+  mkdirSync(join(previousDir, "agent.summary.md"), {recursive: true});
+  assert.throws(
+    () => fsops.seedSummary(workspaceFour, previousDir),
+    (error: unknown) => error instanceof Error && error.name === "OSError",
+  );
+  const destinationBlocked = join(root, "blocked");
+  mkdirSync(join(destinationBlocked, "notes", "prior-summary.md"), {recursive: true});
+  const goodPrevious = join(root, "good-previous");
+  mkdirSync(goodPrevious);
+  writeFileSync(join(goodPrevious, "agent.summary.md"), "summary");
+  assert.throws(
+    () => fsops.seedSummary(destinationBlocked, goodPrevious),
+    (error: unknown) => error instanceof Error && error.name === "IsADirectoryError",
+  );
+  const destinationSymlink = join(root, "symlink-previous");
+  mkdirSync(destinationSymlink);
+  symlinkSync("/etc/passwd", join(destinationSymlink, "agent.summary.md"));
+  const symlinkAttempt = fsops.seedAttempt(workspaceFour, destinationSymlink);
+  assert.equal(symlinkAttempt.warned, true);
 });
 
 test("workspace fsops task view copies, verifies and rejects drift", (t) => {

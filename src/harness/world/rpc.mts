@@ -124,8 +124,23 @@ export class RpcEngine {
   }
 }
 
+const ERRNO_NAMES: Record<string, string> = {
+  ENOENT: "FileNotFoundError",
+  EEXIST: "FileExistsError",
+  EACCES: "PermissionError",
+  EPERM: "PermissionError",
+  ENOTDIR: "NotADirectoryError",
+  EISDIR: "IsADirectoryError",
+};
+
 export function encodeError(error: unknown): {name: string; message: string} {
   if (error instanceof RpcError) return {name: error.errorName, message: error.message};
-  if (error instanceof Error) return {name: error.name || "Error", message: error.message};
+  if (error instanceof Error) {
+    const code = (error as {code?: unknown}).code;
+    if (typeof code === "string" && ERRNO_NAMES[code]) {
+      return {name: ERRNO_NAMES[code]!, message: error.message};
+    }
+    return {name: error.name || "Error", message: error.message};
+  }
   return {name: "Error", message: String(error)};
 }

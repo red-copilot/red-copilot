@@ -200,8 +200,13 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "harness"
 # legacy JSONL import moved into `world/store.mts`; `world/sqlite.py` is a thin
 # adapter around store/import/backup ops. Python drops from 12,315 to 12,286
 # physical lines (43 modules). Re-measured from the tree.
+# Bug audit hardening round (2026-12-18): benchmark run-directory sanitization,
+# provision/submission cleanup, TSec submission retry state, Docker verifier
+# timeout container cleanup, gateway trusted call seeding/stream cleanup,
+# orchestrator signal deferral, Pi container failure cleanup and secure I/O
+# cursor hardening add 211 lines (43 modules). Re-measured from the tree.
 MAX_MODULES = 43
-MAX_SRC_LINES = 12_286
+MAX_SRC_LINES = 12_497
 
 
 def _module_names() -> set[str]:

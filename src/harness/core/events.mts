@@ -227,6 +227,44 @@ export function contentHashForPayload(
     "correlation_id",
     "event_id",
     "kind",
+    "occurred_at",
+    "payload",
+    "producer",
+    "run_id",
+    "schema_version",
+    "trust_tier",
+  ];
+  const values: Record<string, unknown> = {
+    attempt_id: event.attempt_id,
+    causation_id: event.causation_id,
+    correlation_id: event.correlation_id,
+    event_id: eventId,
+    kind: event.kind,
+    occurred_at: event.occurred_at,
+    producer: event.producer,
+    run_id: event.run_id,
+    schema_version: SCHEMA_VERSION,
+    trust_tier: trustTier(event.kind),
+  };
+  const parts = keys.map((key) => {
+    const serialized = key === "payload" ? payloadJson : JSON.stringify(values[key]);
+    return JSON.stringify(key) + ":" + serialized;
+  });
+  return sha256("{" + parts.join(",") + "}");
+}
+
+/** Pre-hardening content hash retained only to verify existing v1 ledgers. */
+export function legacyContentHashForPayload(
+  event: NormalizedEvent,
+  eventId: string,
+  payloadJson: string,
+): string {
+  const keys = [
+    "attempt_id",
+    "causation_id",
+    "correlation_id",
+    "event_id",
+    "kind",
     "payload",
     "producer",
     "run_id",

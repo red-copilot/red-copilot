@@ -12,6 +12,7 @@ export interface DockerVerifierInput {
   environment_project: string | null;
   environment_network: string | null;
   seed: number;
+  container_name?: string | null;
   uid: number;
   gid: number;
   flags: readonly string[];
@@ -28,17 +29,16 @@ export function dockerVerifierCommand(input: DockerVerifierInput): string[] {
     input.verification_network === "environment" && input.environment_network
       ? input.environment_network
       : "none";
-  const command = [
-    "docker",
-    "run",
-    "--rm",
+  const command = ["docker", "run", "--rm"];
+  if (input.container_name) command.push("--name", input.container_name);
+  command.push(
     "--pull=never",
     ...input.flags,
     "--network",
     network,
     "--user",
     `${input.uid}:${input.gid}`,
-  ];
+  );
   if (input.runtime) {
     command.push("--runtime", input.runtime);
   }

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -57,21 +58,30 @@ def main(argv: list[str]) -> int:
         return 2
 
     try:
-        completed = subprocess.run(
+        process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=timeout,
-            check=False,
+            start_new_session=True,
         )
-        output, code = completed.stdout, completed.returncode
-    except subprocess.TimeoutExpired as exc:
-        output = exc.stdout or b""
-        code = EXIT_TIMEOUT
-        sys.stderr.write(f"run_bounded: timed out after {timeout:g}s\n")
     except FileNotFoundError:
         sys.stderr.write(f"run_bounded: command not found: {command[0]}\n")
         return 127
+    try:
+        output, _ = process.communicate(timeout=timeout)
+        code = process.returncode
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            output, _ = process.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            output, _ = process.communicate()
+        code = EXIT_TIMEOUT
+        sys.stderr.write(f"run_bounded: timed out after {timeout:g}s\n")
 
     if len(output) <= INLINE_LIMIT:
         sys.stdout.buffer.write(output)

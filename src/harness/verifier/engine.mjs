@@ -95,17 +95,16 @@ function dockerVerifierCommand(input) {
     throw verifierError("docker verifier image is missing");
   }
   const network = input.verification_network === "environment" && input.environment_network ? input.environment_network : "none";
-  const command = [
-    "docker",
-    "run",
-    "--rm",
+  const command = ["docker", "run", "--rm"];
+  if (input.container_name) command.push("--name", input.container_name);
+  command.push(
     "--pull=never",
     ...input.flags,
     "--network",
     network,
     "--user",
     `${input.uid}:${input.gid}`
-  ];
+  );
   if (input.runtime) {
     command.push("--runtime", input.runtime);
   }

@@ -1,4 +1,5 @@
 import {httpRequestText} from "./http.mts";
+import {modelChatCompletionsUrl} from "./model_config.mts";
 import type {HttpResponse} from "./http.mts";
 import {
   codePointLength,
@@ -326,10 +327,7 @@ export function reorderEntries(
 
 /** Normalize an OpenAI-compatible base URL and append chat/completions. */
 export function chatUrl(baseUrl: string): string {
-  let base = baseUrl;
-  while (base.endsWith("/")) base = base.slice(0, -1);
-  if (!base.endsWith("/v1")) base += "/v1";
-  return base + "/chat/completions";
+  return modelChatCompletionsUrl(baseUrl);
 }
 
 export interface CallModelOptions {

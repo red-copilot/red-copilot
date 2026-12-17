@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -307,7 +308,21 @@ test("executors plan bounded sessions, shared findings and progress folding", (t
     }),
     /at least one/,
   );
+  assert.throws(
+    () => planExecutorSessions({
+      session_ids: ["a", "b"],
+      executor_ids: ["a", "b"],
+      budgets: {max_tokens: 1},
+      run_dir: dir,
+      max_sessions: 4,
+    }),
+    /cannot be split/,
+  );
   assert.equal(prepareSharedFindings(null, null), null);
+  assert.equal(
+    prepareSharedFindings(multi.shared_dir, join(dir, "missing-sub", "findings.md")),
+    null,
+  );
   const findings = prepareSharedFindings(multi.shared_dir, multi.findings_path);
   assert.equal(findings, multi.findings_path);
   assert.equal(readFileSync(findings as string, "utf8"), SHARED_FINDINGS_HEADER);
@@ -346,6 +361,18 @@ test("executors plan bounded sessions, shared findings and progress folding", (t
     null,
   );
   assert.deepEqual(readdirSync(outside), []);
+  const blockedArchive = temp(t);
+  mkdirSync(join(blockedArchive, SHARED_DIRNAME), {recursive: true});
+  writeFileSync(join(blockedArchive, SHARED_DIRNAME, SHARED_FINDINGS_NAME), "findings");
+  writeFileSync(join(blockedArchive, "executor-archive"), "not a directory");
+  assert.equal(
+    findingsSnapshot({run_dir: blockedArchive, limit: 2, sequence: 0, digest: null}),
+    null,
+  );
+  assert.equal(
+    findingsSnapshot({run_dir: temp(t), limit: 2, sequence: 0, digest: null}),
+    null,
+  );
   const folded = foldSessionProgress(
     {
       tool_calls: 1,
@@ -719,6 +746,10 @@ test("objective evidence writes content-addressed files and validates outcomes",
     () => persistObjectiveEvidence({...base, status: "verified", success: false}),
     /disagree/,
   );
+  assert.throws(
+    () => persistObjectiveEvidence({...base, success: null, status: "bogus"}),
+    /status is invalid/,
+  );
   for (const failureType of [null, "", "x".repeat(129), "!!", "__"]) {
     assert.throws(
       () => persistObjectiveEvidence({
@@ -755,6 +786,13 @@ test("objective evidence writes content-addressed files and validates outcomes",
   unlinkSync(artifact);
   mkdirSync(artifact);
   assert.throws(() => persistObjectiveEvidence(base), /unsafe content-addressed/);
+  rmdirSync(artifact);
+  symlinkSync(join(dir, "other"), artifact);
+  assert.throws(
+    () => persistObjectiveEvidence(base),
+    (error: unknown) => error instanceof Error,
+  );
+  unlinkSync(artifact);
   const symlinkRun = temp(t);
   mkdirSync(join(symlinkRun, "outside"));
   symlinkSync(join(symlinkRun, "outside"), join(symlinkRun, "evidence"));

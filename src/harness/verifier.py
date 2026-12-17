@@ -3,8 +3,10 @@
 from __future__ import annotations
 import os
 import shutil
+import signal
 import subprocess
 import sys  # noqa: E702
+import uuid
 from pathlib import Path
 from pydantic import ValidationError  # noqa: E702
 from .agent import hardened_docker_flags
@@ -114,6 +116,7 @@ def build_docker_verifier_command(
     environment_project: str | None,
     environment_network: str | None,
     seed: int,
+    container_name: str | None = None,
 ) -> list[str]:
     if task.verification.type != "docker":
         raise VerifierError("docker verifier command requested for non-docker verifier")  # noqa: E701
@@ -138,6 +141,7 @@ def build_docker_verifier_command(
             "environment_project": environment_project,
             "environment_network": environment_network,
             "seed": seed,
+            "container_name": container_name,
             "uid": os.getuid(),
             "gid": os.getgid(),
             "flags": flags,
@@ -155,6 +159,7 @@ def _run_docker_verifier(
     environment_network: str | None,
     seed: int,
 ) -> subprocess.CompletedProcess[str]:
+    container_name = f"harness-verifier-{uuid.uuid4().hex[:12]}"
     command = build_docker_verifier_command(
         task,
         task_dir=task_dir,
@@ -162,24 +167,46 @@ def _run_docker_verifier(
         environment_project=environment_project,
         environment_network=environment_network,
         seed=seed,
+        container_name=container_name,
     )
     try:
-        return subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=task_dir,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=task.verification.timeout,
-            check=False,
-        )  # noqa: E701
-    except subprocess.TimeoutExpired as exc:
-        raise VerifierError(_call("docker_timeout_message")) from exc  # noqa: E701
+            start_new_session=True,
+        )
     except OSError as exc:
         raise VerifierError(
             _call(
                 "runtime_unavailable_message", {"kind": "Docker", "error_name": type(exc).__name__}
             )
         ) from exc  # noqa: E701
+    try:
+        stdout, stderr = process.communicate(timeout=task.verification.timeout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    except subprocess.TimeoutExpired as exc:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass  # noqa: E701
+        try:
+            subprocess.run(
+                ["docker", "rm", "-f", container_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # noqa: E701
+        try:
+            process.communicate(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            process.kill()
+        raise VerifierError(_call("docker_timeout_message")) from exc  # noqa: E701
 
 
 def run_verifier(

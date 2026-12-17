@@ -20,6 +20,7 @@ import {
   stateDir,
 } from "./runtime_state.mts";
 import {errorName} from "./util.mts";
+import {normalizeModelBaseUrl} from "./model_config.mts";
 
 export const MODEL_EVENTS_FILE = "model-events.jsonl";
 export const MODEL_MARKER_FILE = "model-marker.json";
@@ -197,6 +198,9 @@ function classifyError(
   if (status === 402) return {kind: "quota", error_type: errorType, code, message};
   if (status === 429) return {kind: "rate_limit", error_type: errorType, code, message};
   if (status >= 500) return {kind: "upstream_error", error_type: errorType, code, message};
+  if (/context_length_exceeded|context length|maximum context|max_tokens|too many tokens/i.test(haystack)) {
+    return {kind: "client_error", error_type: errorType, code, message};
+  }
   if (/insufficient|balance|quota|exceeded|arrearage|billing|payment|欠费|余额/i.test(haystack)) {
     return {kind: "quota", error_type: errorType, code, message};
   }
@@ -208,14 +212,24 @@ function classifyError(
 }
 
 function upstreamTarget(baseUrl: string, requestUrl: string): URL {
-  let base = baseUrl.trim().replace(/\/+$/, "");
-  if (!base.endsWith("/v1")) base += "/v1";
+  const base = new URL(normalizeModelBaseUrl(baseUrl));
   const parsed = new URL(requestUrl || "/", "http://localhost");
   let path = parsed.pathname || "/";
   if (path === "/v1") path = "/";
   else if (path.startsWith("/v1/")) path = path.slice(3);
   if (!path.startsWith("/")) path = "/" + path;
-  return new URL(base + path + parsed.search);
+  const basePath = base.pathname.replace(/\/+$/, "");
+  return new URL(`${base.origin}${basePath}${path}${parsed.search}`);
+}
+
+function clientErrorBody(body: Buffer, env: NodeJS.ProcessEnv): Buffer {
+  const state = loadOrCreateCredentials(env);
+  const secrets = [
+    ...credentialSecretValues(state),
+    ...(env.MODEL_API_KEY ? [env.MODEL_API_KEY] : []),
+  ];
+  const text = redact(body.toString("utf8"), secrets);
+  return Buffer.from(text, "utf8");
 }
 
 interface UpstreamResponse {
@@ -448,7 +462,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Runni
         },
         false,
       );
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     const rotation = rotateCredential(env);
@@ -467,7 +481,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Runni
         true,
       );
       log(`model credential event: ${classification.kind} error; rotation denied (${rotation.reason})`);
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     active = rotation.active;
@@ -486,7 +500,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Runni
         },
         true,
       );
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     if (retry.status >= 200 && retry.status < 300) {
@@ -522,7 +536,7 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Runni
       },
       true,
     );
-    sendBuffered(res, retry.status, retry.headers, retryBody);
+    sendBuffered(res, retry.status, retry.headers, clientErrorBody(retryBody, env));
   }
 
   await new Promise<void>((resolve, reject) => {

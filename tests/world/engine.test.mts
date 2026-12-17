@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {DatabaseSync} from "node:sqlite";
@@ -546,6 +546,10 @@ test("lossless JSON codec preserves integers beyond the JS safe range", () => {
   assert.deepEqual(parseJsonLossless('{"x":[1,9007199254740993,true,null]}'), {
     x: [1, parseJsonLossless("9007199254740993"), true, null],
   });
+  const prototype = parseJsonLossless('{"__proto__":{"polluted":true},"safe":1}') as Fields;
+  assert.equal((Object.prototype as {polluted?: unknown}).polluted, undefined);
+  assert.equal(Object.hasOwn(prototype, "__proto__"), true);
+  assert.equal(stringifyJsonLossless(prototype), '{"__proto__":{"polluted":true},"safe":1}');
 });
 
 test("world store keeps large integers and reports actual event count", (t) => {
@@ -559,8 +563,8 @@ test("world store keeps large integers and reports actual event count", (t) => {
     '"kind":"entity","op":"upsert","object":{"id":"e1","type":"host","attributes":' +
     '{"big":9007199254740993,"neg":-9007199254740993,"items":[9007199254740993]}},' +
     '"actor":"harness","source_event_id":null}';
-  const event = parseJsonLossless(payload) as Fields;
-  store.append(event, payload, null);
+  const bigEvent = parseJsonLossless(payload) as Fields;
+  store.append(bigEvent, payload, null);
   const snap = store.snapshot();
   assert.ok(stringifyJsonLossless(snap).includes("9007199254740993"));
   assert.ok(stringifyJsonLossless(snap).includes("-9007199254740993"));
@@ -577,6 +581,31 @@ test("world store keeps large integers and reports actual event count", (t) => {
   assert.equal(report["ok"], false);
   assert.ok((report["issues"] as string[]).includes("event_replay_mismatch"));
   store.close();
+
+  const arrayDir = temp(t);
+  const arrayPaths = {
+    db_path: join(arrayDir, "world.db"),
+    export_event_path: join(arrayDir, "world.events.jsonl"),
+    snapshot_path: join(arrayDir, "world.snapshot.json"),
+    snapshot_interval: 500,
+  };
+  const arrayStore = new WorldStore(arrayPaths);
+  const arrayEventData = event("entity", {
+    id: "arr", type: "host", attributes: {items: [1, 2]},
+  }, "harness", "arr-e1");
+  arrayStore.append(
+    arrayEventData,
+    stringifyJsonLossless(arrayEventData),
+    null,
+  );
+  arrayStore.flushExports();
+  const exportedSnapshot = JSON.parse(readFileSync(arrayPaths.snapshot_path, "utf8")) as Fields;
+  ((exportedSnapshot["entities"] as Fields)["arr"] as Fields)["attributes"] =
+    {items: [1]};
+  writeFileSync(arrayPaths.snapshot_path, stringifyJsonLossless(exportedSnapshot));
+  const arrayReport = arrayStore.integrity();
+  assert.ok((arrayReport["issues"] as string[]).includes("snapshot_mismatch"));
+  arrayStore.close();
 });
 
 test("reducer normalizes every kind and trust actor branch", () => {
@@ -711,8 +740,22 @@ test("WorldStore flushes exports, backs up and imports legacy JSONL", (t) => {
   t.after(() => backupStore.close());
   assert.equal(backupStore.revision(), 1);
   assert.equal(backupStore.integrity()["ok"], true);
+  assert.throws(() => store.backup(backupPath), /backup destination is in use/);
+  backupStore.close();
   store.backup(backupPath);
-  assert.equal(backupStore.revision(), 1);
+  const restoredBackup = new WorldStore({
+    db_path: backupPath,
+    export_event_path: join(root, "backup", "world.events.jsonl"),
+    snapshot_path: join(root, "backup", "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => restoredBackup.close());
+  assert.equal(restoredBackup.revision(), 1);
+  assert.equal(restoredBackup.integrity()["ok"], true);
+  assert.throws(() => store.backup(paths.db_path), /must not overwrite/);
+  assert.throws(() => store.backup(paths.snapshot_path), /must not overwrite/);
+  assert.throws(() => store.backup(paths.export_event_path), /must not overwrite/);
+  assert.throws(() => store.backup(paths.db_path + "-wal"), /must not overwrite/);
 
   const legacyDir = join(root, "legacy");
   mkdirSync(legacyDir);
@@ -751,6 +794,116 @@ test("WorldStore flushes exports, backs up and imports legacy JSONL", (t) => {
   assert.equal(emptyStore.revision(), 0);
 });
 
+test("WorldStore importLegacy accepts every valid kind and remove events", (t) => {
+  const root = temp(t);
+  const exportPath = join(root, "world.events.jsonl");
+  const records: Array<[string, Fields]> = [
+    ["entity", {id: "e", type: "host", attributes: {}}],
+    ["relation", {id: "r", source: "e", target: "e2", type: "link", attributes: {}}],
+    ["observation", {id: "o", type: "note", content: {}, confidence: 0.5, source: "s"}],
+    ["artifact", {id: "a", type: "file", uri: "file://x", attributes: {}}],
+    ["capability", {id: "c", type: "cap", subject: "s", scope: "x", attributes: {}}],
+    ["hypothesis", {id: "h", statement: "s", confidence: 0.5, status: "open",
+      blocked_by: ["target_scope"], attributes: {}}],
+    ["goal", {id: "g", description: "d", status: "active", priority: 0.5,
+      parent_id: null, attributes: {}}],
+    ["action", {id: "act", type: "bash", status: "running", target: null, attributes: {}}],
+    ["constraint", {id: "k", type: "rule", description: "d", status: "active",
+      scope: null, attributes: {}}],
+    ["failure", {id: "f", type: "tool", message: "m", action_id: null,
+      recoverable: false, attributes: {}}],
+  ];
+  const lines = records.map(([kind, object], index) =>
+    stringifyJsonLossless(event(kind, object, "harness", `evt-${index}`))
+  );
+  lines.push(stringifyJsonLossless({
+    ...event("goal", {id: "g"}, "harness", "evt-remove"), op: "remove",
+  }));
+  writeFileSync(exportPath, lines.join("\n") + "\n");
+  const store = new WorldStore({
+    db_path: join(root, "world.db"),
+    export_event_path: exportPath,
+    snapshot_path: join(root, "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => store.close());
+  assert.equal(store.importLegacy(), null);
+  assert.equal(store.revision(), 11);
+  const snapshot = store.snapshot();
+  assert.equal(Object.keys(snapshot["goals"] as Fields).length, 0);
+  assert.equal(Object.keys(snapshot["failures"] as Fields).length, 1);
+  assert.equal(store.integrity()["ok"], true);
+});
+
+test("WorldStore rejects invalid append timestamps and invalid UTF-8 legacy files", (t) => {
+  const root = temp(t);
+  const paths = {
+    db_path: join(root, "world.db"),
+    export_event_path: join(root, "world.events.jsonl"),
+    snapshot_path: join(root, "world.snapshot.json"),
+    snapshot_interval: 500,
+  };
+  const store = new WorldStore(paths);
+  t.after(() => store.close());
+  const badTimestamp = {
+    ...event("goal", {id: "g", description: "x"}, "harness", "e-bad-ts"),
+    ts: "not-a-timestamp",
+  };
+  assert.throws(
+    () => store.append(badTimestamp, stringifyJsonLossless(badTimestamp), null),
+    /timestamp is invalid/,
+  );
+  assert.equal(store.revision(), 0);
+
+  const badDir = temp(t);
+  const badExport = join(badDir, "world.events.jsonl");
+  writeFileSync(badExport, Buffer.from([0xff, 0xfe, 0xfd]));
+  const badStore = new WorldStore({
+    db_path: join(badDir, "world.db"),
+    export_event_path: badExport,
+    snapshot_path: join(badDir, "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => badStore.close());
+  assert.throws(() => badStore.importLegacy(), /invalid legacy world event/);
+  assert.equal(badStore.revision(), 0);
+
+  const blocker = join(root, "blocker");
+  writeFileSync(blocker, "x");
+  assert.throws(() => store.backup(""), /backup destination is required/);
+  assert.throws(
+    () => store.backup(join(blocker, "world.db")),
+    (error: unknown) => error instanceof Error && error.name === "FileExistsError",
+  );
+  const dirExportDir = temp(t);
+  const dirExport = join(dirExportDir, "world.events.jsonl");
+  mkdirSync(dirExport);
+  const dirStore = new WorldStore({
+    db_path: join(dirExportDir, "world.db"),
+    export_event_path: dirExport,
+    snapshot_path: join(dirExportDir, "world.snapshot.json"),
+    snapshot_interval: 500,
+  });
+  t.after(() => dirStore.close());
+  assert.throws(
+    () => dirStore.importLegacy(),
+    (error: unknown) => error instanceof Error && error.name === "IsADirectoryError",
+  );
+  assert.throws(
+    () => dirStore.flushExports(),
+    (error: unknown) => error instanceof Error && error.name === "IsADirectoryError",
+  );
+  const readonlyDir = join(root, "readonly");
+  mkdirSync(readonlyDir, {mode: 0o500});
+  t.after(() => {
+    try { chmodSync(readonlyDir, 0o700); } catch { /* cleanup */ }
+  });
+  assert.throws(
+    () => store.backup(join(readonlyDir, "world.db")),
+    (error: unknown) => error instanceof Error && error.name === "OSError",
+  );
+});
+
 test("WorldStore importLegacy rejects malformed events before appending", (t) => {
   const badPayloads: unknown[] = [
     "not-json",
@@ -764,6 +917,42 @@ test("WorldStore importLegacy rejects malformed events before appending", (t) =>
     {...event("entity", {id: "x", type: "host"}), source_event_id: 7},
     {...event("entity", {id: "x", type: "host"}), object: null},
     {...event("goal", {description: "missing id"}), id: "wevt-no-id"},
+    {...event("entity", {id: "x", type: "host"}), ts: "not-a-timestamp"},
+    {...event("entity", {id: "x", type: "host", observed_at: "2026-01-01T00:00:00"})},
+    {...event("entity", {id: "x", type: "host", expires_at: "2026-01-01T00:00:00Z",
+      valid_from: "2026-01-02T00:00:00Z"})},
+    {...event("entity", {id: "x", type: "host", supersedes: ["a", "a"]})},
+    {...event("entity", {id: "x", type: ""})},
+    {...event("goal", {id: "x", description: ""})},
+    {...event("goal", {id: "x", description: "ok", status: "bogus"})},
+    {...event("goal", {id: "x", description: "ok", priority: 2})},
+    {...event("observation", {id: "x", type: "note", content: {}, confidence: 2})},
+    {...event("hypothesis", {id: "x", statement: "s", confidence: 0.5,
+      blocked_by: ["bogus"]})},
+    {...event("hypothesis", {id: "x", statement: "s"})},
+    {...event("failure", {id: "x", type: "tool", message: "m", recoverable: "yes"})},
+    {...event("entity", {id: "x", type: "host", provenance: {source: 7}})},
+    {...event("relation", {id: "x", type: "link"})},
+    {...event("relation", {id: "x", source: "a", target: "b", type: ""})},
+    {...event("artifact", {id: "x", type: ""})},
+    {...event("artifact", {id: "x", type: "file", uri: 7})},
+    {...event("capability", {id: "x", type: ""})},
+    {...event("capability", {id: "x", type: "cap", subject: 7})},
+    {...event("capability", {id: "x", type: "cap", scope: 7})},
+    {...event("goal", {id: "x", description: "d", parent_id: 7})},
+    {...event("action", {id: "x", type: ""})},
+    {...event("action", {id: "x", type: "bash", status: "bad"})},
+    {...event("action", {id: "x", type: "bash", target: 7})},
+    {...event("constraint", {id: "x", type: ""})},
+    {...event("constraint", {id: "x", type: "rule", description: ""})},
+    {...event("constraint", {id: "x", type: "rule", description: "d", status: "bad"})},
+    {...event("constraint", {id: "x", type: "rule", description: "d", scope: 7})},
+    {...event("failure", {id: "x", type: "tool", message: "m", action_id: 7})},
+    {...event("hypothesis", {id: "x", statement: "", confidence: 0.5})},
+    {...event("hypothesis", {id: "x", statement: "s", confidence: 0.5, status: "bad"})},
+    {...event("hypothesis", {id: "x", statement: "s", confidence: 0.5, blocked_by: "bad"})},
+    {...event("observation", {id: "x", type: "note", content: []})},
+    {...event("observation", {id: "x", type: "note", content: {}, source: 7})},
   ];
   for (const [index, bad] of badPayloads.entries()) {
     const root = temp(t);

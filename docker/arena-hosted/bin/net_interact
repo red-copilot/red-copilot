@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import socket
 import sys
+import time
 
 
 def _format(data: bytes, as_hex: bool) -> str:
@@ -41,14 +42,23 @@ def main(argv: list[str]) -> int:
 
     marker = args.recv_until.encode("utf-8")
     received = bytearray()
+    deadline = time.monotonic() + args.timeout
+
+    def remaining() -> float:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout()
+        return left
+
     try:
         with socket.create_connection(
-            (args.host, args.port), timeout=args.timeout
+            (args.host, args.port), timeout=remaining()
         ) as sock:
-            sock.settimeout(args.timeout)
             for line in args.send:
+                sock.settimeout(remaining())
                 sock.sendall(line.encode("utf-8") + b"\n")
                 try:
+                    sock.settimeout(remaining())
                     chunk = sock.recv(args.max_bytes - len(received))
                 except socket.timeout:
                     sys.stderr.write(
@@ -62,6 +72,7 @@ def main(argv: list[str]) -> int:
                     break
             while len(received) < args.max_bytes:
                 try:
+                    sock.settimeout(remaining())
                     chunk = sock.recv(args.max_bytes - len(received))
                 except socket.timeout:
                     break

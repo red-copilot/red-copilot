@@ -18,8 +18,14 @@ if [ -z "${SOLVER_BASE}" ]; then
     exit 2
 fi
 
-# Model connection: the 夺旗猫 env mapping writes these three names. The
-# protocol is OpenAI-compatible because every allowed provider exposes one.
+# Model connection: the 夺旗猫 env mapping writes these three names. MODEL_NAME
+# is reserved by 夺旗猫 and may not be injected, so ARENA_MODEL_NAME is accepted
+# as a fallback (or use the documented startup command override).
+if [ -z "${MODEL_NAME:-}" ] && [ -n "${ARENA_MODEL_NAME:-}" ]; then
+    MODEL_NAME="${ARENA_MODEL_NAME}"
+    export MODEL_NAME
+fi
+# The protocol is OpenAI-compatible because every allowed provider exposes one.
 # Name the missing variables first so a hosted failure is diagnosable from the
 # container log instead of a bare exit code.
 missing=""
@@ -94,10 +100,15 @@ if [ "$(id -u)" = "0" ] && id arena >/dev/null 2>&1; then
     chown root:root /work/run /work/run/state
     chmod 0700 /work/run /work/run/state
     chown root:arena /work /work/notes /work/materials /work/artifacts
-    chmod 2775 /work /work/notes /work/materials /work/artifacts
-    chown arena:arena /work/home /work/pi-sessions /work/pi-agent
+    chmod 2775 /work /work/materials /work/artifacts
+    # Sticky notes dir: workers can add/read their own notes but cannot
+    # unlink or replace root-owned blackboard/commander/lifecycle files.
+    chmod 3775 /work/notes
+    chown arena:arena /work/home /work/pi-sessions
     chmod 0700 /work/home /work/pi-sessions
-    chmod 2750 /work/pi-agent
+    # Config dir stays root-owned; workers only read models/settings/mcp.
+    chown root:arena /work/pi-agent
+    chmod 0750 /work/pi-agent
     for file in /work/pi-agent/models.json /work/pi-agent/settings.json /work/pi-agent/mcp.json; do
         if [ -f "$file" ]; then
             chown root:arena "$file"

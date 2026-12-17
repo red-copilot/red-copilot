@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   closeSync,
   constants,
   fsyncSync,
@@ -10,10 +11,12 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import {isUtf8} from "node:buffer";
 import {randomUUID} from "node:crypto";
-import {dirname} from "node:path";
+import {dirname, resolve} from "node:path";
 import {DatabaseSync} from "node:sqlite";
 import {
+  canonicalJson,
   isAgentActor,
   isLosslessInt,
   isRecord,
@@ -73,6 +76,263 @@ class StoreError extends Error {
     super(message);
     this.name = name;
     this.errorName = name;
+  }
+}
+
+const HYPOTHESIS_STATUSES = new Set(["open", "supported", "refuted", "superseded"]);
+const GOAL_STATUSES = new Set(["pending", "active", "completed", "failed", "abandoned"]);
+const ACTION_STATUSES = new Set(["planned", "running", "succeeded", "failed", "unknown"]);
+const CONSTRAINT_STATUSES = new Set(["active", "satisfied", "violated", "expired"]);
+const BLOCKED_BY = new Set([
+  "missing_credential",
+  "missing_session",
+  "missing_privilege",
+  "target_scope",
+]);
+const TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const EVENT_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/;
+
+function invalidRecord(message: string): never {
+  throw new StoreError("ValueError", `invalid world record: ${message}`);
+}
+
+function isOptionalString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isUnitNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 1;
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === "string" && TIMESTAMP_RE.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function isEventTimestamp(value: unknown): value is string {
+  return typeof value === "string" && EVENT_TIMESTAMP_RE.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function parseLegacyEvent(
+  line: string,
+  defaultTs: string,
+): {event: Fields; payloadJson: string} {
+  const invalid = (): never => {
+    throw new StoreError("ValueError", "invalid legacy world event");
+  };
+  let parsed: unknown;
+  try {
+    parsed = parseJsonLossless(line);
+  } catch {
+    return invalid();
+  }
+  if (!isRecord(parsed)) return invalid();
+  const raw = parsed as Fields;
+  const schemaVersion = raw["schema_version"] ?? "harness/world/v1";
+  if (schemaVersion !== "harness/world/v1") return invalid();
+  const kind = raw["kind"];
+  if (typeof kind !== "string" || !Object.hasOwn(KIND_COLLECTIONS, kind)) return invalid();
+  const op = raw["op"] ?? "upsert";
+  if (op !== "upsert" && op !== "remove") return invalid();
+  const id = raw["id"] ?? `wevt_${randomUUID().replaceAll("-", "")}`;
+  if (typeof id !== "string") return invalid();
+  const ts = raw["ts"] ?? defaultTs;
+  if (!isEventTimestamp(ts)) return invalid();
+  const actor = raw["actor"] ?? "harness";
+  if (typeof actor !== "string") return invalid();
+  const sourceEventId = raw["source_event_id"] ?? null;
+  if (sourceEventId !== null && typeof sourceEventId !== "string") return invalid();
+  const object = raw["object"];
+  if (!isRecord(object)) return invalid();
+  const preliminary: Fields = {
+    schema_version: "harness/world/v1",
+    id,
+    ts,
+    kind,
+    op,
+    object,
+    actor,
+    source_event_id: sourceEventId,
+  };
+  const reduced = (() => {
+    try {
+      return reduceEvent(preliminary);
+    } catch {
+      return invalid();
+    }
+  })();
+  let canonicalObject: Fields;
+  if (op === "remove") {
+    canonicalObject = {id: reduced.object["id"]};
+  } else {
+    try {
+      validateRecord(kind, reduced.object);
+    } catch {
+      return invalid();
+    }
+    canonicalObject = reduced.object;
+  }
+  const canonical: Fields = {
+    schema_version: "harness/world/v1",
+    id,
+    ts,
+    kind,
+    op,
+    object: canonicalObject,
+    actor,
+    source_event_id: sourceEventId,
+  };
+  return {event: canonical, payloadJson: canonicalJson(canonical)};
+}
+
+function validateLinkList(value: readonly unknown[], name: string): void {
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isNonEmptyString(item) || seen.has(item)) {
+      invalidRecord(`${name} must contain unique non-empty IDs`);
+    }
+    seen.add(item);
+  }
+}
+
+function validateAttributes(record: Fields): void {
+  if (!isRecord(record["attributes"])) invalidRecord("attributes must be an object");
+}
+
+function validateProvenance(record: Fields): void {
+  const provenance = record["provenance"];
+  if (!isRecord(provenance)) invalidRecord("provenance must be an object");
+  for (const field of ["actor", "source", "event_id", "source_event_id"]) {
+    if (!isOptionalString(provenance[field])) {
+      invalidRecord(`provenance.${field} must be a string or null`);
+    }
+  }
+}
+
+function validateRecord(kind: string, record: Fields): void {
+  validateProvenance(record);
+  for (const field of ["observed_at", "valid_from", "expires_at"]) {
+    const value = record[field];
+    if (value !== null && !isTimestamp(value)) {
+      invalidRecord(`${field} must be a timezone-aware timestamp or null`);
+    }
+  }
+  const validFrom = record["valid_from"];
+  const expiresAt = record["expires_at"];
+  if (
+    isTimestamp(validFrom) && isTimestamp(expiresAt) &&
+    Date.parse(expiresAt) < Date.parse(validFrom)
+  ) {
+    invalidRecord("expires_at must be greater than or equal to valid_from");
+  }
+  validateLinkList(record["supersedes"] as unknown[], "supersedes");
+  validateLinkList(record["contradicts"] as unknown[], "contradicts");
+  if (kind !== "observation") validateAttributes(record);
+  switch (kind) {
+    case "entity":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      break;
+    case "relation":
+      if (typeof record["source"] !== "string" || typeof record["target"] !== "string") {
+        invalidRecord("relation source and target must be strings");
+      }
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      break;
+    case "observation": {
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      if (!isRecord(record["content"])) invalidRecord("content must be an object");
+      const confidence = record["confidence"];
+      if (confidence !== null && !isUnitNumber(confidence)) {
+        invalidRecord("confidence must be null or between 0 and 1");
+      }
+      if (!isOptionalString(record["source"])) {
+        invalidRecord("source must be a string or null");
+      }
+      break;
+    }
+    case "artifact":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      if (!isOptionalString(record["uri"])) invalidRecord("uri must be a string or null");
+      break;
+    case "capability":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      for (const field of ["subject", "scope"]) {
+        if (!isOptionalString(record[field])) {
+          invalidRecord(`${field} must be a string or null`);
+        }
+      }
+      break;
+    case "hypothesis": {
+      if (!isNonEmptyString(record["statement"])) invalidRecord("statement must be non-empty");
+      if (!isUnitNumber(record["confidence"])) {
+        invalidRecord("confidence must be between 0 and 1");
+      }
+      if (
+        typeof record["status"] !== "string" || !HYPOTHESIS_STATUSES.has(record["status"])
+      ) {
+        invalidRecord("hypothesis status is invalid");
+      }
+      const blockedBy = record["blocked_by"];
+      if (!Array.isArray(blockedBy)) invalidRecord("blocked_by must be a list");
+      const seen = new Set<string>();
+      for (const item of blockedBy) {
+        if (typeof item !== "string" || !BLOCKED_BY.has(item) || seen.has(item)) {
+          invalidRecord("blocked_by is invalid");
+        }
+        seen.add(item);
+      }
+      break;
+    }
+    case "goal":
+      if (!isNonEmptyString(record["description"])) invalidRecord("description must be non-empty");
+      if (typeof record["status"] !== "string" || !GOAL_STATUSES.has(record["status"])) {
+        invalidRecord("goal status is invalid");
+      }
+      if (!isUnitNumber(record["priority"])) {
+        invalidRecord("priority must be between 0 and 1");
+      }
+      if (!isOptionalString(record["parent_id"])) {
+        invalidRecord("parent_id must be a string or null");
+      }
+      break;
+    case "action":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      if (typeof record["status"] !== "string" || !ACTION_STATUSES.has(record["status"])) {
+        invalidRecord("action status is invalid");
+      }
+      if (!isOptionalString(record["target"])) invalidRecord("target must be a string or null");
+      break;
+    case "constraint":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      if (!isNonEmptyString(record["description"])) invalidRecord("description must be non-empty");
+      if (
+        typeof record["status"] !== "string" || !CONSTRAINT_STATUSES.has(record["status"])
+      ) {
+        invalidRecord("constraint status is invalid");
+      }
+      if (!isOptionalString(record["scope"])) invalidRecord("scope must be a string or null");
+      break;
+    case "failure":
+      if (!isNonEmptyString(record["type"])) invalidRecord("type must be non-empty");
+      if (!isNonEmptyString(record["message"])) invalidRecord("message must be non-empty");
+      if (!isOptionalString(record["action_id"])) {
+        invalidRecord("action_id must be a string or null");
+      }
+      if (record["recoverable"] !== null && typeof record["recoverable"] !== "boolean") {
+        invalidRecord("recoverable must be a boolean or null");
+      }
+      break;
   }
 }
 
@@ -169,6 +429,22 @@ export class WorldStore {
   }
 
   append(event: Fields, payloadJson: string, expectedRevision: number | null): Fields {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = this.appendInside(event, payloadJson, expectedRevision);
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* no active transaction */ }
+      throw error;
+    }
+  }
+
+  private appendInside(
+    event: Fields,
+    payloadJson: string,
+    expectedRevision: number | null,
+  ): Fields {
     const rawObject = event["object"];
     if (!isRecord(rawObject)) throw new StoreError("ValueError", "world events require object.id");
     const objectId = rawObject["id"];
@@ -178,81 +454,80 @@ export class WorldStore {
     const kind = String(event["kind"] ?? "");
     const eventId = String(event["id"] ?? "");
     const actor = typeof event["actor"] === "string" ? event["actor"] : "harness";
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const currentRevision = this.revisionValue();
-      const existing = this.db.prepare(
-        "SELECT payload_json FROM world_events WHERE event_id=?",
-      ).get(eventId) as {payload_json?: string} | undefined;
-      if (existing !== undefined) {
-        if (existing.payload_json !== payloadJson) {
-          throw new StoreError(
-            "ValueError",
-            `world event id ${eventId} already exists with different payload`,
-          );
-        }
-        this.db.exec("COMMIT");
-        return {duplicate: true, revision: currentRevision};
-      }
-      if (expectedRevision !== null && expectedRevision !== currentRevision) {
+    if (
+      event["ts"] !== undefined &&
+      (typeof event["ts"] !== "string" || !isTimestamp(event["ts"]))
+    ) {
+      throw new StoreError("ValueError", "world event timestamp is invalid");
+    }
+    const currentRevision = this.revisionValue();
+    const existing = this.db.prepare(
+      "SELECT payload_json FROM world_events WHERE event_id=?",
+    ).get(eventId) as {payload_json?: string} | undefined;
+    if (existing !== undefined) {
+      if (existing.payload_json !== payloadJson) {
         throw new StoreError(
-          "WorldConflictError",
-          `world revision conflict: expected ${expectedRevision}, current ${currentRevision}`,
+          "ValueError",
+          `world event id ${eventId} already exists with different payload`,
         );
       }
-      if (isAgentActor(actor)) {
-        const prior = this.currentRecord(kind, objectId);
-        if (prior !== null) {
-          const provenance = isRecord(prior["provenance"]) ? prior["provenance"] : {};
-          if (provenance["actor"] !== actor) {
-            throw new StoreError("ValueError", "only the owner may change another World record");
-          }
+      return {duplicate: true, revision: currentRevision};
+    }
+    if (expectedRevision !== null && expectedRevision !== currentRevision) {
+      throw new StoreError(
+        "WorldConflictError",
+        `world revision conflict: expected ${expectedRevision}, current ${currentRevision}`,
+      );
+    }
+    if (isAgentActor(actor)) {
+      const prior = this.currentRecord(kind, objectId);
+      if (prior !== null) {
+        const provenance = isRecord(prior["provenance"]) ? prior["provenance"] : {};
+        if (provenance["actor"] !== actor) {
+          throw new StoreError("ValueError", "only the owner may change another World record");
         }
       }
-      const reduced = reduceEvent(event);
-      const newRevision = currentRevision + 1;
-      const op = reduced.op;
-      this.db.prepare(
-        "INSERT INTO world_events(event_id, schema_version, ts, kind, op, object_id, " +
-          "payload_json, actor, source_event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(
-        eventId,
-        String(event["schema_version"] ?? "harness/world/v1"),
-        String(event["ts"] ?? ""),
-        reduced.kind,
-        op,
-        objectId,
-        payloadJson,
-        actor,
-        typeof event["source_event_id"] === "string" ? event["source_event_id"] : null,
-      );
-      if (op === "remove") {
-        this.db.prepare("DELETE FROM world_objects WHERE kind=? AND object_id=?")
-          .run(reduced.kind, objectId);
-      } else {
-        const recordJson = stringifyJsonLossless(reduced.object);
-        this.db.prepare(
-          "INSERT INTO world_objects(kind, object_id, revision, payload_json) " +
-            "VALUES (?, ?, ?, ?) ON CONFLICT(kind, object_id) DO UPDATE SET " +
-            "revision=excluded.revision, payload_json=excluded.payload_json",
-        ).run(reduced.kind, objectId, newRevision, recordJson);
-      }
-      this.db.prepare("UPDATE world_meta SET value=? WHERE key='revision'")
-        .run(String(newRevision));
-      this.db.exec("COMMIT");
-      return {
-        duplicate: false,
-        revision: newRevision,
-        previous_revision: currentRevision,
-        kind: reduced.kind,
-        op,
-        object_id: objectId,
-        record: reduced.object,
-      };
-    } catch (error) {
-      try { this.db.exec("ROLLBACK"); } catch { /* no active transaction */ }
-      throw error;
     }
+    const reduced = reduceEvent(event);
+    if (reduced.op !== "remove") validateRecord(reduced.kind, reduced.object);
+    const newRevision = currentRevision + 1;
+    const op = reduced.op;
+    this.db.prepare(
+      "INSERT INTO world_events(event_id, schema_version, ts, kind, op, object_id, " +
+        "payload_json, actor, source_event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).run(
+      eventId,
+      String(event["schema_version"] ?? "harness/world/v1"),
+      String(event["ts"] ?? ""),
+      reduced.kind,
+      op,
+      objectId,
+      payloadJson,
+      actor,
+      typeof event["source_event_id"] === "string" ? event["source_event_id"] : null,
+    );
+    if (op === "remove") {
+      this.db.prepare("DELETE FROM world_objects WHERE kind=? AND object_id=?")
+        .run(reduced.kind, objectId);
+    } else {
+      const recordJson = stringifyJsonLossless(reduced.object);
+      this.db.prepare(
+        "INSERT INTO world_objects(kind, object_id, revision, payload_json) " +
+          "VALUES (?, ?, ?, ?) ON CONFLICT(kind, object_id) DO UPDATE SET " +
+          "revision=excluded.revision, payload_json=excluded.payload_json",
+      ).run(reduced.kind, objectId, newRevision, recordJson);
+    }
+    this.db.prepare("UPDATE world_meta SET value=? WHERE key='revision'")
+      .run(String(newRevision));
+    return {
+      duplicate: false,
+      revision: newRevision,
+      previous_revision: currentRevision,
+      kind: reduced.kind,
+      op,
+      object_id: objectId,
+      record: reduced.object,
+    };
   }
 
   events(limit: number | null, afterSequence: number | null): string[] {
@@ -318,108 +593,133 @@ export class WorldStore {
   }
 
   flushExports(): void {
-    const data = this.exportData();
-    const tempEvents = this.paths.export_event_path + ".tmp";
-    const tempSnapshot = this.paths.snapshot_path + ".tmp";
-    const publish = this.paths.export_event_path;
-    const snapshot = this.paths.snapshot_path;
-    mkdirSync(dirname(publish), {recursive: true});
-    mkdirSync(dirname(snapshot), {recursive: true});
     try {
-      writeDurableText(tempEvents, data.events_text);
-      writeDurableText(tempSnapshot, data.snapshot_text);
-      renameSync(tempEvents, publish);
-      renameSync(tempSnapshot, snapshot);
-      fsyncDirectory(dirname(publish));
-    } finally {
-      removeIfExists(tempEvents);
-      removeIfExists(tempSnapshot);
+      const data = this.exportData();
+      const publish = this.paths.export_event_path;
+      const snapshot = this.paths.snapshot_path;
+      const suffix = `${randomUUID().replaceAll("-", "")}.tmp`;
+      const tempEvents = `${publish}.${suffix}`;
+      const tempSnapshot = `${snapshot}.${suffix}`;
+      mkdirSync(dirname(publish), {recursive: true});
+      mkdirSync(dirname(snapshot), {recursive: true});
+      let eventsPublished = false;
+      let snapshotPublished = false;
+      try {
+        writeDurableText(tempEvents, data.events_text);
+        writeDurableText(tempSnapshot, data.snapshot_text);
+        renameSync(tempEvents, publish);
+        eventsPublished = true;
+        renameSync(tempSnapshot, snapshot);
+        snapshotPublished = true;
+        fsyncDirectory(dirname(publish));
+        if (dirname(snapshot) !== dirname(publish)) fsyncDirectory(dirname(snapshot));
+      } finally {
+        if (!eventsPublished) removeIfExistsQuietly(tempEvents);
+        if (!snapshotPublished) removeIfExistsQuietly(tempSnapshot);
+      }
+    } catch (error) {
+      mapStoreError(error);
     }
   }
 
   importLegacy(): null {
     if (this.revision() !== 0) return null;
-    let text: string;
+    let bytes: Buffer;
     try {
-      text = readFileSync(this.paths.export_event_path, "utf8");
+      bytes = readFileSync(this.paths.export_event_path);
     } catch (error) {
       if (errorCode(error) === "ENOENT") return null;
-      throw new StoreError("OSError", errorMessage(error));
+      mapStoreError(error);
     }
-    const events: Fields[] = [];
+    if (!isUtf8(bytes)) {
+      throw new StoreError("ValueError", "invalid legacy world event");
+    }
+    const text = bytes.toString("utf8");
+    const defaultTs = new Date().toISOString();
+    const events: Array<{event: Fields; payloadJson: string}> = [];
     for (const line of text.split(/\r?\n/)) {
       if (!line.trim()) continue;
-      let parsed: unknown;
-      try {
-        parsed = parseJsonLossless(line);
-      } catch {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (!isRecord(parsed)) {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      const event: Fields = {...parsed};
-      if (event["schema_version"] === undefined) event["schema_version"] = "harness/world/v1";
-      if (event["schema_version"] !== "harness/world/v1") {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      const kind = event["kind"];
-      if (typeof kind !== "string" || !Object.hasOwn(KIND_COLLECTIONS, kind)) {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (event["op"] === undefined) event["op"] = "upsert";
-      if (event["op"] !== "upsert" && event["op"] !== "remove") {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (event["id"] === undefined) event["id"] = `wevt_${randomUUID().replaceAll("-", "")}`;
-      if (typeof event["id"] !== "string") {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (event["ts"] === undefined) event["ts"] = new Date().toISOString();
-      if (typeof event["ts"] !== "string") {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (event["actor"] === undefined) event["actor"] = "harness";
-      if (typeof event["actor"] !== "string") {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (event["source_event_id"] === undefined) event["source_event_id"] = null;
-      if (
-        event["source_event_id"] !== null && typeof event["source_event_id"] !== "string"
-      ) {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      if (!isRecord(event["object"])) {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      try {
-        reduceEvent(event);
-      } catch {
-        throw new StoreError("ValueError", "invalid legacy world event");
-      }
-      events.push(event);
+      events.push(parseLegacyEvent(line, defaultTs));
     }
-    for (const event of events) {
-      this.append(event, stringifyJsonLossless(event), null);
+    if (events.length === 0) return null;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.revisionValue() !== 0) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+      for (const parsed of events) {
+        this.appendInside(parsed.event, parsed.payloadJson, null);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* no active transaction */ }
+      throw error;
     }
     return null;
   }
 
   backup(destination: string): null {
-    this.flushExports();
-    mkdirSync(dirname(destination), {recursive: true});
-    removeIfExists(destination);
-    const escaped = destination.replaceAll("'", "''");
-    this.db.exec(`VACUUM INTO '${escaped}'`);
-    let fd = -1;
     try {
-      fd = openSync(destination, constants.O_RDONLY);
-      fsyncSync(fd);
-    } finally {
-      if (fd >= 0) closeSync(fd);
+      if (!destination) throw new StoreError("ValueError", "backup destination is required");
+      this.flushExports();
+      const dest = resolve(destination);
+      const sourcePaths = new Set<string>();
+      for (const path of [
+        this.paths.db_path,
+        this.paths.export_event_path,
+        this.paths.snapshot_path,
+      ]) {
+        const resolved = resolve(path);
+        sourcePaths.add(resolved);
+        for (const suffix of ["-wal", "-shm", "-journal"]) sourcePaths.add(resolved + suffix);
+      }
+      if (sourcePaths.has(dest)) {
+        throw new StoreError(
+          "ValueError",
+          "backup destination must not overwrite the source world database",
+        );
+      }
+      for (const suffix of ["-wal", "-shm", "-journal"]) {
+        if (statSyncExist(dest + suffix)) {
+          throw new StoreError("ValueError", "backup destination is in use");
+        }
+      }
+      const destDir = dirname(dest);
+      mkdirSync(destDir, {recursive: true});
+      let existingMode: number | null = null;
+      try {
+        existingMode = statSync(dest).mode & 0o777;
+      } catch (error) {
+        if (errorCode(error) !== "ENOENT") throw error;
+      }
+      const temp = `${dest}.${randomUUID().replaceAll("-", "")}.tmp`;
+      let tempCreated = false;
+      try {
+        const escaped = temp.replaceAll("'", "''");
+        this.db.exec(`VACUUM INTO '${escaped}'`);
+        tempCreated = true;
+        let fd = -1;
+        try {
+          fd = openSync(
+            temp,
+            constants.O_RDONLY | requiredFlag("O_NOFOLLOW") | flag("O_CLOEXEC"),
+          );
+          fsyncSync(fd);
+        } finally {
+          if (fd >= 0) closeSync(fd);
+        }
+        chmodSync(temp, existingMode ?? 0o600);
+        renameSync(temp, dest);
+        tempCreated = false;
+        fsyncDirectory(destDir);
+      } finally {
+        if (tempCreated) removeIfExistsQuietly(temp);
+      }
+      return null;
+    } catch (error) {
+      mapStoreError(error);
     }
-    fsyncDirectory(dirname(destination));
-    return null;
   }
 
   integrity(): Fields {
@@ -501,6 +801,14 @@ function flag(name: string): number {
   return (constants as Record<string, number | undefined>)[name] ?? 0;
 }
 
+function requiredFlag(name: string): number {
+  const value = flag(name);
+  if (value === 0) {
+    throw new StoreError("OSError", `platform does not support ${name}`);
+  }
+  return value;
+}
+
 function errorCode(error: unknown): string | undefined {
   if (typeof error === "object" && error !== null && "code" in error) {
     const code = (error as {code?: unknown}).code;
@@ -513,19 +821,34 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function removeIfExists(path: string): void {
+function mapStoreError(error: unknown): never {
+  if (error instanceof StoreError) throw error;
+  const code = errorCode(error);
+  let name = "OSError";
+  if (code === "ENOENT") name = "FileNotFoundError";
+  else if (code === "EEXIST") name = "FileExistsError";
+  else if (code === "EACCES" || code === "EPERM") name = "PermissionError";
+  else if (code === "ENOTDIR") name = "NotADirectoryError";
+  else if (code === "EISDIR") name = "IsADirectoryError";
+  throw new StoreError(name, errorMessage(error));
+}
+
+function removeIfExistsQuietly(path: string): void {
   try {
     unlinkSync(path);
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
+  } catch {
+    // Only ever called for unique temporary files owned by this operation.
   }
 }
 
 function writeDurableText(path: string, text: string): void {
-  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | flag("O_CLOEXEC");
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+    requiredFlag("O_NOFOLLOW") | flag("O_CLOEXEC");
   let fd = -1;
+  let created = false;
   try {
-    fd = openSync(path, flags, 0o666);
+    fd = openSync(path, flags, 0o600);
+    created = true;
     const data = Buffer.from(text, "utf8");
     let offset = 0;
     while (offset < data.length) {
@@ -536,13 +859,17 @@ function writeDurableText(path: string, text: string): void {
     fsyncSync(fd);
     closeSync(fd);
     fd = -1;
-  } finally {
-    if (fd >= 0) closeSync(fd);
+  } catch (error) {
+    if (fd >= 0) {
+      try { closeSync(fd); } catch { /* already closed */ }
+    }
+    if (created) removeIfExistsQuietly(path);
+    throw error;
   }
 }
 
 function fsyncDirectory(path: string): void {
-  const flags = constants.O_RDONLY | constants.O_DIRECTORY | flag("O_CLOEXEC");
+  const flags = constants.O_RDONLY | requiredFlag("O_DIRECTORY") | flag("O_CLOEXEC");
   const fd = openSync(path, flags);
   try {
     fsyncSync(fd);

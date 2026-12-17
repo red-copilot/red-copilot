@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 from .ts_runtime import RpcClient
-import asyncio, base64, contextlib, json, logging, math, os, shutil, sys, tempfile, time, types, typing, uuid
+import asyncio, base64, contextlib, hashlib, json, logging, math, os, re, shutil, sys, tempfile, time, types, typing, uuid
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
@@ -49,6 +49,14 @@ def _call(_op: str, /, **args: Any) -> Any:
 
 def _raise(error: Exception) -> typing.NoReturn:
     raise error
+
+
+def _safe_run_id(benchmark: str, case_id: str, suffix: str) -> str:
+    """Build a traversal-free run directory name while preserving a readable slug."""
+    prefix = re.sub(r"[^A-Za-z0-9._-]+", "-", benchmark).strip("._-")[:32] or "benchmark"
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", case_id).strip("._-")[:80] or "case"
+    digest = hashlib.sha256(case_id.encode("utf-8")).hexdigest()[:8]
+    return f"{prefix}_{slug}_{digest}_{suffix}"
 
 
 class BenchmarkCase(BaseModel):
@@ -736,9 +744,12 @@ class ArenaBenchmarkAdapter:
         )
         if plan["error"]:
             raise ArenaError(str(plan["error"]))
-        root = Path(self.materials_root) / self.competition_id / case.id
+        materials_root = Path(self.materials_root).resolve()
+        root = (Path(self.materials_root) / self.competition_id / case.id).resolve()
+        if root != materials_root and materials_root not in root.parents:
+            raise ArenaError("handout materials path escapes the materials root")
         root.mkdir(parents=True, exist_ok=True)
-        resolved_root = root.resolve()
+        resolved_root = root
         saved: list[dict[str, Any]] = []
         total = 0
         for relative in plan["relative_paths"] or []:
@@ -753,9 +764,9 @@ class ArenaBenchmarkAdapter:
                 max_file=MAX_HANDOUT_BYTES,
                 max_total=MAX_TOTAL_HANDOUT_BYTES,
             )
-            total = int(size["total"])
             if not size["allowed"]:
                 continue
+            total = int(size["total"])
             if (
                 resolved_root not in (target := (root / relative).resolve()).parents
                 and target != resolved_root
@@ -774,7 +785,12 @@ _decode_download = lambda payload: (
         base64.b64decode(data) if isinstance(data := result.get("data_base64"), str) else None,
         str(result.get("encoding", "unknown")),
     )
-)(_client.call("arena.decode_download", {"payload": payload}))
+)(
+    _client.call(
+        "arena.decode_download",
+        {"payload": payload, "max_bytes": MAX_HANDOUT_BYTES},
+    )
+)
 _logger = logging.getLogger(__name__)
 SubmissionExtractor = Callable[[AgentResult], list[Submission]]
 BENCHMARK_TEARDOWN_TIMEOUT_SECONDS = 30.0
@@ -1125,8 +1141,10 @@ class BenchmarkRunner:
             if agent.network == "environment"
             else None
         )
-        run_id = f"{case.benchmark}_{case.id}_{uuid.uuid4().hex[:8]}"
+        run_id = _safe_run_id(case.benchmark, case.id, uuid.uuid4().hex[:8])
         run_dir = (self.runs_root / run_id).resolve()
+        roots = self.runs_root.resolve()
+        (_raise(ValueError("run directory escapes the runs root")) if roots not in run_dir.parents else None)
         session = await adapter.provision(case)
         try:
             run_dir.mkdir(parents=True, exist_ok=False)
@@ -1869,13 +1887,19 @@ async def _drive_case(
     adapter_instance = build_agent_adapter(agent, trace=trace)
     workspace = run_dir / "agent-workspace"
     workspace.mkdir(parents=True, exist_ok=True)
+    statement = _statement(case)
+    objective_description = (
+        session.objective.description
+        if session.metadata.get("arena_challenge_id") and session.objective.description
+        else statement
+    )
     task = TaskSpec(
         **_call(
             "runner.task_spec",
             case_id=case.id,
             benchmark=case.benchmark,
             difficulty=case.difficulty,
-            objective_description=_statement(case),
+            objective_description=objective_description,
         ),
         budgets=budgets,
     )
@@ -1957,6 +1981,10 @@ async def _drive_case(
                 if await refresh_evaluation():
                     reason = "objective_closed"
                     break
+        if reason != "objective_closed":
+            while submissions := inbox.poll():
+                for submission in submissions:
+                    await submit(submission)
         if reason != "objective_closed" and await refresh_evaluation():
             reason = "objective_closed"
     except BaseException as exc:
@@ -2106,14 +2134,18 @@ async def run_arena(config: ArenaRunConfig, *, client: ArenaClient) -> ArenaRunR
     (_raise(ArenaError("no challenges selected")) if not cases else None)
     for case in cases:
         try:
-            run_id = f"{case.benchmark}_{case.id}_{uuid.uuid4().hex[:8]}"
+            run_id = _safe_run_id(case.benchmark, case.id, uuid.uuid4().hex[:8])
+            run_dir = (config.runs_root / run_id).resolve()
+            roots = config.runs_root.resolve()
+            if roots not in run_dir.parents:
+                raise ValueError("run directory escapes the runs root")
             result = await run_case_core(
                 adapter=adapter,
                 case=case,
                 agent=config.agent,
                 budgets=config.budgets,
                 seed=config.seed,
-                run_dir=(config.runs_root / run_id).resolve(),
+                run_dir=run_dir,
                 run_id=run_id,
                 wall_time=case_wall_time,
             )
@@ -2610,33 +2642,41 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
                 if self.use_hint
                 else None
             )
-        except Exception:
-            await self.client.close_challenge(case.id)
+            initial_correct = int(getattr(challenge, "correct_flag_count", 0))
+            plan = _call(
+                "tsec.provision_plan",
+                case_id=case.id,
+                case_metadata=case.metadata,
+                description=getattr(challenge, "description", None),
+                initial_correct=initial_correct,
+                total=int(challenge.flag_count),
+                hint=hint,
+                use_hint=self.use_hint,
+                addresses=addresses,
+                session_uuid=uuid.uuid4().hex,
+            )
+            session = BenchmarkSession(
+                id=str(plan["session_id"]),
+                benchmark="tsec",
+                case_id=case.id,
+                objective=ObjectiveSpec(description=str(plan["objective"])),
+                targets=[BenchmarkTarget.model_validate(item) for item in plan["targets"]],
+                metadata=dict(plan["metadata"]),
+            )
+            self._case_sessions[case.id] = session
+            self._sessions[session.id] = AdapterSessionState(
+                case=case, extras={"challenge": challenge}
+            )
+            return session
+        except BaseException:
+            try:
+                await self.client.close_challenge(case.id)
+            except Exception as close_exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning(
+                    "challenge cleanup after provision failure failed (%s)",
+                    type(close_exc).__name__,
+                )
             raise
-        initial_correct = int(getattr(challenge, "correct_flag_count", 0))
-        plan = _call(
-            "tsec.provision_plan",
-            case_id=case.id,
-            case_metadata=case.metadata,
-            description=getattr(challenge, "description", None),
-            initial_correct=initial_correct,
-            total=int(challenge.flag_count),
-            hint=hint,
-            use_hint=self.use_hint,
-            addresses=addresses,
-            session_uuid=uuid.uuid4().hex,
-        )
-        session = BenchmarkSession(
-            id=str(plan["session_id"]),
-            benchmark="tsec",
-            case_id=case.id,
-            objective=ObjectiveSpec(description=str(plan["objective"])),
-            targets=[BenchmarkTarget.model_validate(item) for item in plan["targets"]],
-            metadata=dict(plan["metadata"]),
-        )
-        self._case_sessions[case.id] = session
-        self._sessions[session.id] = AdapterSessionState(case=case, extras={"challenge": challenge})
-        return session
 
     async def submit(self, session: BenchmarkSession, submission: Submission) -> SubmissionResult:
         seen = self._submitted_values.setdefault(session.case_id, set())
@@ -2645,13 +2685,14 @@ class TSecBenchmarkAdapter(BenchmarkAdapter):
         )
         if gate["result"] is not None:
             return SubmissionResult.model_validate(gate["result"])
-        seen.add(submission.value)
         try:
             submitted = await self.client.submit_flag(session.case_id, submission.value)
         except Exception as exc:
             if _is_sdk_error(exc, "DuplicateSubmit"):
+                seen.add(submission.value)
                 return SubmissionResult(accepted=False, metadata={"duplicate": True})
             raise
+        seen.add(submission.value)
         fields = (
             "correct",
             "awarded",

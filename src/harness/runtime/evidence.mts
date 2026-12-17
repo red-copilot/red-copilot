@@ -12,7 +12,6 @@ import {
 } from "node:fs";
 import {join} from "node:path";
 import {
-  OsError,
   RuntimeError,
   ValueError,
   canonicalJson,
@@ -47,15 +46,10 @@ export interface ObjectiveEvidenceResult {
 function openDirectory(path: string): number {
   const directoryFlag = (constants as Record<string, number>)["O_DIRECTORY"] ?? 0;
   try {
-    const descriptor = openSync(
+    return openSync(
       path,
       constants.O_RDONLY | directoryFlag | (constants.O_NOFOLLOW ?? 0),
     );
-    if (!fstatSync(descriptor).isDirectory()) {
-      closeSync(descriptor);
-      throw new OsError(`${path} is not a directory`);
-    }
-    return descriptor;
   } catch (error) {
     throw wrapOsError(error);
   }
@@ -115,6 +109,9 @@ export function persistObjectiveEvidence(input: ObjectiveEvidenceInput): Objecti
     input.success !== (status === "verified")
   ) {
     throw new ValueError("objective success and status disagree");
+  }
+  if (!["verified", "contradicted", "inconclusive", "unavailable"].includes(status)) {
+    throw new ValueError("objective status is invalid");
   }
   if (status === "unavailable" && unsafeFailureType(input.failure_type)) {
     throw new ValueError("unavailable objective outcome requires a safe failure type");

@@ -1,4 +1,4 @@
-import {statSync} from "node:fs";
+import {lstatSync} from "node:fs";
 import {joinPath, valueError} from "./util.mts";
 
 export const HARNESS_VIEWS = ["world.context.txt", "progress.json"] as const;
@@ -38,7 +38,7 @@ export function syncViewPlan(runDir: string, workspace: string): SyncViewEntry[]
     const source = joinPath(runDir, name);
     let isFile = false;
     try {
-      isFile = statSync(source).isFile();
+      isFile = lstatSync(source).isFile();
     } catch {
       isFile = false;
     }

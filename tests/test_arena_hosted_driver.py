@@ -284,7 +284,9 @@ def test_entrypoint_moves_credentials_to_protected_state_and_drops_workers() -> 
         "init-credentials",
         "unset MODEL_API_KEY ARENA_MODEL_KEY_POOL MODEL_API_KEY_POOL",
         "chmod 0700 /work/run /work/run/state",
-        "chmod 2775 /work /work/notes /work/materials /work/artifacts",
+        "chmod 2775 /work /work/materials /work/artifacts",
+        "chmod 3775 /work/notes",
+        "chmod 0750 /work/pi-agent",
         'ARENA_WORKER_UID="$(id -u arena)"',
         "ARENA_STATE_DIR=",
     ):
@@ -374,6 +376,8 @@ def test_images_install_the_subagent_wrapper() -> None:
         assert "python3 /opt/arena/bin/arena_subagent" not in text
         assert "arena-subagent-root /usr/local/sbin/arena-subagent-root" in text
         assert "/etc/sudoers.d/arena-subagent" in text
+        assert "SETENV" not in text
+        assert "chmod 0500 /opt/arena/agent.mjs" in text
         assert "chown -R root:root /opt/arena" in text
         assert "find /opt/arena -type d -exec chmod 0555" in text
         assert "find /opt/arena -type f -exec chmod a-w" in text

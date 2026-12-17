@@ -104,10 +104,45 @@ class ContainerPiRpcSession:
         session = cls(adapter, context=context)
         try:
             await session._start()  # noqa: E701
-        except Exception:
+        except BaseException:
             if session._stderr_task is not None:
                 session._stderr_task.cancel()
                 await asyncio.gather(session._stderr_task, return_exceptions=True)  # noqa: E701, E702
+            process = session.process
+            if process is not None:
+                try:
+                    if process.stdin is not None and not process.stdin.is_closing():
+                        process.stdin.close()
+                except OSError:
+                    pass
+                if process.returncode is None:
+                    try:
+                        process.terminate()
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(process.wait(), timeout=5)
+                    except TimeoutError:
+                        try:
+                            process.kill()
+                        except ProcessLookupError:
+                            pass
+                        try:
+                            await asyncio.wait_for(process.wait(), timeout=5)
+                        except (TimeoutError, OSError):
+                            pass
+                for stream in (process.stdout, process.stderr):
+                    try:
+                        if stream is not None:
+                            stream.feed_eof()
+                    except Exception:  # noqa: BLE001
+                        pass
+                transport = getattr(process, "_transport", None)
+                try:
+                    if transport is not None:
+                        transport.close()
+                except Exception:  # noqa: BLE001
+                    pass
             await asyncio.to_thread(
                 subprocess.run,
                 ["docker", "rm", "-f", session.container_name],
@@ -568,6 +603,8 @@ class ContainerPiRpcSession:
             self._gateway_event_offset and self._invalid_gateway_telemetry(
                 "gateway usage log is missing at the saved cursor"
             )  # noqa: E701
+        except OSError:
+            self._invalid_gateway_telemetry("gateway usage log is not a readable regular file")
 
     def _consume_gateway_event_line(self, line: bytes) -> None:
         plan = _call(

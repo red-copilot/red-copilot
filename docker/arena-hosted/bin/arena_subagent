@@ -1,11 +1,18 @@
 #!/bin/sh
 # Thin wrapper: sub-agent logic and quotas live in the TypeScript bundle.
-# Production worker uid is 2000 (root driver is 0); any dropped-privilege child
-# (nobody) is denied even if it clears its environment.
+# Production worker uid is 2000 (root driver is 0); workers always elevate
+# through the root wrapper so they cannot pass environment controls. Any
+# dropped-privilege child (nobody) is denied even if it clears its environment.
 uid="$(id -u)"
 case "$uid" in
-    0|2000) ;;
-    *) echo "arena_subagent: nested sub-agent dispatch is disabled" >&2; exit 2 ;;
+    0)
+        exec node /opt/arena/agent.mjs subagent "$@"
+        ;;
+    2000)
+        exec /usr/bin/sudo -n /usr/local/sbin/arena-subagent-root "$@"
+        ;;
+    *)
+        echo "arena_subagent: nested sub-agent dispatch is disabled" >&2
+        exit 2
+        ;;
 esac
-AGENT_BUNDLE="${ARENA_AGENT_BUNDLE:-/opt/arena/agent.mjs}"
-exec node "$AGENT_BUNDLE" subagent "$@"

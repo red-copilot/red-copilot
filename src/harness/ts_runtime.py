@@ -9,6 +9,7 @@ from __future__ import annotations
 import atexit
 import json
 import os
+import select
 import subprocess
 import threading  # noqa: E702
 from collections.abc import Callable, Mapping, Sequence
@@ -64,6 +65,11 @@ class RpcClient:
             "TypeError": TypeError,
             "RuntimeError": RuntimeError,
             "FileNotFoundError": FileNotFoundError,
+            "FileExistsError": FileExistsError,
+            "PermissionError": PermissionError,
+            "NotADirectoryError": NotADirectoryError,
+            "IsADirectoryError": IsADirectoryError,
+            "TimeoutError": TimeoutError,
             "OSError": OSError,
             "KeyError": KeyError,
         }
@@ -77,6 +83,8 @@ class RpcClient:
     def _start(self) -> subprocess.Popen[str]:
         if self._process is not None and self._process.poll() is None:
             return self._process  # noqa: E701
+        if self._process is not None:
+            self._reset(self._process)
         node = node_executable()
         if node is None:
             raise self._engine_error(f"Node.js is required for the {self._label}")  # noqa: E701
@@ -97,12 +105,39 @@ class RpcClient:
         )
         return self._process
 
+    def _reset(self, process: subprocess.Popen[str]) -> None:
+        if self._process is process:
+            self._process = None
+        try:
+            if process.stdin is not None and not process.stdin.closed:
+                process.stdin.close()
+        except (OSError, ValueError):
+            pass
+        if process.poll() is None:
+            try:
+                process.terminate()
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                    process.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            except OSError:
+                pass
+        try:
+            if process.stdout is not None and not process.stdout.closed:
+                process.stdout.close()
+        except (OSError, ValueError):
+            pass
+
     def call(
         self,
         op: str,
         args: Mapping[str, Any] | None = None,
         *,
         serialize: Callable[[Mapping[str, Any]], str] | None = None,
+        timeout: float | None = None,
     ) -> Any:
         with self._lock:
             process = self._start()
@@ -130,11 +165,31 @@ class RpcClient:
                 process.stdin.write(payload + "\n")
                 process.stdin.flush()  # noqa: E701, E702
             except (BrokenPipeError, OSError, ValueError) as exc:
+                self._reset(process)
                 raise self._engine_error(f"{self._label} engine unavailable") from exc  # noqa: E701
-            line = process.stdout.readline()
+            try:
+                if timeout is not None and not select.select(
+                    [process.stdout], [], [], timeout
+                )[0]:
+                    self._reset(process)
+                    raise TimeoutError(f"{self._label} engine timed out")
+                line = process.stdout.readline()
+            except TimeoutError:
+                raise
+            except (OSError, ValueError) as exc:
+                self._reset(process)
+                raise self._engine_error(f"{self._label} engine unavailable") from exc  # noqa: E701
             if not line:
+                self._reset(process)
                 raise self._engine_error(f"{self._label} engine exited")  # noqa: E701
-            response = json.loads(line)
+            try:
+                response = json.loads(line)
+            except json.JSONDecodeError as exc:
+                self._reset(process)
+                raise self._engine_error(f"{self._label} engine returned invalid JSON") from exc
+            if not isinstance(response, dict) or response.get("id") != request["id"]:
+                self._reset(process)
+                raise self._engine_error(f"{self._label} engine returned an invalid response")
             if not response.get("ok"):
                 error = response.get("error") or {}
                 name = str(error.get("name", ""))
@@ -150,12 +205,8 @@ class RpcClient:
             process, self._process = self._process, None  # noqa: E701
         if process is None:
             return  # noqa: E701
-        try:
-            if process.stdin is not None:
-                process.stdin.close()  # noqa: E701
-            process.wait(timeout=2)
-        except (OSError, subprocess.TimeoutExpired):
-            process.kill()  # noqa: E701
+        with self._lock:
+            self._reset(process)
 
 
 class SerializationError(RuntimeError):

@@ -135,9 +135,17 @@ class JsonlCursor:
         self._discard = False  # noqa: E702
 
     def _lines(self, chunk_bytes: int, line_limit: int = 1024 * 1024) -> Iterator[str]:
-        if not self.path.exists():
+        try:
+            path_info = self.path.lstat()
+        except OSError:
             return  # noqa: E701
-        with open_regular_file(self.path, "rb") as stream:
+        if not stat.S_ISREG(path_info.st_mode):
+            return  # noqa: E701
+        try:
+            stream = open_regular_file(self.path, "rb")
+        except OSError:
+            return  # noqa: E701
+        with stream:
             current, prior = os.fstat(stream.fileno()), self._stat
             if prior is not None:
                 reset = not os.path.samestat(prior, current) or current.st_size < prior.st_size

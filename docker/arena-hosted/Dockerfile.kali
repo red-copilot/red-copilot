@@ -66,7 +66,7 @@ RUN apt-get update \
     # capstone, unicorn, z3-solver, sympy, gmpy2, impacket, httpx, pyelftools,
     # chisel, proxychains4 and mcp-remote. Verify them before extending.
     && python3 -c "import pwn, capstone, unicorn, impacket, httpx, Crypto, z3, sympy, gmpy2" \
-    && command -v ROPgadget gdb patchelf chisel proxychains4 mcp-remote qemu-x86_64 \
+    && command -v ROPgadget gdb patchelf chisel proxychains4 qemu-x86_64 \
     # fpylll via the Kali package: the wheel bundles a 157 MB libfplll and
     # a 40 MB wheel, while the distro package links the 18 MB system library
     # and works without numpy for LLL/GSO/SVP. Install its runtime libraries
@@ -128,7 +128,8 @@ RUN apt-get update \
     # Bytecode caches of the pip-installed packages are ~130 MB of regenerable
     # files. Drop them in the same layer they were created in, otherwise they
     # stay in the archive for good (a later layer can only add a whiteout).
-    && find /usr/local/lib/python3.14/dist-packages -name __pycache__ -type d -prune -exec rm -rf {} + \
+    && PYLIB="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    && find "$PYLIB" -name __pycache__ -type d -prune -exec rm -rf {} + \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /root/.cache /root/.npm /root/.local/share/playwright
 
@@ -174,7 +175,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent \
     && cp /opt/arena/bin/arena-subagent-root /usr/local/sbin/arena-subagent-root \
     && chmod 0555 /usr/local/sbin/arena-subagent-root \
-    && printf 'arena ALL=(root) NOPASSWD: SETENV: /usr/local/sbin/arena-subagent-root\n' > /etc/sudoers.d/arena-subagent \
+    && printf 'arena ALL=(root) NOPASSWD: /usr/local/sbin/arena-subagent-root\n' > /etc/sudoers.d/arena-subagent \
     && chmod 0440 /etc/sudoers.d/arena-subagent \
     && (getent group arena >/dev/null || groupadd -g 2000 arena) \
     && (id -u arena >/dev/null 2>&1 || useradd -u 2000 -g 2000 -M -d /work/home -s /bin/sh arena) \
@@ -182,6 +183,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && find /opt/arena -type d -exec chmod 0555 {} + \
     && find /opt/arena -type f -exec chmod a-w {} + \
     && chmod 0555 /opt/arena/entrypoint.sh /opt/arena/bin/* \
+    && chmod 0500 /opt/arena/agent.mjs \
     && node --check /opt/arena/agent.mjs \
     && command -v pi && pi --version \
     # The check imports pwntools and friends; keep it from writing the bytecode
@@ -191,13 +193,16 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
 # Prune regenerable, duplicate and unused payloads before flattening. The base
 # image carries multi-GB wordlists/emulators/toolchains that would otherwise
 # put the gzipped `docker save` archive over the 3 GB upload limit.
-RUN rm -rf \
+RUN PYLIB="$(python3 -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" \
+    && rm -rf \
         # JDK 11 is only referenced by the legacy ysoserial fallback; the
         # wrapper works under JDK 25 with --add-opens.
         /usr/lib/jvm/java-11-openjdk-amd64 \
         /usr/lib/jvm/java-1.11.0-openjdk-amd64 \
-    && sed -i 's#/usr/lib/jvm/java-11-openjdk-amd64/bin/java#/usr/bin/java#' \
-        /usr/local/bin/ysoserial \
+    && if [ -f /usr/local/bin/ysoserial ]; then \
+        sed -i 's#/usr/lib/jvm/java-11-openjdk-amd64/bin/java#/usr/bin/java#' \
+            /usr/local/bin/ysoserial; \
+    fi \
     # JDK 25 jmods/ct.sym/legal are compile-time and documentation payload;
     # java/javac still run and compile without them.
     && rm -rf /usr/lib/jvm/java-25-openjdk-amd64/jmods \
@@ -213,16 +218,16 @@ RUN rm -rf \
         /usr/share/ghidra/Ghidra/Features/Base/data/symbols \
     && find /usr/share/ghidra -name '*-src.zip' -delete \
     # angr's Rust/Go/Windows procedure databases are optional for ELF work.
-    && rm -rf /usr/local/lib/python3.14/dist-packages/angr_data/rust \
-        /usr/local/lib/python3.14/dist-packages/angr_data/go \
-        /usr/local/lib/python3.14/dist-packages/angr_data/win \
+    && rm -rf "$PYLIB/angr_data/rust" \
+        "$PYLIB/angr_data/go" \
+        "$PYLIB/angr_data/win" \
     # Duplicate Python packages installed by apt on top of the base image.
     && rm -rf /usr/lib/python3/dist-packages/gmpy2 \
         /usr/lib/python3/dist-packages/mpmath \
         /usr/lib/python3/dist-packages/sympy \
         /usr/lib/python3/dist-packages/pyelftools \
     # Playwright bundles a 146 MB Node runtime; the image already ships Node 24.
-    && ln -sf /usr/bin/node /usr/local/lib/python3.14/dist-packages/playwright/driver/node \
+    && ln -sf /usr/bin/node "$PYLIB/playwright/driver/node" \
     # Keep only the English and Chinese browser locale packs.
     && find /opt/arena/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/locales \
         -type f ! -name 'en-US.pak' ! -name 'zh-CN.pak' -delete \
@@ -262,9 +267,10 @@ RUN rm -rf \
         /usr/share/fonts/truetype/unifont \
         /usr/share/fonts/truetype/font-awesome \
         /usr/share/fonts/X11 \
-    && find /usr/local/lib/python3.14/dist-packages /usr/lib/python3/dist-packages \
+    && find "$PYLIB" /usr/lib/python3/dist-packages \
         -name __pycache__ -type d -prune -exec rm -rf {} + \
-    && rm -rf /tmp/* /root/.cache /root/.npm /var/lib/apt/lists/* /var/cache/apt/*
+    && rm -rf /tmp/* /root/.cache /root/.npm /var/lib/apt/lists/* /var/cache/apt/* \
+    && PYTHONDONTWRITEBYTECODE=1 python3 /opt/arena/selfcheck.py
 
 # Flatten the build stage into a single layer so whiteouts from the prune step
 # do not keep the underlying image layers in the exported archive.

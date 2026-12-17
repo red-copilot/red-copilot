@@ -152,7 +152,16 @@ export class CoreLoop {
         amount = Amounts.parse(data, "usage");
       } catch (error) {
         if (!(error instanceof ValueError)) throw error;
-        this.log.append(claim);
+        this.log.append({
+          ...claim,
+          payload: {
+            ...claim.payload,
+            invalid_usage: true,
+            invalid_usage_reason: error.message,
+          },
+        });
+        // Conservative rule: malformed usage still consumes one model call.
+        this.effects.charge({model_calls: 1});
         return {denial: null, turn_boundary: false};
       }
       this.effects.charge(amount, claim);
@@ -179,6 +188,9 @@ export class CoreLoop {
     const payloadRaw = data["payload"] ?? {};
     if (!isRecord(payloadRaw)) return "invalid_intent";
     const requested = data["requested"];
+    if (requested !== undefined && requested !== null && !isRecord(requested)) {
+      return "invalid_intent";
+    }
     try {
       const admission = this.effects.admit(this.lease_id, effect, {
         payload: payloadRaw,

@@ -20,9 +20,18 @@ function optional(raw: unknown) {
  * A JS parse/stringify round trip would convert 1.0 into 1 and change the hash. */
 export function contentHash(row: Fields): string {
   const keys = ["attempt_id", "causation_id", "correlation_id", "event_id", "kind",
+                "occurred_at", "payload", "producer", "run_id", "schema_version", "trust_tier"];
+  const parts = keys.map(key => JSON.stringify(key) + ":" +
+    (key === "payload" ? string(row.payload) : JSON.stringify(row[key] ?? null)));
+  return digest("{" + parts.join(",") + "}");
+}
+
+/** Pre-hardening content hash retained for existing ledgers. */
+export function legacyContentHash(row: Fields): string {
+  const keys = ["attempt_id", "causation_id", "correlation_id", "event_id", "kind",
                 "payload", "producer", "run_id", "schema_version", "trust_tier"];
   const parts = keys.map(key => JSON.stringify(key) + ":" +
-    (key === "payload" ? string(row.payload) : JSON.stringify(row[key])));
+    (key === "payload" ? string(row.payload) : JSON.stringify(row[key] ?? null)));
   return digest("{" + parts.join(",") + "}");
 }
 
@@ -47,8 +56,10 @@ export class Chain {
     check(!isAgent(producer) || tiers[kind] === "claim");
     const payload = fields(JSON.parse(string(row.payload)));
     const content = contentHash(row);
-    check(row.content_hash === content);
-    const head = digest(this.#head + ":" + content);
+    const accepted = row.content_hash === content ||
+      row.content_hash === legacyContentHash(row);
+    check(accepted);
+    const head = digest(this.#head + ":" + string(row.content_hash));
     check(row.record_hash === head);
     this.#head = head;
     this.#seen.add(id);

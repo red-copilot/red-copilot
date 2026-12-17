@@ -455,6 +455,20 @@ function planExecutorSessions(input) {
     };
   }
   const share = splitBudgets(input.budgets, specs.length);
+  for (const field of SPLIT_BUDGET_FIELDS) {
+    const original = input.budgets[field];
+    const perSession = share[field];
+    if (original === null || original === void 0) continue;
+    if (perSession === null || perSession === void 0) continue;
+    const total = asNumber(perSession) * specs.length;
+    const declared = asNumber(original);
+    const tolerance = field === "max_cost_usd" ? 1e-12 * Math.max(1, Math.abs(declared)) : 0;
+    if (total > declared + tolerance) {
+      throw new ValueError(
+        `${field}=${declared} cannot be split across ${specs.length} executors without exceeding the declared budget`
+      );
+    }
+  }
   const sessions = specs.map((sessionId, index) => {
     const executorId = input.executor_ids[index] ?? sessionId;
     const root = join2(
@@ -555,7 +569,7 @@ function findingsSnapshot(input) {
   const findings = join2(input.run_dir, SHARED_DIRNAME, SHARED_FINDINGS_NAME);
   const raw = secureReadRegular(findings, MAX_FINDINGS_BYTES);
   if (raw === null) return null;
-  const payload = Buffer.from(raw.toString("utf8"), "utf8");
+  const payload = Buffer.from(raw);
   const digest = createHash("sha256").update(payload).digest("hex");
   if (digest === input.digest) return null;
   const limit = Math.max(input.limit, 1);
@@ -912,15 +926,10 @@ var MAX_EVIDENCE_BYTES = 1024 * 1024;
 function openDirectory(path) {
   const directoryFlag = constants4["O_DIRECTORY"] ?? 0;
   try {
-    const descriptor = openSync4(
+    return openSync4(
       path,
       constants4.O_RDONLY | directoryFlag | (constants4.O_NOFOLLOW ?? 0)
     );
-    if (!fstatSync3(descriptor).isDirectory()) {
-      closeSync4(descriptor);
-      throw new OsError(`${path} is not a directory`);
-    }
-    return descriptor;
   } catch (error) {
     throw wrapOsError(error);
   }
@@ -973,6 +982,9 @@ function persistObjectiveEvidence(input) {
     status = input.success ? "verified" : "contradicted";
   } else if (input.success !== null && input.success !== (status === "verified")) {
     throw new ValueError("objective success and status disagree");
+  }
+  if (!["verified", "contradicted", "inconclusive", "unavailable"].includes(status)) {
+    throw new ValueError("objective status is invalid");
   }
   if (status === "unavailable" && unsafeFailureType(input.failure_type)) {
     throw new ValueError("unavailable objective outcome requires a safe failure type");

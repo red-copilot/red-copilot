@@ -71,7 +71,14 @@ export function parseJsonLossless(text: string): unknown {
     if (Array.isArray(value)) return value.map(revive);
     if (isRecord(value)) {
       const result: Fields = {};
-      for (const [key, item] of Object.entries(value)) result[key] = revive(item);
+      for (const [key, item] of Object.entries(value)) {
+        Object.defineProperty(result, key, {
+          value: revive(item),
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
       return result;
     }
     return value;

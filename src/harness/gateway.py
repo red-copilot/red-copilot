@@ -205,7 +205,7 @@ def create_gateway_app(
 ) -> FastAPI:
     app = FastAPI(title="Red Harness Gateway", version="0.8.0")
     writer = GatewayEventWriter(event_file, trusted_path=trusted_event_file)
-    call_registry = ToolCallRegistry(event_file)
+    call_registry = ToolCallRegistry(trusted_event_file or event_file)
     active_policy = policy or GatewayPolicy()
     pricing = model_pricing or ModelPricing()
     names = [getattr(adapter, "tool_name", None) for adapter in tool_adapters]
@@ -424,40 +424,52 @@ def create_gateway_app(
             usage_seen, buffered, stream_error = False, "", False
             pricing_data = _pricing(pricing)  # noqa: E702
             try:
-                async for chunk in response.aiter_bytes():
-                    yield chunk
+                try:
+                    async for chunk in response.aiter_bytes():
+                        yield chunk
+                        plan = _client.call(
+                            "stream_chunk",
+                            {
+                                "buffered": buffered,
+                                "chunk": chunk.decode("utf-8", errors="ignore"),
+                                "model": model,
+                                "pricing": pricing_data,
+                            },
+                        )
+                        buffered = str(plan["buffered"])
+                        usage_seen = _apply_stream_events(writer, plan, usage_seen)  # noqa: E702
                     plan = _client.call(
-                        "stream_chunk",
+                        "stream_flush",
+                        {"buffered": buffered, "model": model, "pricing": pricing_data},
+                    )
+                    usage_seen = _apply_stream_events(writer, plan, usage_seen)  # noqa: E702
+                except httpx.HTTPError as exc:
+                    stream_error = True
+                    plan = _upstream_error(writer, model, "stream", exc, response.status_code)
+                    yield str(plan["disconnect_line"]).encode("utf-8")  # noqa: E701, E702
+                except asyncio.CancelledError:
+                    stream_error = True
+                    raise
+                except BaseException:
+                    stream_error = True
+                    raise
+            finally:
+                try:
+                    events = _client.call(
+                        "stream_finalize",
                         {
-                            "buffered": buffered,
-                            "chunk": chunk.decode("utf-8", errors="ignore"),
                             "model": model,
-                            "pricing": pricing_data,
+                            "status_code": response.status_code,
+                            "complete": not stream_error,
+                            "usage_seen": usage_seen,
                         },
                     )
-                    buffered = str(plan["buffered"])
-                    usage_seen = _apply_stream_events(writer, plan, usage_seen)  # noqa: E702
-                plan = _client.call(
-                    "stream_flush", {"buffered": buffered, "model": model, "pricing": pricing_data}
-                )
-                usage_seen = _apply_stream_events(writer, plan, usage_seen)  # noqa: E702
-            except httpx.HTTPError as exc:
-                stream_error = True
-                plan = _upstream_error(writer, model, "stream", exc, response.status_code)
-                yield str(plan["disconnect_line"]).encode("utf-8")  # noqa: E701, E702
-            finally:
-                events = _client.call(
-                    "stream_finalize",
-                    {
-                        "model": model,
-                        "status_code": response.status_code,
-                        "complete": not stream_error,
-                        "usage_seen": usage_seen,
-                    },
-                )
-                [_emit_plan(writer, event) for event in events]
-                await response.aclose()
-                await client.aclose()  # noqa: E701, E702
+                    [_emit_plan(writer, event) for event in events]
+                finally:
+                    try:
+                        await response.aclose()
+                    finally:
+                        await client.aclose()  # noqa: E701, E702
 
         return StreamingResponse(
             relay(), status_code=response.status_code, media_type="text/event-stream"

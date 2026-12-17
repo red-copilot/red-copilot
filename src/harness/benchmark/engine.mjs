@@ -663,16 +663,22 @@ function matchEntry(entries, challengeId, code = null, name = null) {
   }
   return matches.length === 1 ? matches[0] ?? null : null;
 }
-function decodeDownload(payload) {
+function decodeDownload(payload, maxBytes = null) {
   const strictBase64 = (text) => {
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
       return null;
     }
-    try {
-      return Buffer.from(text, "base64");
-    } catch {
-      return null;
+    if (maxBytes !== null) {
+      const padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+      const decodedSize = Math.floor(text.length * 3 / 4) - padding;
+      if (decodedSize > maxBytes) return null;
     }
+    return Buffer.from(text, "base64");
+  };
+  const utf8Base64 = (text) => {
+    const encoded = Buffer.from(text, "utf8");
+    if (maxBytes !== null && encoded.length > maxBytes) return null;
+    return encoded.toString("base64");
   };
   if (isRecord3(payload)) {
     const data = first(payload, ["base64", "content", "data", "body"]);
@@ -685,7 +691,7 @@ function decodeDownload(payload) {
           encoding
         };
       }
-      return { data_base64: Buffer.from(data, "utf8").toString("base64"), encoding };
+      return { data_base64: utf8Base64(data), encoding };
     }
     return { data_base64: null, encoding };
   }
@@ -694,7 +700,7 @@ function decodeDownload(payload) {
     if (decoded !== null) {
       return { data_base64: decoded.toString("base64"), encoding: "base64" };
     }
-    return { data_base64: Buffer.from(payload, "utf8").toString("base64"), encoding: "utf-8" };
+    return { data_base64: utf8Base64(payload), encoding: "utf-8" };
   }
   return { data_base64: null, encoding: "unknown" };
 }
@@ -1165,8 +1171,6 @@ function startFailure(kind, status) {
   return { treat_as_started: false, message: null };
 }
 function submissionChallengeId(input) {
-  const value = input.submission_metadata["challengeId"] || input.submission_metadata["challenge_id"];
-  if (typeof value === "string" && value) return value;
   const fallback = input.session_metadata["arena_challenge_id"] || input.case_id;
   return typeof fallback === "string" && fallback ? fallback : null;
 }
@@ -2866,7 +2870,10 @@ var RpcEngine = class {
           data["name"] ?? null
         );
       case "arena.decode_download":
-        return decodeDownload(data["payload"]);
+        return decodeDownload(
+          data["payload"],
+          typeof data["max_bytes"] === "number" ? data["max_bytes"] : null
+        );
       case "arena.access_lines":
         return accessLines(record(data["access"]));
       case "arena.build_objective":

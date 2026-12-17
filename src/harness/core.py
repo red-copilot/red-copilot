@@ -594,20 +594,22 @@ class CoreLoop:
         self._rpc("deliver_commit", revision=int(prepared["revision"]))  # noqa: E702
 
     async def run(self, session: Any) -> Any:
-        view = self.view()
-        if view.terminal_reason is not None:
-            return _decode(
-                "RunResult",
-                {
-                    "run_id": self.run_id,
-                    "reason": view.terminal_reason,
-                    "view": view,
-                    "processed_events": 0,
-                    "recovered_unknown": (),
-                },
-            )  # noqa: E701
-        self._recovered, self._processed, reason = self.open(), 0, "session_ended"
+        self._recovered, self._processed = [], 0
+        reason = "session_ended"
         try:
+            view = self.view()
+            if view.terminal_reason is not None:
+                return _decode(
+                    "RunResult",
+                    {
+                        "run_id": self.run_id,
+                        "reason": view.terminal_reason,
+                        "view": view,
+                        "processed_events": 0,
+                        "recovered_unknown": (),
+                    },
+                )  # noqa: E701
+            self._recovered, reason = self.open(), "session_ended"
             async for raw in session.events():
                 self._processed += 1
                 denial = self.ingest(raw)  # noqa: E702
@@ -619,7 +621,10 @@ class CoreLoop:
                     reason = decision.reason
                     break  # noqa: E701, E702
         except BaseException:
-            self._terminate("harness_error")
+            try:
+                self._terminate("harness_error")
+            except Exception:  # noqa: BLE001
+                pass
             await session.close("harness_error")
             raise  # noqa: E701, E702
         result = self.terminate(reason)

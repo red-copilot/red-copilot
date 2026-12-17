@@ -83,7 +83,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && ln -sf /opt/arena/bin/arena_subagent /usr/local/bin/arena_subagent \
     && cp /opt/arena/bin/arena-subagent-root /usr/local/sbin/arena-subagent-root \
     && chmod 0555 /usr/local/sbin/arena-subagent-root \
-    && printf 'arena ALL=(root) NOPASSWD: SETENV: /usr/local/sbin/arena-subagent-root\n' > /etc/sudoers.d/arena-subagent \
+    && printf 'arena ALL=(root) NOPASSWD: /usr/local/sbin/arena-subagent-root\n' > /etc/sudoers.d/arena-subagent \
     && chmod 0440 /etc/sudoers.d/arena-subagent \
     && (getent group arena >/dev/null || groupadd -g 2000 arena) \
     && (id -u arena >/dev/null 2>&1 || useradd -u 2000 -g 2000 -M -d /work/home -s /bin/sh arena) \
@@ -92,6 +92,7 @@ RUN chmod +x /opt/arena/entrypoint.sh /opt/arena/bin/* \
     && find /opt/arena -type d -exec chmod 0555 {} + \
     && find /opt/arena -type f -exec chmod a-w {} + \
     && chmod 0555 /opt/arena/entrypoint.sh /opt/arena/bin/* \
+    && chmod 0500 /opt/arena/agent.mjs \
     && node --check /opt/arena/agent.mjs
 
 WORKDIR /work

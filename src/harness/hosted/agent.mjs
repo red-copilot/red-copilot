@@ -140,6 +140,153 @@ function httpRequestText(url, options) {
   });
 }
 
+// src/harness/hosted/model_config.mts
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+function positiveInt(env, name, fallback) {
+  const raw = (env[name] ?? "").trim();
+  if (!/^[+-]?\d+$/.test(raw)) return fallback;
+  const value = Number.parseInt(raw, 10);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function normalizeModelBaseUrl(raw) {
+  const trimmed = (raw ?? "").trim().replace(/\/+$/, "");
+  if (!trimmed) return trimmed;
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  let pathname = parsed.pathname.replace(/\/+$/, "");
+  if (pathname.endsWith("/chat/completions")) {
+    pathname = pathname.slice(0, -"/chat/completions".length);
+  }
+  if (!pathname || pathname === "/") pathname = "/v1";
+  return `${parsed.origin}${pathname}`;
+}
+function modelChatCompletionsUrl(raw) {
+  return `${normalizeModelBaseUrl(raw)}/chat/completions`;
+}
+function writeModelConfigFiles(env, log = () => void 0) {
+  const base = normalizeModelBaseUrl(env.MODEL_BASE_URL ?? "");
+  const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 1e6);
+  const maxTokens = positiveInt(env, "MODEL_MAX_TOKENS", 65536);
+  const modelName = (env.MODEL_NAME ?? "").trim();
+  const modelConfig = {
+    id: modelName,
+    reasoning: true,
+    contextWindow,
+    maxTokens
+  };
+  const loweredName = modelName.toLowerCase();
+  const loweredBase = base.toLowerCase();
+  if (loweredName.includes("deepseek") || loweredBase.includes("deepseek")) {
+    modelConfig.compat = {
+      thinkingFormat: "deepseek",
+      requiresReasoningContentOnAssistantMessages: true
+    };
+  }
+  const config = {
+    providers: {
+      arena: {
+        baseUrl: base,
+        api: "openai-completions",
+        apiKey: "${MODEL_API_KEY}",
+        models: [modelConfig]
+      }
+    }
+  };
+  const agentDir = (env.PI_CODING_AGENT_DIR ?? "/work/pi-agent").trim();
+  mkdirSync(agentDir, { recursive: true });
+  const modelsPath = join(agentDir, "models.json");
+  writeFileSync(modelsPath, JSON.stringify(config, null, 2) + "\n", {
+    encoding: "utf8",
+    mode: 416
+  });
+  chmodSync(modelsPath, 416);
+  const rawThinking = (env.ARENA_THINKING ?? "medium").trim();
+  const thinking = (/* @__PURE__ */ new Set([
+    "off",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ])).has(rawThinking) ? rawThinking : "medium";
+  const settingsPath = join(agentDir, "settings.json");
+  writeFileSync(
+    settingsPath,
+    JSON.stringify(
+      {
+        defaultThinkingLevel: thinking,
+        compaction: { enabled: true, reserveTokens: maxTokens }
+      },
+      null,
+      2
+    ) + "\n",
+    { encoding: "utf8", mode: 416 }
+  );
+  chmodSync(settingsPath, 416);
+  log(`[arena] model provider configured: ${modelName} (context ${contextWindow})`);
+}
+function probeLoopback(port, timeoutMs = 3e3) {
+  return new Promise((resolve2) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve2(value);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+async function prepareVshellMcp(env, options = {}) {
+  const port = options.port ?? 19080;
+  const ready = await probeLoopback(port);
+  const agentDir = (env.PI_CODING_AGENT_DIR ?? "/work/pi-agent").trim();
+  if (ready) {
+    mkdirSync(agentDir, { recursive: true });
+    const path = join(agentDir, "mcp.json");
+    writeFileSync(
+      path,
+      JSON.stringify(
+        {
+          mcpServers: {
+            vshell: {
+              type: "stdio",
+              command: "mcp-remote",
+              args: [`http://127.0.0.1:${port}/sse`],
+              exposure: "deferred"
+            }
+          }
+        },
+        null,
+        2
+      ) + "\n",
+      { encoding: "utf8", mode: 416 }
+    );
+    chmodSync(path, 416);
+  }
+  const readyPath = options.readyPath ?? "/tmp/arena-mcp-ready";
+  writeFileSync(readyPath, ready ? "1" : "0", { encoding: "utf8" });
+  return ready;
+}
+async function prepareRuntime(env, log = (line) => process.stderr.write(line + "\n")) {
+  writeModelConfigFiles(env, log);
+  const ready = await prepareVshellMcp(env);
+  log(
+    ready ? "[arena] vshell bridge ready; mcp.json written" : "[arena] vshell bridge unavailable; MCP disabled"
+  );
+  return ready;
+}
+
 // src/harness/hosted/util.mts
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -440,10 +587,7 @@ function reorderEntries(entries, priority) {
   return ordered;
 }
 function chatUrl(baseUrl) {
-  let base = baseUrl;
-  while (base.endsWith("/")) base = base.slice(0, -1);
-  if (!base.endsWith("/v1")) base += "/v1";
-  return base + "/chat/completions";
+  return modelChatCompletionsUrl(baseUrl);
 }
 async function callModel(prompt, baseUrl, apiKey, model, timeout, options = {}) {
   const url = chatUrl(baseUrl);
@@ -677,6 +821,11 @@ var FORBIDDEN_CODES = /* @__PURE__ */ new Set([
   "_board",
   "_commander",
   "_families",
+  "_blackboard",
+  "_retrospective",
+  "_retrospective_audit",
+  "_subagents",
+  "_lifecycle",
   "final-report"
 ]);
 var SolverError = class extends Error {
@@ -1289,45 +1438,45 @@ function auditRetrospective(input) {
 
 // src/harness/hosted/credentials.mts
 import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
-import { chmodSync as chmodSync2, existsSync, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync } from "node:fs";
-import { join as join2 } from "node:path";
+import { chmodSync as chmodSync3, existsSync, readFileSync as readFileSync2, renameSync as renameSync2, unlinkSync as unlinkSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 
 // src/harness/hosted/runtime_state.mts
 import { createHash, randomUUID } from "node:crypto";
 import {
-  chmodSync,
+  chmodSync as chmodSync2,
   closeSync,
   fsyncSync,
   lstatSync,
-  mkdirSync,
+  mkdirSync as mkdirSync2,
   openSync,
   readFileSync,
   renameSync,
   unlinkSync,
   writeSync
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join as join2 } from "node:path";
 var RUNTIME_GENESIS = "0".repeat(64);
 function stateDir(env) {
   const explicit = (env.ARENA_STATE_DIR ?? "").trim();
   if (explicit) return explicit;
-  return join(dirname(notesDir(env)), "run", "state");
+  return join2(dirname(notesDir(env)), "run", "state");
 }
 function runtimeStatePath(env) {
-  return join(stateDir(env), "runtime.json");
+  return join2(stateDir(env), "runtime.json");
 }
 function runtimeEventsPath(env) {
-  return join(stateDir(env), "runtime-events.jsonl");
+  return join2(stateDir(env), "runtime-events.jsonl");
 }
 function ensureStateDir(env) {
   const dir = stateDir(env);
-  mkdirSync(dir, { recursive: true, mode: 448 });
+  mkdirSync2(dir, { recursive: true, mode: 448 });
   const info = lstatSync(dir);
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(`state path is not a directory: ${dir}`);
   }
   try {
-    chmodSync(dir, 448);
+    chmodSync2(dir, 448);
   } catch {
   }
   return dir;
@@ -1343,7 +1492,7 @@ function assertNotSymlink(path, allowMissing = true) {
   }
 }
 function ensureParent(path) {
-  mkdirSync(dirname(path), { recursive: true, mode: 448 });
+  mkdirSync2(dirname(path), { recursive: true, mode: 448 });
 }
 function atomicWriteText(path, text, mode = 384) {
   ensureParent(path);
@@ -1356,9 +1505,9 @@ function atomicWriteText(path, text, mode = 384) {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = void 0;
-    chmodSync(temporary, mode);
+    chmodSync2(temporary, mode);
     renameSync(temporary, path);
-    chmodSync(path, mode);
+    chmodSync2(path, mode);
     try {
       const dirDescriptor = openSync(dirname(path), "r");
       try {
@@ -1493,7 +1642,7 @@ function appendRuntimeEvent(env, event) {
   try {
     writeSync(descriptor, JSON.stringify(full) + "\n");
     fsyncSync(descriptor);
-    chmodSync(path, 384);
+    chmodSync2(path, 384);
   } finally {
     closeSync(descriptor);
   }
@@ -1583,12 +1732,12 @@ var MODEL_PROXY_PLACEHOLDER = "arena-model-proxy-local";
 var DEFAULT_ROTATE_COOLDOWN_SECONDS = 300;
 var DEFAULT_ROTATE_MAX_PER_HOUR = 6;
 function credentialsPath(env) {
-  return join2(stateDir(env), "credentials.json");
+  return join3(stateDir(env), "credentials.json");
 }
 function keyHash(apiKey) {
   return createHash2("sha256").update(apiKey).digest("hex").slice(0, 24);
 }
-function positiveInt(raw, fallback) {
+function positiveInt2(raw, fallback) {
   if (!raw) return fallback;
   const value = Number.parseInt(raw.trim(), 10);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
@@ -1775,11 +1924,11 @@ function rotateCredential(env, options = {}) {
     };
   }
   const now = options.now ?? Date.now();
-  const cooldownMs = positiveInt(
+  const cooldownMs = positiveInt2(
     env.ARENA_MODEL_ROTATE_COOLDOWN_SECONDS,
     DEFAULT_ROTATE_COOLDOWN_SECONDS
   ) * 1e3;
-  const maxPerHour = positiveInt(
+  const maxPerHour = positiveInt2(
     env.ARENA_MODEL_ROTATE_MAX_PER_HOUR,
     DEFAULT_ROTATE_MAX_PER_HOUR
   );
@@ -1855,11 +2004,11 @@ function credentialStatus(env) {
     };
   }
   const active = activeCredential(state);
-  const cooldownMs = positiveInt(
+  const cooldownMs = positiveInt2(
     env.ARENA_MODEL_ROTATE_COOLDOWN_SECONDS,
     DEFAULT_ROTATE_COOLDOWN_SECONDS
   ) * 1e3;
-  const maxPerHour = positiveInt(
+  const maxPerHour = positiveInt2(
     env.ARENA_MODEL_ROTATE_MAX_PER_HOUR,
     DEFAULT_ROTATE_MAX_PER_HOUR
   );
@@ -1879,7 +2028,7 @@ function credentialStatus(env) {
 function writeModelConfig(env, proxyBaseUrl) {
   const agentDir = (env.PI_CODING_AGENT_DIR ?? "/work/pi-agent").trim();
   if (!agentDir) return false;
-  const path = join2(agentDir, "models.json");
+  const path = join3(agentDir, "models.json");
   if (!existsSync(path)) return false;
   let config;
   try {
@@ -1903,13 +2052,13 @@ function writeModelConfig(env, proxyBaseUrl) {
   }
   const temporary = `${path}.${randomUUID2().replaceAll("-", "")}.tmp`;
   try {
-    writeFileSync(temporary, JSON.stringify(config, null, 2) + "\n", {
+    writeFileSync2(temporary, JSON.stringify(config, null, 2) + "\n", {
       encoding: "utf8",
       mode: 416
     });
-    chmodSync2(temporary, 416);
+    chmodSync3(temporary, 416);
     renameSync2(temporary, path);
-    chmodSync2(path, 416);
+    chmodSync3(path, 416);
     return true;
   } catch {
     try {
@@ -1921,12 +2070,12 @@ function writeModelConfig(env, proxyBaseUrl) {
 }
 
 // src/harness/hosted/driver.mts
-import { existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync2 } from "node:fs";
-import { basename as basename2, join as join5 } from "node:path";
+import { existsSync as existsSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync4 } from "node:fs";
+import { basename as basename2, join as join7 } from "node:path";
 
 // src/harness/hosted/notes.mts
 import {
-  chmodSync as chmodSync3,
+  chmodSync as chmodSync4,
   closeSync as closeSync2,
   constants,
   fstatSync,
@@ -1937,10 +2086,10 @@ import {
   renameSync as renameSync3,
   statSync,
   unlinkSync as unlinkSync3,
-  writeFileSync as writeFileSync2
+  writeFileSync as writeFileSync3
 } from "node:fs";
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { basename, join as join3 } from "node:path";
+import { basename, join as join4 } from "node:path";
 function procPath(directory, name) {
   return `/proc/self/fd/${directory}/${name}`;
 }
@@ -2030,13 +2179,13 @@ function publishNote(name, text, env) {
     const temporaryPath = procPath(directory, temporary);
     try {
       const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
-      const descriptor = openSync2(temporaryPath, flags, 436);
+      const descriptor = openSync2(temporaryPath, flags, 420);
       try {
-        writeFileSync2(descriptor, text, { encoding: "utf8" });
+        writeFileSync3(descriptor, text, { encoding: "utf8" });
       } finally {
         closeSync2(descriptor);
       }
-      chmodSync3(temporaryPath, 436);
+      chmodSync4(temporaryPath, 420);
       renameSync3(temporaryPath, procPath(directory, name));
     } finally {
       try {
@@ -2104,7 +2253,7 @@ function readNotes(code, env, maxChars = MAX_NOTES_CHARS) {
 function readPlaybook(direction, env, maxChars = MAX_PLAYBOOK_CHARS) {
   let text;
   try {
-    text = readFileSync3(join3(playbookDir(env), `${direction}.md`), "utf8").trim();
+    text = readFileSync3(join4(playbookDir(env), `${direction}.md`), "utf8").trim();
   } catch {
     return "";
   }
@@ -2134,12 +2283,12 @@ function sharedNotes(currentCode, directions, env, maxSharedNotes = MAX_SHARED_N
     if (code === currentCode || code === "_families") continue;
     const direction = directions.get(code);
     if (direction === void 0) continue;
-    rows.push(`\`${join3(directory, name)}\` (${direction})`);
+    rows.push(`\`${join4(directory, name)}\` (${direction})`);
     if (rows.length >= maxSharedNotes) break;
   }
   let families = false;
   try {
-    families = statSync(join3(directory, "_families.md")).isFile();
+    families = statSync(join4(directory, "_families.md")).isFile();
   } catch {
     families = false;
   }
@@ -2574,18 +2723,18 @@ function concludePrompt(code, options) {
 import { createServer } from "node:http";
 import { request as httpRequest2 } from "node:http";
 import { request as httpsRequest2 } from "node:https";
-import { chmodSync as chmodSync4, closeSync as closeSync3, fsyncSync as fsyncSync2, openSync as openSync3, writeSync as writeSync2 } from "node:fs";
-import { join as join4 } from "node:path";
+import { chmodSync as chmodSync5, closeSync as closeSync3, fsyncSync as fsyncSync2, openSync as openSync3, writeSync as writeSync2 } from "node:fs";
+import { join as join5 } from "node:path";
 import { randomUUID as randomUUID4 } from "node:crypto";
 var MODEL_EVENTS_FILE = "model-events.jsonl";
 var MODEL_MARKER_FILE = "model-marker.json";
 var MAX_REQUEST_BYTES = 32 * 1024 * 1024;
 var MAX_ERROR_BYTES = 512 * 1024;
 function modelEventsPath(env) {
-  return join4(stateDir(env), MODEL_EVENTS_FILE);
+  return join5(stateDir(env), MODEL_EVENTS_FILE);
 }
 function modelMarkerPath(env) {
-  return join4(stateDir(env), MODEL_MARKER_FILE);
+  return join5(stateDir(env), MODEL_MARKER_FILE);
 }
 function newEventId() {
   return `${Date.now().toString(36)}-${randomUUID4().slice(0, 8)}`;
@@ -2614,7 +2763,7 @@ function recordModelEvent(env, input, marker) {
   try {
     writeSync2(descriptor, JSON.stringify(event) + "\n");
     fsyncSync2(descriptor);
-    chmodSync4(path, 384);
+    chmodSync5(path, 384);
   } finally {
     closeSync3(descriptor);
   }
@@ -2695,6 +2844,9 @@ function classifyError(status, body) {
   if (status === 402) return { kind: "quota", error_type: errorType, code, message };
   if (status === 429) return { kind: "rate_limit", error_type: errorType, code, message };
   if (status >= 500) return { kind: "upstream_error", error_type: errorType, code, message };
+  if (/context_length_exceeded|context length|maximum context|max_tokens|too many tokens/i.test(haystack)) {
+    return { kind: "client_error", error_type: errorType, code, message };
+  }
   if (/insufficient|balance|quota|exceeded|arrearage|billing|payment|欠费|余额/i.test(haystack)) {
     return { kind: "quota", error_type: errorType, code, message };
   }
@@ -2705,14 +2857,23 @@ function classifyError(status, body) {
   return { kind: "upstream_error", error_type: errorType, code, message };
 }
 function upstreamTarget(baseUrl, requestUrl) {
-  let base = baseUrl.trim().replace(/\/+$/, "");
-  if (!base.endsWith("/v1")) base += "/v1";
+  const base = new URL(normalizeModelBaseUrl(baseUrl));
   const parsed = new URL(requestUrl || "/", "http://localhost");
   let path = parsed.pathname || "/";
   if (path === "/v1") path = "/";
   else if (path.startsWith("/v1/")) path = path.slice(3);
   if (!path.startsWith("/")) path = "/" + path;
-  return new URL(base + path + parsed.search);
+  const basePath = base.pathname.replace(/\/+$/, "");
+  return new URL(`${base.origin}${basePath}${path}${parsed.search}`);
+}
+function clientErrorBody(body, env) {
+  const state = loadOrCreateCredentials(env);
+  const secrets = [
+    ...credentialSecretValues(state),
+    ...env.MODEL_API_KEY ? [env.MODEL_API_KEY] : []
+  ];
+  const text = redact(body.toString("utf8"), secrets);
+  return Buffer.from(text, "utf8");
 }
 function forwardRequest(target, method, headers, body, timeoutMs = 6e5) {
   return new Promise((resolve2, reject) => {
@@ -2901,7 +3062,7 @@ async function startModelProxy(options) {
         },
         false
       );
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     const rotation = rotateCredential(env);
@@ -2920,7 +3081,7 @@ async function startModelProxy(options) {
         true
       );
       log(`model credential event: ${classification.kind} error; rotation denied (${rotation.reason})`);
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     active = rotation.active;
@@ -2939,7 +3100,7 @@ async function startModelProxy(options) {
         },
         true
       );
-      sendBuffered(res, upstream.status, upstream.headers, errorBody);
+      sendBuffered(res, upstream.status, upstream.headers, clientErrorBody(errorBody, env));
       return;
     }
     if (retry.status >= 200 && retry.status < 300) {
@@ -2975,7 +3136,7 @@ async function startModelProxy(options) {
       },
       true
     );
-    sendBuffered(res, retry.status, retry.headers, retryBody);
+    sendBuffered(res, retry.status, retry.headers, clientErrorBody(retryBody, env));
   }
   await new Promise((resolve2, reject) => {
     server.once("error", reject);
@@ -3025,7 +3186,23 @@ function workerProcessEnv(env, options = {}) {
     "MODEL_API_KEY_POOL",
     "ARENA_CREDENTIALS_FILE",
     "ARENA_STATE_DIR",
-    "ARENA_SUBAGENT_ELEVATED"
+    "ARENA_SUBAGENT_ELEVATED",
+    "ARENA_SUBAGENT_NO_ELEVATE",
+    "ARENA_SUBAGENT_ENV_CLEAN",
+    "ARENA_SUBAGENT_UID",
+    "ARENA_SUBAGENT_GID",
+    "ARENA_SUBAGENT_QUOTA_DIR",
+    "ARENA_SUBAGENT_LOCK_DIR",
+    "ARENA_SUBAGENT_REPORT_DIR",
+    "ARENA_SUBAGENT_MAX",
+    "ARENA_SUBAGENT_PER_PARENT",
+    "ARENA_SUBAGENTS_PER_CHALLENGE",
+    "ARENA_SUBAGENTS_MAX_TOTAL",
+    "ARENA_SUBAGENT_WAIT_SECONDS",
+    "ARENA_SUBAGENT_MAX_TIMEOUT_SECONDS",
+    "ARENA_SUBAGENT_ROOT_WRAPPER",
+    "ARENA_SUBAGENT_CONFIG",
+    "ARENA_AGENT_BUNDLE"
   ]) {
     delete filtered[name];
   }
@@ -3381,6 +3558,897 @@ function beginHandoff(worker, action, now, concludeSeconds, options) {
   );
 }
 
+// src/harness/hosted/subagent.mts
+import { spawn as spawn2, spawnSync } from "node:child_process";
+import {
+  chmodSync as chmodSync6,
+  chownSync,
+  closeSync as closeSync4,
+  existsSync as existsSync2,
+  fsyncSync as fsyncSync3,
+  lstatSync as lstatSync2,
+  mkdirSync as mkdirSync3,
+  openSync as openSync4,
+  readFileSync as readFileSync5,
+  readdirSync as readdirSync2,
+  renameSync as renameSync4,
+  statSync as statSync2,
+  unlinkSync as unlinkSync4,
+  writeFileSync as writeFileSync4,
+  writeSync as writeSync3
+} from "node:fs";
+import { randomUUID as randomUUID6 } from "node:crypto";
+import { dirname as dirname2, join as join6 } from "node:path";
+var INLINE_LIMIT = 12e3;
+var DEFAULT_TIMEOUT = 240;
+var DEFAULT_SLOTS = 2;
+var DEFAULT_WAIT_SECONDS = 30;
+var EXIT_TIMEOUT = 124;
+var EXIT_BUSY = 75;
+var EXIT_QUOTA = 77;
+var REPORT_MODE = 384;
+var SLOT_LOCK_STALE_SECONDS = 900;
+var ROLE_PROMPTS = {
+  recon: "You are a reconnaissance sub-agent. Enumerate the challenge surface and return concrete, reproducible facts: ports, routes, auth boundaries, parameters, files, versions, credentials (redacted in notes), and the single best next command. Stay inside the assigned challenge's scope.",
+  reverse: "You are a reverse-engineering sub-agent. Inspect the provided binary or files, recover structure/offsets/key checks, and report exact commands, addresses, offsets and a minimal reproduction or exploit outline.",
+  crypto: "You are a cryptography sub-agent. Identify the algorithm/parameters, derive or verify a solver, and report exact inputs/outputs and the next concrete step. Do not guess a flag without target evidence.",
+  web: "You are a web-exploitation sub-agent. Focus on the stated route/parameter or vulnerability class, test minimal hypotheses against the real target, and report requests, responses, evidence and the next concrete step.",
+  pwn: "You are a binary-exploitation sub-agent. Check mitigations, locate the primitive and offsets, build a minimal local/remote PoC when possible, and report exact steps, scripts and blockers.",
+  audit: "You are a source/code-audit sub-agent. Trace untrusted inputs to sinks, identify realistic exploit paths, and report file/line evidence and a minimal verification plan.",
+  verify: "You are an independent verification sub-agent. Re-run the minimum commands needed to verify or refute the parent's candidate fact/exploit. Report the exact commands, raw evidence and a clear verdict (confirmed/refuted/inconclusive). You cannot submit flags.",
+  general: "You are a focused CTF sub-agent. Solve exactly the objective below, use bounded commands, stay within the assigned challenge's scope, and report concrete findings, evidence and blockers."
+};
+function safeCode(value) {
+  const cleaned = (value || "").trim().replace(/[^A-Za-z0-9_.-]+/g, "_");
+  const trimmed = cleaned.replace(/^[._]+|[._]+$/g, "").slice(0, 120);
+  return trimmed || "unknown";
+}
+function intEnv2(env, name, fallback, low, high) {
+  const raw = (env[name] ?? "").trim();
+  if (!/^[+-]?\d+$/.test(raw)) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(low, Math.min(high, parsed));
+}
+function floatEnv2(env, name, fallback) {
+  const raw = (env[name] ?? "").trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+function isSensitiveEnvName(name) {
+  const upper = name.toUpperCase();
+  if (name === "ARENA_SOLVER_TOKEN" || name === "ARENA_SOLVER_BASE_URL" || name === "BENCHMARK_TOKEN" || name === "BENCHMARK_BASE_URL" || name === "CYBER_ARENA_HELP_MARKDOWN" || name === "ARENA_PRIOR_SUMMARY" || name === "ARENA_MODEL_KEY_POOL" || name === "MODEL_API_KEY_POOL" || name === "ARENA_STATE_DIR" || name === "ARENA_CREDENTIALS_FILE") {
+    return true;
+  }
+  return upper.startsWith("HARNESS_") || upper.startsWith("BENCHMARK_") || upper.endsWith("_TOKEN");
+}
+function cleanedParentEnv(env) {
+  const cleaned = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (isSensitiveEnvName(name)) continue;
+    cleaned[name] = value;
+  }
+  cleaned.ARENA_SUBAGENT_ENV_CLEAN = "1";
+  return cleaned;
+}
+function buildChildEnv(env) {
+  const keep = /* @__PURE__ */ new Set([
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMPDIR",
+    "USER",
+    "SHELL",
+    "MODEL_BASE_URL",
+    "MODEL_API_KEY",
+    "MODEL_NAME",
+    "MODEL_CONTEXT_WINDOW",
+    "MODEL_MAX_TOKENS",
+    "ARENA_THINKING",
+    "PI_THINKING",
+    "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT_SESSION_DIR",
+    "PI_BINARY",
+    "PI_TELEMETRY",
+    "PI_SKIP_VERSION_CHECK",
+    "ARENA_NOTES_DIR",
+    "ARENA_MATERIALS_DIR",
+    "ARENA_KNOWLEDGE_DIR",
+    "ARENA_PLAYBOOK_DIR",
+    "ARENA_PROMPT_FILE",
+    "ARENA_MCP_READY",
+    "ARENA_SUBAGENT_MAX",
+    "ARENA_SUBAGENT_LOCK_DIR",
+    "ARENA_SUBAGENT_WAIT_SECONDS",
+    "ARENA_ARTIFACT_DIR",
+    "ARENA_SUBAGENT_REPORT_DIR",
+    "ARENA_SUBAGENT_ENV_CLEAN",
+    "ARENA_WORKER_UID",
+    "ARENA_WORKER_GID",
+    "PLAYWRIGHT_BROWSERS_PATH"
+  ]);
+  const childEnv = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!keep.has(name)) continue;
+    if (name.toUpperCase().includes("TOKEN")) continue;
+    childEnv[name] = value;
+  }
+  childEnv.ARENA_SUBAGENT_CHILD = "1";
+  childEnv.PI_TELEMETRY = "0";
+  childEnv.PI_SKIP_VERSION_CHECK = "1";
+  return childEnv;
+}
+var SUBAGENT_CONFIG_PATH = "/work/run/state/subagent-env.json";
+var SUBAGENT_CONFIG_KEYS = [
+  "PATH",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "USER",
+  "SHELL",
+  "MODEL_BASE_URL",
+  "MODEL_API_KEY",
+  "MODEL_NAME",
+  "MODEL_CONTEXT_WINDOW",
+  "MODEL_MAX_TOKENS",
+  "ARENA_THINKING",
+  "PI_THINKING",
+  "PI_CODING_AGENT_DIR",
+  "PI_BINARY",
+  "PI_TELEMETRY",
+  "PI_SKIP_VERSION_CHECK",
+  "ARENA_NOTES_DIR",
+  "ARENA_MATERIALS_DIR",
+  "ARENA_KNOWLEDGE_DIR",
+  "ARENA_PLAYBOOK_DIR",
+  "ARENA_PROMPT_FILE",
+  "ARENA_MCP_READY",
+  "ARENA_ARTIFACT_DIR",
+  "ARENA_WORKER_UID",
+  "ARENA_WORKER_GID",
+  "ARENA_SUBAGENT_UID",
+  "ARENA_SUBAGENT_GID",
+  "ARENA_SUBAGENT_MAX",
+  "ARENA_SUBAGENT_PER_PARENT",
+  "ARENA_SUBAGENTS_PER_CHALLENGE",
+  "ARENA_SUBAGENTS_MAX_TOTAL",
+  "ARENA_SUBAGENT_LOCK_DIR",
+  "ARENA_SUBAGENT_QUOTA_DIR",
+  "ARENA_SUBAGENT_REPORT_DIR",
+  "ARENA_SUBAGENT_WAIT_SECONDS",
+  "ARENA_SUBAGENT_MAX_TIMEOUT_SECONDS",
+  "PLAYWRIGHT_BROWSERS_PATH"
+];
+function writeSubagentConfig(env, options = {}) {
+  const safe = {};
+  for (const name of SUBAGENT_CONFIG_KEYS) {
+    const value = env[name];
+    if (typeof value === "string" && value.length > 0) safe[name] = value;
+  }
+  if (options.proxyUrl) {
+    safe.MODEL_BASE_URL = normalizeModelBaseUrl(options.proxyUrl);
+    safe.MODEL_API_KEY = MODEL_PROXY_PLACEHOLDER;
+  } else {
+    delete safe.MODEL_API_KEY;
+  }
+  ensureStateDir(env);
+  atomicWriteText(
+    join6(stateDir(env), "subagent-env.json"),
+    JSON.stringify({ version: 1, env: safe }, null, 2) + "\n",
+    384
+  );
+}
+function rootProtectedState() {
+  try {
+    const info = lstatSync2("/work/run/state");
+    return info.isDirectory() && !info.isSymbolicLink() && info.uid === 0 && (info.mode & 511) === 448;
+  } catch {
+    return false;
+  }
+}
+function loadTrustedSubagentConfig() {
+  const info = lstatSync2(SUBAGENT_CONFIG_PATH);
+  if (info.isSymbolicLink() || !info.isFile() || info.uid !== 0 || (info.mode & 18) !== 0) {
+    throw new Error("sub-agent config must be root-owned and not group/world writable");
+  }
+  const parsed = JSON.parse(readFileSync5(SUBAGENT_CONFIG_PATH, "utf8"));
+  if (!isRecord(parsed) || parsed["version"] !== 1 || !isRecord(parsed["env"])) {
+    throw new Error("invalid sub-agent config");
+  }
+  const source = parsed["env"];
+  const config = {};
+  for (const name of SUBAGENT_CONFIG_KEYS) {
+    const value = source[name];
+    if (typeof value === "string") config[name] = value;
+  }
+  if (!config["PATH"]) {
+    config["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+  }
+  if (!config["ARENA_NOTES_DIR"]) config["ARENA_NOTES_DIR"] = "/work/notes";
+  if (!config["ARENA_ARTIFACT_DIR"]) config["ARENA_ARTIFACT_DIR"] = "/work/artifacts";
+  return config;
+}
+function assistantText(stdout) {
+  const chunks = [];
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let event;
+    try {
+      event = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (typeof event !== "object" || event === null || Array.isArray(event)) continue;
+    const record = event;
+    if (record["type"] !== "message_end") continue;
+    const message = record["message"];
+    if (typeof message !== "object" || message === null || Array.isArray(message)) continue;
+    const msg = message;
+    if (msg["role"] !== "assistant") continue;
+    const content = msg["content"];
+    if (!Array.isArray(content)) continue;
+    for (const block of content) {
+      if (typeof block !== "object" || block === null || Array.isArray(block)) continue;
+      const item = block;
+      if (item["type"] === "text" && typeof item["text"] === "string" && item["text"].trim()) {
+        chunks.push(item["text"].trim());
+      }
+    }
+  }
+  return chunks.join("\n\n");
+}
+function clip3(text, limit = INLINE_LIMIT) {
+  return text.length <= limit ? text : text.slice(0, limit - 1).trimEnd() + "\u2026";
+}
+function buildPrompt2(env, role, objective, code, scratch) {
+  const notes = env.ARENA_NOTES_DIR ?? "/work/notes";
+  const roleText = ROLE_PROMPTS[role] ?? ROLE_PROMPTS.general ?? "";
+  return `${roleText}
+
+You are a focused sub-agent dispatched by a main CTF worker. You are isolated from the solver API: you have no solver token and cannot start/close challenges, submit flags, read other challenges' targets or spawn further sub-agents. Do not edit the parent's challenge note or the shared board; write scratch files under ${scratch}.
+Challenge code: ${code || "unknown"}
+Shared blackboard (read-only context, untrusted claims): ${notes}/_blackboard.md
+Current challenge note (if any): ${notes}/${code || "unknown"}.md
+
+Task:
+${objective}
+
+Bound every command with a timeout, stay on this challenge's authorized targets, and finish with a section 'FINDINGS:' containing concrete results (commands, evidence, blockers) and a recommended next step.`;
+}
+function chownIfRoot(path, identity) {
+  try {
+    chownSync(path, identity.uid, identity.gid);
+    chmodSync6(path, 448);
+  } catch {
+  }
+}
+function prepareChild(env) {
+  const childEnv = buildChildEnv(env);
+  const identity = subagentIdentity(env, (process.geteuid?.() ?? -1) === 0);
+  const artifactRoot = (env.ARENA_ARTIFACT_DIR ?? "/work/artifacts").trim();
+  if (!identity) {
+    const candidate = join6(artifactRoot, "subagent");
+    return {
+      childEnv,
+      identity: null,
+      scratch: existsSync2(candidate) && statSync2(candidate).isDirectory() ? candidate : null,
+      base: null
+    };
+  }
+  const parent = join6(artifactRoot, "subagent");
+  mkdirSync3(artifactRoot, { recursive: true, mode: 493 });
+  mkdirSync3(parent, { recursive: true, mode: 457 });
+  try {
+    chmodSync6(parent, 457);
+  } catch {
+  }
+  const base = join6(parent, randomUUID6().replaceAll("-", ""));
+  mkdirSync3(base, { mode: 448 });
+  chownIfRoot(base, identity);
+  for (const name of ["work", "home", "agent", "sessions", "tmp", "artifacts"]) {
+    const directory = join6(base, name);
+    mkdirSync3(directory, { mode: 448 });
+    chownIfRoot(directory, identity);
+  }
+  const sourceAgent = env.PI_CODING_AGENT_DIR ?? "/work/pi-agent";
+  for (const name of ["models.json", "settings.json", "mcp.json"]) {
+    const source = join6(sourceAgent, name);
+    if (!existsSync2(source)) continue;
+    const target = join6(base, "agent", name);
+    writeFileSync4(target, readFileSync5(source), { mode: 384 });
+    try {
+      chownSync(target, identity.uid, identity.gid);
+      chmodSync6(target, 384);
+    } catch {
+    }
+  }
+  childEnv.HOME = join6(base, "home");
+  childEnv.PI_CODING_AGENT_DIR = join6(base, "agent");
+  childEnv.PI_CODING_AGENT_SESSION_DIR = join6(base, "sessions");
+  childEnv.TMPDIR = join6(base, "tmp");
+  childEnv.ARENA_ARTIFACT_DIR = join6(base, "artifacts");
+  return { childEnv, identity, scratch: join6(base, "work"), base };
+}
+function quotaDir(env) {
+  const explicit = (env.ARENA_SUBAGENT_QUOTA_DIR ?? env.ARENA_SUBAGENT_LOCK_DIR ?? "").trim();
+  if (explicit) return explicit;
+  return join6(dirname2(notesDir(env)), "run", "subagent");
+}
+async function withQuotaLock(dir, fn, timeoutSeconds = 5) {
+  mkdirSync3(dir, { recursive: true, mode: 448 });
+  const lockPath = join6(dir, "quota.lock");
+  const deadline = Date.now() + timeoutSeconds * 1e3;
+  while (true) {
+    try {
+      const descriptor = openSync4(lockPath, "wx", 384);
+      try {
+        writeSync3(descriptor, `${process.pid}
+`);
+      } finally {
+        closeSync4(descriptor);
+      }
+      break;
+    } catch (error) {
+      if (!(isSystemError(error) && error.code === "EEXIST")) throw error;
+      try {
+        const info = statSync2(lockPath);
+        if (Date.now() - info.mtimeMs > 1e4) {
+          unlinkSync4(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) throw new Error("subagent quota lock timed out");
+      await sleepSeconds(0.05);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      unlinkSync4(lockPath);
+    } catch {
+    }
+  }
+}
+function activeLeaseFiles(dir, now = Date.now()) {
+  const out = [];
+  let names = [];
+  try {
+    names = readdirSync2(dir);
+  } catch {
+    return out;
+  }
+  for (const name of names) {
+    if (!name.startsWith("slot-") || !name.endsWith(".lock")) continue;
+    const path = join6(dir, name);
+    try {
+      const info = lstatSync2(path);
+      if (info.isSymbolicLink() || !info.isFile()) continue;
+      if (now - info.mtimeMs > SLOT_LOCK_STALE_SECONDS * 1e3) {
+        try {
+          unlinkSync4(path);
+        } catch {
+        }
+        continue;
+      }
+      let parent = "";
+      let ts = info.mtimeMs;
+      try {
+        const data = JSON.parse(readFileSync5(path, "utf8"));
+        if (typeof data["parent"] === "string") parent = data["parent"];
+        if (typeof data["ts"] === "number") ts = data["ts"];
+      } catch {
+      }
+      out.push({ path, parent, ts });
+    } catch {
+      continue;
+    }
+  }
+  return out;
+}
+function readQuotaState(dir) {
+  const path = join6(dir, "quota.json");
+  try {
+    const raw = JSON.parse(readFileSync5(path, "utf8"));
+    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+      const record = raw;
+      const byCode = {};
+      if (typeof record["by_code"] === "object" && record["by_code"] !== null) {
+        for (const [key, value] of Object.entries(record["by_code"])) {
+          if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+            byCode[key] = value;
+          }
+        }
+      }
+      return {
+        version: 1,
+        total: typeof record["total"] === "number" ? record["total"] : 0,
+        by_code: byCode,
+        updated_at: typeof record["updated_at"] === "string" ? record["updated_at"] : (/* @__PURE__ */ new Date()).toISOString()
+      };
+    }
+  } catch {
+  }
+  return { version: 1, total: 0, by_code: {}, updated_at: (/* @__PURE__ */ new Date()).toISOString() };
+}
+function writeQuotaState(dir, state) {
+  const path = join6(dir, "quota.json");
+  const temp = `${path}.${randomUUID6().replaceAll("-", "")}.tmp`;
+  try {
+    writeFileSync4(temp, JSON.stringify(state, null, 2) + "\n", { encoding: "utf8", mode: 384 });
+    renameSync4(temp, path);
+    chmodSync6(path, 384);
+  } finally {
+    try {
+      unlinkSync4(temp);
+    } catch {
+    }
+  }
+}
+async function acquireSlot(env, parent, code) {
+  const dir = quotaDir(env);
+  const maxSlots = intEnv2(env, "ARENA_SUBAGENT_MAX", DEFAULT_SLOTS, 1, 4);
+  const perParent = intEnv2(env, "ARENA_SUBAGENT_PER_PARENT", 1, 1, maxSlots);
+  const maxPerChallenge = intEnv2(env, "ARENA_SUBAGENTS_PER_CHALLENGE", 8, 1, 100);
+  const maxTotal = intEnv2(env, "ARENA_SUBAGENTS_MAX_TOTAL", 24, 1, 500);
+  const waitSeconds = floatEnv2(env, "ARENA_SUBAGENT_WAIT_SECONDS", DEFAULT_WAIT_SECONDS);
+  const deadline = Date.now() + waitSeconds * 1e3;
+  while (true) {
+    const outcome = await withQuotaLock(dir, () => {
+      const active = activeLeaseFiles(dir);
+      const parentActive = active.filter((item) => item.parent === parent).length;
+      const used = new Set(active.map((item) => item.path));
+      let slot = null;
+      for (let index = 0; index < maxSlots; index++) {
+        const path = join6(dir, `slot-${index}.lock`);
+        if (!used.has(path)) {
+          slot = path;
+          break;
+        }
+      }
+      if (slot === null || parentActive >= perParent) {
+        return { kind: "busy", message: "" };
+      }
+      const quota = readQuotaState(dir);
+      const codeCount = quota.by_code[code] ?? 0;
+      if (quota.total >= maxTotal || codeCount >= maxPerChallenge) {
+        return {
+          kind: "quota",
+          message: `sub-agent quota exhausted (challenge ${code}: ${codeCount}/${maxPerChallenge}, total ${quota.total}/${maxTotal})`
+        };
+      }
+      const descriptor = openSync4(slot, "wx", 384);
+      try {
+        writeSync3(
+          descriptor,
+          JSON.stringify({
+            pid: process.pid,
+            parent,
+            code,
+            ts: Date.now()
+          }) + "\n"
+        );
+        fsyncSync3(descriptor);
+      } finally {
+        closeSync4(descriptor);
+      }
+      quota.total += 1;
+      quota.by_code[code] = codeCount + 1;
+      quota.updated_at = (/* @__PURE__ */ new Date()).toISOString();
+      writeQuotaState(dir, quota);
+      return { kind: "acquired", lease: { slot, dir } };
+    });
+    if (outcome.kind === "acquired") return { lease: outcome.lease, reason: null, message: "" };
+    if (outcome.kind === "quota") return { lease: null, reason: "quota", message: outcome.message };
+    if (Date.now() >= deadline) {
+      return {
+        lease: null,
+        reason: "busy",
+        message: "all sub-agent slots are busy; use the current findings and retry later instead of starting an unbounded wait"
+      };
+    }
+    await sleepSeconds(0.25);
+  }
+}
+function releaseSlot(lease) {
+  if (!lease) return;
+  try {
+    unlinkSync4(lease.slot);
+  } catch {
+  }
+}
+function saveReport(env, role, code, objective, text, timedOut) {
+  const directory = (env.ARENA_SUBAGENT_REPORT_DIR ?? join6(env.ARENA_NOTES_DIR ?? "/work/notes", "_subagents")).trim();
+  try {
+    mkdirSync3(directory, { recursive: true, mode: 493 });
+    const dirInfo = lstatSync2(directory);
+    if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return null;
+    if ((process.geteuid?.() ?? -1) === 0) {
+      chownSync(directory, 0, 0);
+      chmodSync6(directory, 493);
+    }
+    const stem = `${code || "unknown"}-${role}-${Math.floor(Date.now() / 1e3)}-${randomUUID6().slice(0, 6)}`;
+    const path = join6(directory, `${stem}.md`);
+    const temporary = join6(directory, `.${stem}.tmp`);
+    const body = `# Sub-agent report
+
+- challenge: ${code || "unknown"}
+- role: ${role}
+- timed_out: ${timedOut ? "true" : "false"}
+- objective: ${clip3(objective.replace(/\s+/g, " "), 1e3)}
+
+${text}
+`;
+    const descriptor = openSync4(temporary, "wx", REPORT_MODE);
+    try {
+      writeFileSync4(descriptor, body, { encoding: "utf8" });
+    } finally {
+      closeSync4(descriptor);
+    }
+    renameSync4(temporary, path);
+    const sudoUid = Number.parseInt(env.SUDO_UID ?? "", 10);
+    const sudoGid = Number.parseInt(env.SUDO_GID ?? "", 10);
+    if (Number.isFinite(sudoUid) && sudoUid > 0) {
+      try {
+        chownSync(path, sudoUid, Number.isFinite(sudoGid) && sudoGid > 0 ? sudoGid : sudoUid);
+      } catch {
+      }
+    }
+    return path;
+  } catch {
+    return null;
+  }
+}
+async function runSubagentPi(env, role, objective, code, timeout, active) {
+  const model = (env.MODEL_NAME ?? "").trim();
+  if (!model) {
+    process.stderr.write("arena_subagent: MODEL_NAME is not set\n");
+    return { code: 2, text: "", timedOut: false };
+  }
+  const prepared = prepareChild(env);
+  const argv = piArgs(prepared.childEnv);
+  const command = argv[0];
+  if (!command) {
+    process.stderr.write("arena_subagent: empty pi command\n");
+    return { code: 2, text: "", timedOut: false };
+  }
+  const scratch = prepared.scratch && existsSync2(prepared.scratch) ? prepared.scratch : void 0;
+  const prompt = buildPrompt2(env, role, objective, code, scratch ?? "/tmp");
+  const spawnOptions = {
+    stdio: ["pipe", "pipe", "ignore"],
+    env: prepared.childEnv,
+    detached: true
+  };
+  if (scratch) spawnOptions.cwd = scratch;
+  if (prepared.identity) {
+    spawnOptions.uid = prepared.identity.uid;
+    spawnOptions.gid = prepared.identity.gid;
+  }
+  let child;
+  try {
+    child = spawn2(command, argv.slice(1), spawnOptions);
+  } catch (error) {
+    if (isSystemError(error) && error.code === "ENOENT") {
+      process.stderr.write("arena_subagent: pi executable was not found\n");
+      return { code: 127, text: "", timedOut: false };
+    }
+    process.stderr.write(`arena_subagent: cannot start pi (${errorName(error)})
+`);
+    return { code: 1, text: "", timedOut: false };
+  }
+  if (active) active.process = child;
+  const buffer = new PiLineBuffer();
+  const lines = [];
+  let settled = false;
+  let timedOut = false;
+  let spawnError = null;
+  child.on("error", (error) => {
+    spawnError = error;
+  });
+  child.stdin?.on("error", () => {
+  });
+  child.stdout?.on("error", () => {
+  });
+  child.stdout?.on("data", (chunk) => {
+    for (const line of buffer.consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) {
+      const text2 = line.toString("utf8");
+      lines.push(text2);
+      try {
+        const event = JSON.parse(text2);
+        if (typeof event === "object" && event !== null && !Array.isArray(event) && event["type"] === "agent_settled") {
+          settled = true;
+        }
+      } catch {
+      }
+    }
+  });
+  const commandId = randomUUID6().replaceAll("-", "");
+  try {
+    child.stdin?.write(
+      JSON.stringify({ id: `sub-steer-${commandId}`, type: "set_steering_mode", mode: "all" }) + "\n"
+    );
+    child.stdin?.write(
+      JSON.stringify({ id: `sub-prompt-${commandId}`, type: "prompt", message: prompt }) + "\n"
+    );
+  } catch {
+  }
+  const waitForSettle = new Promise((resolve2) => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (settled || spawnError !== null || child.pid === void 0 || child.exitCode !== null || child.signalCode !== null) {
+        clearInterval(timer);
+        resolve2();
+        return;
+      }
+      if (Date.now() - started >= timeout * 1e3) {
+        clearInterval(timer);
+        resolve2();
+      }
+    }, 50);
+  });
+  await waitForSettle;
+  if (spawnError !== null) {
+    if (active) active.process = null;
+    process.stderr.write(`arena_subagent: pi start failed (${errorName(spawnError)})
+`);
+    return { code: 127, text: "", timedOut: false };
+  }
+  if (!settled && child.exitCode === null && child.signalCode === null) timedOut = true;
+  const killGroup = () => {
+    const pid = child.pid;
+    if (pid === void 0) return;
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+      }
+    }
+    const pidValue = pid;
+    setTimeout(() => {
+      try {
+        process.kill(-pidValue, "SIGKILL");
+      } catch {
+      }
+    }, 1e3).unref();
+  };
+  try {
+    child.stdin?.end();
+  } catch {
+  }
+  if (timedOut) killGroup();
+  if (child.exitCode === null && child.signalCode === null) {
+    await new Promise((resolve2) => {
+      const timer = setTimeout(() => resolve2(), settled && !timedOut ? 1e3 : 3e3);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve2();
+      });
+      if (child.exitCode !== null || child.signalCode !== null) {
+        clearTimeout(timer);
+        resolve2();
+      }
+    });
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    killGroup();
+    await new Promise((resolve2) => {
+      const timer = setTimeout(() => resolve2(), 3e3);
+      child.once("exit", () => {
+        clearTimeout(timer);
+        resolve2();
+      });
+    });
+  }
+  let text = assistantText(lines.join("\n"));
+  if (!text && timedOut) text = "[sub-agent timed out before producing a report]";
+  else if (!text) {
+    text = `[sub-agent exited without assistant text; returncode=${String(child.exitCode ?? "null")}]`;
+  }
+  let status;
+  if (settled && !timedOut) status = 0;
+  else if (timedOut) status = EXIT_TIMEOUT;
+  else status = child.exitCode && child.exitCode !== 0 ? child.exitCode : 1;
+  if (active) active.process = null;
+  return { code: status, text, timedOut };
+}
+async function subagentMain(argv, options = {}) {
+  const euid = process.geteuid?.() ?? -1;
+  const isRoot = euid === 0;
+  let env = { ...options.env ?? process.env };
+  if (isRoot && env.ARENA_SUBAGENT_ELEVATED === "1") {
+    try {
+      const config = loadTrustedSubagentConfig();
+      const trusted = {
+        ...config,
+        ARENA_SUBAGENT_ELEVATED: "1",
+        ARENA_STATE_DIR: "/work/run/state"
+      };
+      if (typeof env.SUDO_UID === "string") trusted.SUDO_UID = env.SUDO_UID;
+      if (typeof env.SUDO_GID === "string") trusted.SUDO_GID = env.SUDO_GID;
+      env = trusted;
+    } catch (error) {
+      process.stderr.write(`arena_subagent: trusted config unavailable (${errorName(error)})
+`);
+      return 2;
+    }
+  }
+  if (env.ARENA_SUBAGENT_CHILD === "1") {
+    process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
+    return 2;
+  }
+  if (env.ARENA_SUBAGENT_ENV_CLEAN !== "1" && env.ARENA_SUBAGENT_ELEVATED !== "1" && Object.keys(env).some(isSensitiveEnvName)) {
+    const cleaned = cleanedParentEnv(env);
+    const self = process.argv[1];
+    if (!self) return 2;
+    const proc = spawnSync(process.execPath, [self, "subagent", ...argv], {
+      env: cleaned,
+      stdio: "inherit"
+    });
+    return proc.status ?? 1;
+  }
+  const workerUidRaw = (env.ARENA_WORKER_UID ?? "").trim();
+  if (env.ARENA_PRODUCTION === "1") {
+    const expected = Number.parseInt(workerUidRaw || "2000", 10);
+    if (euid !== 0 && euid !== expected) {
+      process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
+      return 2;
+    }
+  }
+  if (!isRoot) {
+    if (/^[0-9]+$/.test(workerUidRaw)) {
+      const expectedUid = Number.parseInt(workerUidRaw, 10);
+      if (euid !== expectedUid) {
+        process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
+        return 2;
+      }
+    }
+    const wrapper = (env.ARENA_SUBAGENT_ROOT_WRAPPER ?? "/usr/local/sbin/arena-subagent-root").trim();
+    const wrapperExists = wrapper.length > 0 && existsSync2(wrapper);
+    const noElevate = env.ARENA_SUBAGENT_NO_ELEVATE === "1" && !rootProtectedState();
+    if (wrapperExists && !noElevate) {
+      const sudo = existsSync2("/usr/bin/sudo") ? "/usr/bin/sudo" : "sudo";
+      const proc = spawnSync(sudo, ["-n", wrapper, ...argv], {
+        env: { PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" },
+        stdio: "inherit"
+      });
+      if (proc.error) {
+        process.stderr.write("arena_subagent: cannot elevate sub-agent helper\n");
+        return 2;
+      }
+      return proc.status ?? 1;
+    }
+    if (/^[0-9]+$/.test(workerUidRaw) && !wrapperExists && !noElevate) {
+      process.stderr.write("arena_subagent: privileged wrapper is unavailable\n");
+      return 2;
+    }
+  } else if (/^[0-9]+$/.test(workerUidRaw)) {
+    const expectedUid = Number.parseInt(workerUidRaw, 10);
+    if (euid !== expectedUid && !(env.ARENA_SUBAGENT_ELEVATED === "1" && env.SUDO_UID === workerUidRaw)) {
+      process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
+      return 2;
+    }
+  }
+  let role = "general";
+  let objective = "";
+  let codeArg = "";
+  let timeout = DEFAULT_TIMEOUT;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] ?? "";
+    const take = () => {
+      const next = argv[index + 1];
+      if (next === void 0) throw new Error(`${arg} needs a value`);
+      index += 1;
+      return next;
+    };
+    try {
+      if (arg === "--role") role = take();
+      else if (arg.startsWith("--role=")) role = arg.slice(7);
+      else if (arg === "-o" || arg === "--objective") objective = take();
+      else if (arg.startsWith("--objective=")) objective = arg.slice(12);
+      else if (arg === "--code") codeArg = take();
+      else if (arg.startsWith("--code=")) codeArg = arg.slice(7);
+      else if (arg === "--timeout") timeout = Number(take());
+      else if (arg.startsWith("--timeout=")) timeout = Number(arg.slice(10));
+      else if (arg === "-h" || arg === "--help") {
+        process.stdout.write(
+          "usage: arena_subagent --role <role> --objective <text> [--code CODE] [--timeout 240]\n"
+        );
+        return 0;
+      } else {
+        process.stderr.write(`arena_subagent: unrecognized arguments: ${arg}
+`);
+        return 2;
+      }
+    } catch (error) {
+      process.stderr.write(`arena_subagent: ${error instanceof Error ? error.message : String(error)}
+`);
+      return 2;
+    }
+  }
+  role = role.trim().toLowerCase();
+  if (!(role in ROLE_PROMPTS)) role = "general";
+  objective = objective.trim().replace(/\s+/g, " ");
+  if (!objective) {
+    process.stderr.write("arena_subagent: objective is empty\n");
+    return 2;
+  }
+  const maxTimeout = floatEnv2(env, "ARENA_SUBAGENT_MAX_TIMEOUT_SECONDS", 600);
+  if (!Number.isFinite(timeout) || timeout <= 0) {
+    process.stderr.write("arena_subagent: timeout must be positive\n");
+    return 2;
+  }
+  if (timeout > maxTimeout) {
+    process.stderr.write(`arena_subagent: timeout exceeds maximum of ${maxTimeout}s
+`);
+    return 2;
+  }
+  const parentCode = (env.ARENA_CHALLENGE_CODE ?? "").trim();
+  if (codeArg.trim() && parentCode && codeArg.trim() !== parentCode) {
+    process.stderr.write("arena_subagent: cannot dispatch for another challenge\n");
+    return 2;
+  }
+  const code = safeCode(parentCode || codeArg);
+  const parent = parentCode || code || "local";
+  const quota = await acquireSlot(env, parent, code);
+  if (!quota.lease) {
+    process.stderr.write(`arena_subagent: ${quota.message}
+`);
+    return quota.reason === "quota" ? EXIT_QUOTA : EXIT_BUSY;
+  }
+  const active = { process: null };
+  const killActive = () => {
+    const child = active.process;
+    const pid = child?.pid;
+    if (pid === void 0 || !child) return;
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
+    }
+  };
+  const onTerm = () => {
+    killActive();
+    releaseSlot(quota.lease);
+    process.exit(143);
+  };
+  const onInt = () => {
+    killActive();
+    releaseSlot(quota.lease);
+    process.exit(130);
+  };
+  process.once("SIGTERM", onTerm);
+  process.once("SIGINT", onInt);
+  let result;
+  try {
+    try {
+      result = await runSubagentPi(env, role, objective, code, timeout, active);
+    } finally {
+      releaseSlot(quota.lease);
+      if (active.process !== null) killActive();
+      active.process = null;
+    }
+  } finally {
+    process.removeListener("SIGTERM", onTerm);
+    process.removeListener("SIGINT", onInt);
+  }
+  const report = saveReport(env, role, code, objective, result.text, result.timedOut);
+  if (report) process.stderr.write(`[arena_subagent] report saved to ${report}
+`);
+  process.stdout.write(clip3(result.text) + "\n");
+  return result.code;
+}
+
 // src/harness/hosted/driver.mts
 var Waker = class {
   waiters = /* @__PURE__ */ new Set();
@@ -3478,6 +4546,11 @@ async function main(options = {}) {
       modelProxy = null;
     }
   }
+  try {
+    writeSubagentConfig(env, { proxyUrl: modelProxy?.url ?? null });
+  } catch (error) {
+    log(`subagent config write failed: ${errorName(error)}`);
+  }
   const makePiRpc = options.piRpc ?? (async (slot, wake) => {
     const args = makePiArgs(env);
     const childEnv = workerProcessEnv(env, {
@@ -3495,11 +4568,11 @@ async function main(options = {}) {
   });
   const startCommanderCall = options.commanderCallModel ?? callModel;
   const reorder = options.reorderEntries ?? reorderEntries;
-  if (!existsSync2(helpFile(env)) && !env.CYBER_ARENA_HELP_MARKDOWN) {
+  if (!existsSync3(helpFile(env)) && !env.CYBER_ARENA_HELP_MARKDOWN) {
     log("no help document injected; continuing with the built-in protocol");
   }
-  mkdirSync2(notesDir(env), { recursive: true });
-  mkdirSync2(materialsDir(env), { recursive: true });
+  mkdirSync4(notesDir(env), { recursive: true });
+  mkdirSync4(materialsDir(env), { recursive: true });
   const deadline = monotonicSeconds() + Math.max(
     config.minWindowSeconds,
     config.wallTimeSeconds - config.finalReserveSeconds
@@ -3549,6 +4622,14 @@ async function main(options = {}) {
   const retries = /* @__PURE__ */ new Map();
   for (const [code, budget] of Object.entries(persistedState.codes)) {
     if (budget.task_failure > 0) retries.set(code, budget.task_failure);
+  }
+  const exhausted = queue.filter(
+    (entry) => (retries.get(codeOf(entry)) ?? 0) >= config.maxRetries
+  );
+  if (exhausted.length > 0) {
+    const exhaustedCodes = new Set(exhausted.map((entry) => codeOf(entry)));
+    queue.splice(0, queue.length, ...queue.filter((entry) => !exhaustedCodes.has(codeOf(entry))));
+    log(`dropping persisted exhausted challenges: ${Array.from(exhaustedCodes).join(", ")}`);
   }
   const persistedPaneRestarts = /* @__PURE__ */ new Map();
   for (const [code, budget] of Object.entries(persistedState.codes)) {
@@ -3633,7 +4714,7 @@ async function main(options = {}) {
     return notes;
   }
   function refreshBlackboard() {
-    if (!existsSync2(notesDir(env))) return;
+    if (!existsSync3(notesDir(env))) return;
     try {
       const notes = readChallengeNotes();
       const activeCodes = /* @__PURE__ */ new Set();
@@ -3658,7 +4739,7 @@ async function main(options = {}) {
     }
   }
   function refreshRetrospective() {
-    if (!existsSync2(notesDir(env))) return;
+    if (!existsSync3(notesDir(env))) return;
     try {
       const notes = readChallengeNotes();
       const orderedCodes = [];
@@ -3720,7 +4801,7 @@ async function main(options = {}) {
         return [1, 0n, code];
       }
       try {
-        const info = lstatSync2(join5(notesDir(env), `${code}.md`), { bigint: true });
+        const info = lstatSync3(join7(notesDir(env), `${code}.md`), { bigint: true });
         if (!info.isFile() || info.nlink !== 1n) return [1, 0n, code];
         return [0, -info.mtimeNs, code];
       } catch {
@@ -4204,6 +5285,7 @@ async function main(options = {}) {
         log(`worker ${slot} exited on its own`);
         recordBudgetEvent("pane_restart", worker.code, "worker process exited");
         const done = await stopWorker(slot);
+        void control.submit(() => solver.close(done.code)).catch(() => void 0);
         requeue(done, { front: true, failed: true });
         spawn3(slot);
       }
@@ -4318,855 +5400,6 @@ async function main(options = {}) {
     recordLifecycle(outcome, commanderExpired, env, log);
     log("agent stopped");
   }
-}
-
-// src/harness/hosted/model_config.mts
-import { chmodSync as chmodSync5, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
-import { connect } from "node:net";
-import { join as join6 } from "node:path";
-function positiveInt2(env, name, fallback) {
-  const raw = (env[name] ?? "").trim();
-  if (!/^[+-]?\d+$/.test(raw)) return fallback;
-  const value = Number.parseInt(raw, 10);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-function writeModelConfigFiles(env, log = () => void 0) {
-  let base = (env.MODEL_BASE_URL ?? "").trim().replace(/\/+$/, "");
-  if (!base.endsWith("/v1")) base += "/v1";
-  const contextWindow = positiveInt2(env, "MODEL_CONTEXT_WINDOW", 1e6);
-  const maxTokens = positiveInt2(env, "MODEL_MAX_TOKENS", 65536);
-  const modelName = (env.MODEL_NAME ?? "").trim();
-  const modelConfig = {
-    id: modelName,
-    reasoning: true,
-    contextWindow,
-    maxTokens
-  };
-  const loweredName = modelName.toLowerCase();
-  const loweredBase = base.toLowerCase();
-  if (loweredName.includes("deepseek") || loweredBase.includes("deepseek")) {
-    modelConfig.compat = {
-      thinkingFormat: "deepseek",
-      requiresReasoningContentOnAssistantMessages: true
-    };
-  }
-  const config = {
-    providers: {
-      arena: {
-        baseUrl: base,
-        api: "openai-completions",
-        apiKey: "${MODEL_API_KEY}",
-        models: [modelConfig]
-      }
-    }
-  };
-  const agentDir = (env.PI_CODING_AGENT_DIR ?? "/work/pi-agent").trim();
-  mkdirSync3(agentDir, { recursive: true });
-  const modelsPath = join6(agentDir, "models.json");
-  writeFileSync3(modelsPath, JSON.stringify(config, null, 2) + "\n", {
-    encoding: "utf8",
-    mode: 416
-  });
-  chmodSync5(modelsPath, 416);
-  const rawThinking = (env.ARENA_THINKING ?? "medium").trim();
-  const thinking = (/* @__PURE__ */ new Set([
-    "off",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max"
-  ])).has(rawThinking) ? rawThinking : "medium";
-  const settingsPath = join6(agentDir, "settings.json");
-  writeFileSync3(
-    settingsPath,
-    JSON.stringify(
-      {
-        defaultThinkingLevel: thinking,
-        compaction: { enabled: true, reserveTokens: maxTokens }
-      },
-      null,
-      2
-    ) + "\n",
-    { encoding: "utf8", mode: 416 }
-  );
-  chmodSync5(settingsPath, 416);
-  log(`[arena] model provider configured: ${modelName} (context ${contextWindow})`);
-}
-function probeLoopback(port, timeoutMs = 3e3) {
-  return new Promise((resolve2) => {
-    const socket = connect({ host: "127.0.0.1", port });
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      socket.destroy();
-      resolve2(value);
-    };
-    socket.setTimeout(timeoutMs, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-async function prepareVshellMcp(env, options = {}) {
-  const port = options.port ?? 19080;
-  const ready = await probeLoopback(port);
-  const agentDir = (env.PI_CODING_AGENT_DIR ?? "/work/pi-agent").trim();
-  if (ready) {
-    mkdirSync3(agentDir, { recursive: true });
-    const path = join6(agentDir, "mcp.json");
-    writeFileSync3(
-      path,
-      JSON.stringify(
-        {
-          mcpServers: {
-            vshell: {
-              type: "stdio",
-              command: "mcp-remote",
-              args: [`http://127.0.0.1:${port}/sse`],
-              exposure: "deferred"
-            }
-          }
-        },
-        null,
-        2
-      ) + "\n",
-      { encoding: "utf8", mode: 416 }
-    );
-    chmodSync5(path, 416);
-  }
-  const readyPath = options.readyPath ?? "/tmp/arena-mcp-ready";
-  writeFileSync3(readyPath, ready ? "1" : "0", { encoding: "utf8" });
-  return ready;
-}
-async function prepareRuntime(env, log = (line) => process.stderr.write(line + "\n")) {
-  writeModelConfigFiles(env, log);
-  const ready = await prepareVshellMcp(env);
-  log(
-    ready ? "[arena] vshell bridge ready; mcp.json written" : "[arena] vshell bridge unavailable; MCP disabled"
-  );
-  return ready;
-}
-
-// src/harness/hosted/subagent.mts
-import { spawn as spawn2, spawnSync } from "node:child_process";
-import {
-  chmodSync as chmodSync6,
-  chownSync,
-  closeSync as closeSync4,
-  existsSync as existsSync3,
-  fsyncSync as fsyncSync3,
-  lstatSync as lstatSync3,
-  mkdirSync as mkdirSync4,
-  openSync as openSync4,
-  readFileSync as readFileSync5,
-  readdirSync as readdirSync2,
-  renameSync as renameSync4,
-  statSync as statSync2,
-  unlinkSync as unlinkSync4,
-  writeFileSync as writeFileSync4,
-  writeSync as writeSync3
-} from "node:fs";
-import { randomUUID as randomUUID6 } from "node:crypto";
-import { dirname as dirname2, join as join7 } from "node:path";
-var INLINE_LIMIT = 12e3;
-var DEFAULT_TIMEOUT = 240;
-var DEFAULT_SLOTS = 2;
-var DEFAULT_WAIT_SECONDS = 30;
-var EXIT_TIMEOUT = 124;
-var EXIT_BUSY = 75;
-var EXIT_QUOTA = 77;
-var REPORT_MODE = 384;
-var SLOT_LOCK_STALE_SECONDS = 900;
-var ROLE_PROMPTS = {
-  recon: "You are a reconnaissance sub-agent. Enumerate the challenge surface and return concrete, reproducible facts: ports, routes, auth boundaries, parameters, files, versions, credentials (redacted in notes), and the single best next command. Stay inside the assigned challenge's scope.",
-  reverse: "You are a reverse-engineering sub-agent. Inspect the provided binary or files, recover structure/offsets/key checks, and report exact commands, addresses, offsets and a minimal reproduction or exploit outline.",
-  crypto: "You are a cryptography sub-agent. Identify the algorithm/parameters, derive or verify a solver, and report exact inputs/outputs and the next concrete step. Do not guess a flag without target evidence.",
-  web: "You are a web-exploitation sub-agent. Focus on the stated route/parameter or vulnerability class, test minimal hypotheses against the real target, and report requests, responses, evidence and the next concrete step.",
-  pwn: "You are a binary-exploitation sub-agent. Check mitigations, locate the primitive and offsets, build a minimal local/remote PoC when possible, and report exact steps, scripts and blockers.",
-  audit: "You are a source/code-audit sub-agent. Trace untrusted inputs to sinks, identify realistic exploit paths, and report file/line evidence and a minimal verification plan.",
-  verify: "You are an independent verification sub-agent. Re-run the minimum commands needed to verify or refute the parent's candidate fact/exploit. Report the exact commands, raw evidence and a clear verdict (confirmed/refuted/inconclusive). You cannot submit flags.",
-  general: "You are a focused CTF sub-agent. Solve exactly the objective below, use bounded commands, stay within the assigned challenge's scope, and report concrete findings, evidence and blockers."
-};
-function safeCode(value) {
-  const cleaned = (value || "").trim().replace(/[^A-Za-z0-9_.-]+/g, "_");
-  const trimmed = cleaned.replace(/^[._]+|[._]+$/g, "").slice(0, 120);
-  return trimmed || "unknown";
-}
-function intEnv2(env, name, fallback, low, high) {
-  const raw = (env[name] ?? "").trim();
-  if (!/^[+-]?\d+$/.test(raw)) return fallback;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.max(low, Math.min(high, parsed));
-}
-function floatEnv2(env, name, fallback) {
-  const raw = (env[name] ?? "").trim();
-  if (!raw) return fallback;
-  const value = Number(raw);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-}
-function isSensitiveEnvName(name) {
-  const upper = name.toUpperCase();
-  if (name === "ARENA_SOLVER_TOKEN" || name === "ARENA_SOLVER_BASE_URL" || name === "BENCHMARK_TOKEN" || name === "BENCHMARK_BASE_URL" || name === "CYBER_ARENA_HELP_MARKDOWN" || name === "ARENA_PRIOR_SUMMARY" || name === "ARENA_MODEL_KEY_POOL" || name === "MODEL_API_KEY_POOL" || name === "ARENA_STATE_DIR" || name === "ARENA_CREDENTIALS_FILE") {
-    return true;
-  }
-  return upper.startsWith("HARNESS_") || upper.startsWith("BENCHMARK_") || upper.endsWith("_TOKEN");
-}
-function cleanedParentEnv(env) {
-  const cleaned = {};
-  for (const [name, value] of Object.entries(env)) {
-    if (isSensitiveEnvName(name)) continue;
-    cleaned[name] = value;
-  }
-  cleaned.ARENA_SUBAGENT_ENV_CLEAN = "1";
-  return cleaned;
-}
-function buildChildEnv(env) {
-  const keep = /* @__PURE__ */ new Set([
-    "PATH",
-    "HOME",
-    "LANG",
-    "LC_ALL",
-    "TERM",
-    "TMPDIR",
-    "USER",
-    "SHELL",
-    "MODEL_BASE_URL",
-    "MODEL_API_KEY",
-    "MODEL_NAME",
-    "MODEL_CONTEXT_WINDOW",
-    "MODEL_MAX_TOKENS",
-    "ARENA_THINKING",
-    "PI_THINKING",
-    "PI_CODING_AGENT_DIR",
-    "PI_CODING_AGENT_SESSION_DIR",
-    "PI_BINARY",
-    "PI_TELEMETRY",
-    "PI_SKIP_VERSION_CHECK",
-    "ARENA_NOTES_DIR",
-    "ARENA_MATERIALS_DIR",
-    "ARENA_KNOWLEDGE_DIR",
-    "ARENA_PLAYBOOK_DIR",
-    "ARENA_PROMPT_FILE",
-    "ARENA_MCP_READY",
-    "ARENA_SUBAGENT_MAX",
-    "ARENA_SUBAGENT_LOCK_DIR",
-    "ARENA_SUBAGENT_WAIT_SECONDS",
-    "ARENA_ARTIFACT_DIR",
-    "ARENA_SUBAGENT_REPORT_DIR",
-    "ARENA_SUBAGENT_ENV_CLEAN",
-    "ARENA_WORKER_UID",
-    "ARENA_WORKER_GID",
-    "PLAYWRIGHT_BROWSERS_PATH"
-  ]);
-  const childEnv = {};
-  for (const [name, value] of Object.entries(env)) {
-    if (!keep.has(name)) continue;
-    if (name.toUpperCase().includes("TOKEN")) continue;
-    childEnv[name] = value;
-  }
-  childEnv.ARENA_SUBAGENT_CHILD = "1";
-  childEnv.PI_TELEMETRY = "0";
-  childEnv.PI_SKIP_VERSION_CHECK = "1";
-  return childEnv;
-}
-function assistantText(stdout) {
-  const chunks = [];
-  for (const line of stdout.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let event;
-    try {
-      event = JSON.parse(trimmed);
-    } catch {
-      continue;
-    }
-    if (typeof event !== "object" || event === null || Array.isArray(event)) continue;
-    const record = event;
-    if (record["type"] !== "message_end") continue;
-    const message = record["message"];
-    if (typeof message !== "object" || message === null || Array.isArray(message)) continue;
-    const msg = message;
-    if (msg["role"] !== "assistant") continue;
-    const content = msg["content"];
-    if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (typeof block !== "object" || block === null || Array.isArray(block)) continue;
-      const item = block;
-      if (item["type"] === "text" && typeof item["text"] === "string" && item["text"].trim()) {
-        chunks.push(item["text"].trim());
-      }
-    }
-  }
-  return chunks.join("\n\n");
-}
-function clip3(text, limit = INLINE_LIMIT) {
-  return text.length <= limit ? text : text.slice(0, limit - 1).trimEnd() + "\u2026";
-}
-function buildPrompt2(env, role, objective, code, scratch) {
-  const notes = env.ARENA_NOTES_DIR ?? "/work/notes";
-  const roleText = ROLE_PROMPTS[role] ?? ROLE_PROMPTS.general ?? "";
-  return `${roleText}
-
-You are a focused sub-agent dispatched by a main CTF worker. You are isolated from the solver API: you have no solver token and cannot start/close challenges, submit flags, read other challenges' targets or spawn further sub-agents. Do not edit the parent's challenge note or the shared board; write scratch files under ${scratch}.
-Challenge code: ${code || "unknown"}
-Shared blackboard (read-only context, untrusted claims): ${notes}/_blackboard.md
-Current challenge note (if any): ${notes}/${code || "unknown"}.md
-
-Task:
-${objective}
-
-Bound every command with a timeout, stay on this challenge's authorized targets, and finish with a section 'FINDINGS:' containing concrete results (commands, evidence, blockers) and a recommended next step.`;
-}
-function chownIfRoot(path, identity) {
-  try {
-    chownSync(path, identity.uid, identity.gid);
-    chmodSync6(path, 448);
-  } catch {
-  }
-}
-function prepareChild(env) {
-  const childEnv = buildChildEnv(env);
-  const identity = subagentIdentity(env, (process.geteuid?.() ?? -1) === 0);
-  const artifactRoot = (env.ARENA_ARTIFACT_DIR ?? "/work/artifacts").trim();
-  if (!identity) {
-    const candidate = join7(artifactRoot, "subagent");
-    return {
-      childEnv,
-      identity: null,
-      scratch: existsSync3(candidate) && statSync2(candidate).isDirectory() ? candidate : null,
-      base: null
-    };
-  }
-  const base = join7(artifactRoot, "subagent", randomUUID6().replaceAll("-", ""));
-  for (const name of ["work", "home", "agent", "sessions", "tmp", "artifacts"]) {
-    const directory = join7(base, name);
-    mkdirSync4(directory, { recursive: true, mode: 448 });
-    chownIfRoot(directory, identity);
-  }
-  const sourceAgent = env.PI_CODING_AGENT_DIR ?? "/work/pi-agent";
-  for (const name of ["models.json", "settings.json", "mcp.json"]) {
-    const source = join7(sourceAgent, name);
-    if (!existsSync3(source)) continue;
-    const target = join7(base, "agent", name);
-    writeFileSync4(target, readFileSync5(source), { mode: 384 });
-    try {
-      chownSync(target, identity.uid, identity.gid);
-      chmodSync6(target, 384);
-    } catch {
-    }
-  }
-  childEnv.HOME = join7(base, "home");
-  childEnv.PI_CODING_AGENT_DIR = join7(base, "agent");
-  childEnv.PI_CODING_AGENT_SESSION_DIR = join7(base, "sessions");
-  childEnv.TMPDIR = join7(base, "tmp");
-  childEnv.ARENA_ARTIFACT_DIR = join7(base, "artifacts");
-  return { childEnv, identity, scratch: join7(base, "work"), base };
-}
-function quotaDir(env) {
-  const explicit = (env.ARENA_SUBAGENT_QUOTA_DIR ?? env.ARENA_SUBAGENT_LOCK_DIR ?? "").trim();
-  if (explicit) return explicit;
-  return join7(dirname2(notesDir(env)), "run", "subagent");
-}
-async function withQuotaLock(dir, fn, timeoutSeconds = 5) {
-  mkdirSync4(dir, { recursive: true, mode: 448 });
-  const lockPath = join7(dir, "quota.lock");
-  const deadline = Date.now() + timeoutSeconds * 1e3;
-  while (true) {
-    try {
-      const descriptor = openSync4(lockPath, "wx", 384);
-      try {
-        writeSync3(descriptor, `${process.pid}
-`);
-      } finally {
-        closeSync4(descriptor);
-      }
-      break;
-    } catch (error) {
-      if (!(isSystemError(error) && error.code === "EEXIST")) throw error;
-      try {
-        const info = statSync2(lockPath);
-        if (Date.now() - info.mtimeMs > 1e4) {
-          unlinkSync4(lockPath);
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      if (Date.now() >= deadline) throw new Error("subagent quota lock timed out");
-      await sleepSeconds(0.05);
-    }
-  }
-  try {
-    return await fn();
-  } finally {
-    try {
-      unlinkSync4(lockPath);
-    } catch {
-    }
-  }
-}
-function activeLeaseFiles(dir, now = Date.now()) {
-  const out = [];
-  let names = [];
-  try {
-    names = readdirSync2(dir);
-  } catch {
-    return out;
-  }
-  for (const name of names) {
-    if (!name.startsWith("slot-") || !name.endsWith(".lock")) continue;
-    const path = join7(dir, name);
-    try {
-      const info = lstatSync3(path);
-      if (info.isSymbolicLink() || !info.isFile()) continue;
-      if (now - info.mtimeMs > SLOT_LOCK_STALE_SECONDS * 1e3) {
-        try {
-          unlinkSync4(path);
-        } catch {
-        }
-        continue;
-      }
-      let parent = "";
-      let ts = info.mtimeMs;
-      try {
-        const data = JSON.parse(readFileSync5(path, "utf8"));
-        if (typeof data["parent"] === "string") parent = data["parent"];
-        if (typeof data["ts"] === "number") ts = data["ts"];
-      } catch {
-      }
-      out.push({ path, parent, ts });
-    } catch {
-      continue;
-    }
-  }
-  return out;
-}
-function readQuotaState(dir) {
-  const path = join7(dir, "quota.json");
-  try {
-    const raw = JSON.parse(readFileSync5(path, "utf8"));
-    if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-      const record = raw;
-      const byCode = {};
-      if (typeof record["by_code"] === "object" && record["by_code"] !== null) {
-        for (const [key, value] of Object.entries(record["by_code"])) {
-          if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
-            byCode[key] = value;
-          }
-        }
-      }
-      return {
-        version: 1,
-        total: typeof record["total"] === "number" ? record["total"] : 0,
-        by_code: byCode,
-        updated_at: typeof record["updated_at"] === "string" ? record["updated_at"] : (/* @__PURE__ */ new Date()).toISOString()
-      };
-    }
-  } catch {
-  }
-  return { version: 1, total: 0, by_code: {}, updated_at: (/* @__PURE__ */ new Date()).toISOString() };
-}
-function writeQuotaState(dir, state) {
-  const path = join7(dir, "quota.json");
-  const temp = `${path}.${randomUUID6().replaceAll("-", "")}.tmp`;
-  try {
-    writeFileSync4(temp, JSON.stringify(state, null, 2) + "\n", { encoding: "utf8", mode: 384 });
-    renameSync4(temp, path);
-    chmodSync6(path, 384);
-  } finally {
-    try {
-      unlinkSync4(temp);
-    } catch {
-    }
-  }
-}
-async function acquireSlot(env, parent, code) {
-  const dir = quotaDir(env);
-  const maxSlots = intEnv2(env, "ARENA_SUBAGENT_MAX", DEFAULT_SLOTS, 1, 4);
-  const perParent = intEnv2(env, "ARENA_SUBAGENT_PER_PARENT", 1, 1, maxSlots);
-  const maxPerChallenge = intEnv2(env, "ARENA_SUBAGENTS_PER_CHALLENGE", 8, 1, 100);
-  const maxTotal = intEnv2(env, "ARENA_SUBAGENTS_MAX_TOTAL", 24, 1, 500);
-  const waitSeconds = floatEnv2(env, "ARENA_SUBAGENT_WAIT_SECONDS", DEFAULT_WAIT_SECONDS);
-  const deadline = Date.now() + waitSeconds * 1e3;
-  while (true) {
-    const outcome = await withQuotaLock(dir, () => {
-      const active = activeLeaseFiles(dir);
-      const parentActive = active.filter((item) => item.parent === parent).length;
-      const used = new Set(active.map((item) => item.path));
-      let slot = null;
-      for (let index = 0; index < maxSlots; index++) {
-        const path = join7(dir, `slot-${index}.lock`);
-        if (!used.has(path)) {
-          slot = path;
-          break;
-        }
-      }
-      if (slot === null || parentActive >= perParent) {
-        return { kind: "busy", message: "" };
-      }
-      const quota = readQuotaState(dir);
-      const codeCount = quota.by_code[code] ?? 0;
-      if (quota.total >= maxTotal || codeCount >= maxPerChallenge) {
-        return {
-          kind: "quota",
-          message: `sub-agent quota exhausted (challenge ${code}: ${codeCount}/${maxPerChallenge}, total ${quota.total}/${maxTotal})`
-        };
-      }
-      const descriptor = openSync4(slot, "wx", 384);
-      try {
-        writeSync3(
-          descriptor,
-          JSON.stringify({
-            pid: process.pid,
-            parent,
-            code,
-            ts: Date.now()
-          }) + "\n"
-        );
-        fsyncSync3(descriptor);
-      } finally {
-        closeSync4(descriptor);
-      }
-      quota.total += 1;
-      quota.by_code[code] = codeCount + 1;
-      quota.updated_at = (/* @__PURE__ */ new Date()).toISOString();
-      writeQuotaState(dir, quota);
-      return { kind: "acquired", lease: { slot, dir } };
-    });
-    if (outcome.kind === "acquired") return { lease: outcome.lease, reason: null, message: "" };
-    if (outcome.kind === "quota") return { lease: null, reason: "quota", message: outcome.message };
-    if (Date.now() >= deadline) {
-      return {
-        lease: null,
-        reason: "busy",
-        message: "all sub-agent slots are busy; use the current findings and retry later instead of starting an unbounded wait"
-      };
-    }
-    await sleepSeconds(0.25);
-  }
-}
-function releaseSlot(lease) {
-  if (!lease) return;
-  try {
-    unlinkSync4(lease.slot);
-  } catch {
-  }
-}
-function saveReport(env, role, code, objective, text, timedOut) {
-  const directory = (env.ARENA_SUBAGENT_REPORT_DIR ?? join7(env.ARENA_NOTES_DIR ?? "/work/notes", "_subagents")).trim();
-  try {
-    mkdirSync4(directory, { recursive: true, mode: 493 });
-    const stem = `${code || "unknown"}-${role}-${Math.floor(Date.now() / 1e3)}-${randomUUID6().slice(0, 6)}`;
-    const path = join7(directory, `${stem}.md`);
-    const temporary = join7(directory, `.${stem}.tmp`);
-    const body = `# Sub-agent report
-
-- challenge: ${code || "unknown"}
-- role: ${role}
-- timed_out: ${timedOut ? "true" : "false"}
-- objective: ${clip3(objective.replace(/\s+/g, " "), 1e3)}
-
-${text}
-`;
-    const descriptor = openSync4(temporary, "wx", REPORT_MODE);
-    try {
-      writeFileSync4(descriptor, body, { encoding: "utf8" });
-    } finally {
-      closeSync4(descriptor);
-    }
-    renameSync4(temporary, path);
-    const sudoUid = Number.parseInt(env.SUDO_UID ?? "", 10);
-    const sudoGid = Number.parseInt(env.SUDO_GID ?? "", 10);
-    if (Number.isFinite(sudoUid) && sudoUid > 0) {
-      try {
-        chownSync(path, sudoUid, Number.isFinite(sudoGid) && sudoGid > 0 ? sudoGid : sudoUid);
-      } catch {
-      }
-    }
-    return path;
-  } catch {
-    return null;
-  }
-}
-async function runSubagentPi(env, role, objective, code, timeout) {
-  const model = (env.MODEL_NAME ?? "").trim();
-  if (!model) {
-    process.stderr.write("arena_subagent: MODEL_NAME is not set\n");
-    return { code: 2, text: "", timedOut: false };
-  }
-  const prepared = prepareChild(env);
-  const argv = piArgs(prepared.childEnv);
-  const command = argv[0];
-  if (!command) {
-    process.stderr.write("arena_subagent: empty pi command\n");
-    return { code: 2, text: "", timedOut: false };
-  }
-  const scratch = prepared.scratch && existsSync3(prepared.scratch) ? prepared.scratch : void 0;
-  const prompt = buildPrompt2(env, role, objective, code, scratch ?? "/tmp");
-  const spawnOptions = {
-    stdio: ["pipe", "pipe", "ignore"],
-    env: prepared.childEnv,
-    detached: true
-  };
-  if (scratch) spawnOptions.cwd = scratch;
-  if (prepared.identity) {
-    spawnOptions.uid = prepared.identity.uid;
-    spawnOptions.gid = prepared.identity.gid;
-  }
-  let child;
-  try {
-    child = spawn2(command, argv.slice(1), spawnOptions);
-  } catch (error) {
-    if (isSystemError(error) && error.code === "ENOENT") {
-      process.stderr.write("arena_subagent: pi executable was not found\n");
-      return { code: 127, text: "", timedOut: false };
-    }
-    process.stderr.write(`arena_subagent: cannot start pi (${errorName(error)})
-`);
-    return { code: 1, text: "", timedOut: false };
-  }
-  const buffer = new PiLineBuffer();
-  const lines = [];
-  let settled = false;
-  let timedOut = false;
-  let spawnError = null;
-  child.on("error", (error) => {
-    spawnError = error;
-  });
-  child.stdout?.on("data", (chunk) => {
-    for (const line of buffer.consume(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) {
-      const text2 = line.toString("utf8");
-      lines.push(text2);
-      try {
-        const event = JSON.parse(text2);
-        if (typeof event === "object" && event !== null && !Array.isArray(event) && event["type"] === "agent_settled") {
-          settled = true;
-        }
-      } catch {
-      }
-    }
-  });
-  const commandId = randomUUID6().replaceAll("-", "");
-  try {
-    child.stdin?.write(
-      JSON.stringify({ id: `sub-steer-${commandId}`, type: "set_steering_mode", mode: "all" }) + "\n"
-    );
-    child.stdin?.write(
-      JSON.stringify({ id: `sub-prompt-${commandId}`, type: "prompt", message: prompt }) + "\n"
-    );
-  } catch {
-  }
-  const waitForSettle = new Promise((resolve2) => {
-    const started = Date.now();
-    const timer = setInterval(() => {
-      if (settled || child.exitCode !== null || child.signalCode !== null) {
-        clearInterval(timer);
-        resolve2();
-        return;
-      }
-      if (Date.now() - started >= timeout * 1e3) {
-        clearInterval(timer);
-        resolve2();
-      }
-    }, 50);
-  });
-  await waitForSettle;
-  if (!settled && child.exitCode === null && child.signalCode === null) timedOut = true;
-  const killGroup = () => {
-    const pid = child.pid;
-    if (pid === void 0) return;
-    try {
-      process.kill(-pid, "SIGTERM");
-    } catch {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-      }
-    }
-    const pidValue = pid;
-    setTimeout(() => {
-      try {
-        process.kill(-pidValue, "SIGKILL");
-      } catch {
-      }
-    }, 1e3).unref();
-  };
-  try {
-    child.stdin?.end();
-  } catch {
-  }
-  if (timedOut) killGroup();
-  if (child.exitCode === null && child.signalCode === null) {
-    await new Promise((resolve2) => {
-      const timer = setTimeout(() => resolve2(), settled && !timedOut ? 1e3 : 3e3);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve2();
-      });
-      if (child.exitCode !== null || child.signalCode !== null) {
-        clearTimeout(timer);
-        resolve2();
-      }
-    });
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    killGroup();
-    await new Promise((resolve2) => {
-      const timer = setTimeout(() => resolve2(), 3e3);
-      child.once("exit", () => {
-        clearTimeout(timer);
-        resolve2();
-      });
-    });
-  }
-  let text = assistantText(lines.join("\n"));
-  if (!text && timedOut) text = "[sub-agent timed out before producing a report]";
-  else if (!text) {
-    text = `[sub-agent exited without assistant text; returncode=${String(child.exitCode ?? "null")}]`;
-  }
-  let status;
-  if (settled && !timedOut) status = 0;
-  else if (timedOut) status = EXIT_TIMEOUT;
-  else status = child.exitCode && child.exitCode !== 0 ? child.exitCode : 1;
-  if (spawnError) {
-    const name = errorName(spawnError);
-    process.stderr.write(`arena_subagent: pi start failed (${name})
-`);
-    status = 127;
-  }
-  return { code: status, text, timedOut };
-}
-async function subagentMain(argv, options = {}) {
-  const env = { ...options.env ?? process.env };
-  if (env.ARENA_SUBAGENT_CHILD === "1") {
-    process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
-    return 2;
-  }
-  if (env.ARENA_SUBAGENT_ENV_CLEAN !== "1" && Object.keys(env).some(isSensitiveEnvName)) {
-    const cleaned = cleanedParentEnv(env);
-    const self = process.argv[1];
-    if (!self) return 2;
-    const proc = spawnSync(process.execPath, [self, "subagent", ...argv], {
-      env: cleaned,
-      stdio: "inherit"
-    });
-    return proc.status ?? 1;
-  }
-  const workerUidRaw = (env.ARENA_WORKER_UID ?? "").trim();
-  const euid = process.geteuid?.() ?? -1;
-  if (env.ARENA_PRODUCTION === "1") {
-    const expected = Number.parseInt(workerUidRaw || "2000", 10);
-    if (euid !== 0 && euid !== expected) {
-      process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
-      return 2;
-    }
-  }
-  if (/^[0-9]+$/.test(workerUidRaw)) {
-    const expectedUid = Number.parseInt(workerUidRaw, 10);
-    if (euid !== expectedUid) {
-      const elevated = euid === 0 && env.ARENA_SUBAGENT_ELEVATED === "1" && env.SUDO_UID === workerUidRaw;
-      if (!elevated) {
-        process.stderr.write("arena_subagent: nested sub-agent dispatch is disabled\n");
-        return 2;
-      }
-    } else if (euid !== 0 && env.ARENA_SUBAGENT_ELEVATED !== "1" && env.ARENA_SUBAGENT_NO_ELEVATE !== "1") {
-      const wrapper = (env.ARENA_SUBAGENT_ROOT_WRAPPER ?? "/usr/local/sbin/arena-subagent-root").trim();
-      if (!existsSync3(wrapper)) {
-        process.stderr.write("arena_subagent: privileged wrapper is unavailable\n");
-        return 2;
-      }
-      const proc = spawnSync("sudo", ["-n", "-E", wrapper, ...argv], {
-        env: { ...env, ARENA_SUBAGENT_ELEVATED: "1" },
-        stdio: "inherit"
-      });
-      if (proc.error) {
-        process.stderr.write("arena_subagent: cannot elevate sub-agent helper\n");
-        return 2;
-      }
-      return proc.status ?? 1;
-    }
-  }
-  let role = "general";
-  let objective = "";
-  let codeArg = "";
-  let timeout = DEFAULT_TIMEOUT;
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index] ?? "";
-    const take = () => {
-      const next = argv[index + 1];
-      if (next === void 0) throw new Error(`${arg} needs a value`);
-      index += 1;
-      return next;
-    };
-    try {
-      if (arg === "--role") role = take();
-      else if (arg.startsWith("--role=")) role = arg.slice(7);
-      else if (arg === "-o" || arg === "--objective") objective = take();
-      else if (arg.startsWith("--objective=")) objective = arg.slice(12);
-      else if (arg === "--code") codeArg = take();
-      else if (arg.startsWith("--code=")) codeArg = arg.slice(7);
-      else if (arg === "--timeout") timeout = Number(take());
-      else if (arg.startsWith("--timeout=")) timeout = Number(arg.slice(10));
-      else if (arg === "-h" || arg === "--help") {
-        process.stdout.write(
-          "usage: arena_subagent --role <role> --objective <text> [--code CODE] [--timeout 240]\n"
-        );
-        return 0;
-      } else {
-        process.stderr.write(`arena_subagent: unrecognized arguments: ${arg}
-`);
-        return 2;
-      }
-    } catch (error) {
-      process.stderr.write(`arena_subagent: ${error instanceof Error ? error.message : String(error)}
-`);
-      return 2;
-    }
-  }
-  role = role.trim().toLowerCase();
-  if (!(role in ROLE_PROMPTS)) role = "general";
-  objective = objective.trim().replace(/\s+/g, " ");
-  if (!objective) {
-    process.stderr.write("arena_subagent: objective is empty\n");
-    return 2;
-  }
-  const maxTimeout = floatEnv2(env, "ARENA_SUBAGENT_MAX_TIMEOUT_SECONDS", 600);
-  if (!Number.isFinite(timeout) || timeout <= 0) {
-    process.stderr.write("arena_subagent: timeout must be positive\n");
-    return 2;
-  }
-  if (timeout > maxTimeout) {
-    process.stderr.write(`arena_subagent: timeout exceeds maximum of ${maxTimeout}s
-`);
-    return 2;
-  }
-  const parentCode = (env.ARENA_CHALLENGE_CODE ?? "").trim();
-  if (codeArg.trim() && parentCode && codeArg.trim() !== parentCode) {
-    process.stderr.write("arena_subagent: cannot dispatch for another challenge\n");
-    return 2;
-  }
-  const code = safeCode(parentCode || codeArg);
-  const parent = parentCode || code || "local";
-  const quota = await acquireSlot(env, parent, code);
-  if (!quota.lease) {
-    process.stderr.write(`arena_subagent: ${quota.message}
-`);
-    return quota.reason === "quota" ? EXIT_QUOTA : EXIT_BUSY;
-  }
-  let result;
-  try {
-    result = await runSubagentPi(env, role, objective, code, timeout);
-  } finally {
-    releaseSlot(quota.lease);
-  }
-  const report = saveReport(env, role, code, objective, result.text, result.timedOut);
-  if (report) process.stderr.write(`[arena_subagent] report saved to ${report}
-`);
-  process.stdout.write(clip3(result.text) + "\n");
-  return result.code;
 }
 
 // src/harness/hosted/cli.mts

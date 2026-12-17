@@ -10,6 +10,7 @@ import {
   GENESIS_HASH,
   canonicalJson,
   contentHashForPayload,
+  legacyContentHashForPayload,
   normalizeNewEvent,
   recordHash,
   trustTier,
@@ -131,6 +132,7 @@ export class EventLog {
       event_id: string;
       digest: string;
       payload_json: string;
+      explicit_occurred_at: boolean;
     }> = [];
     for (const raw of events) {
       const normalized = normalizeNewEvent(raw);
@@ -149,7 +151,13 @@ export class EventLog {
         );
       }
       const digest = contentHashForPayload(normalized, eventId, payloadJson);
-      prepared.push({normalized, event_id: eventId, digest, payload_json: payloadJson});
+      prepared.push({
+        normalized,
+        event_id: eventId,
+        digest,
+        payload_json: payloadJson,
+        explicit_occurred_at: raw.occurred_at !== undefined,
+      });
     }
     if (prepared.length === 0) return [];
     this.db.exec("BEGIN IMMEDIATE");
@@ -159,7 +167,18 @@ export class EventLog {
       for (const item of prepared) {
         const existing = this.byEventId(item.event_id);
         if (existing !== undefined) {
-          if (existing.content_hash !== item.digest) {
+          const normalized = item.normalized;
+          const sameContent =
+            existing.kind === normalized.kind &&
+            existing.producer === normalized.producer &&
+            existing.run_id === normalized.run_id &&
+            existing.attempt_id === normalized.attempt_id &&
+            existing.causation_id === normalized.causation_id &&
+            existing.correlation_id === normalized.correlation_id &&
+            existing.schema_version === SCHEMA_VERSION &&
+            canonicalJson(existing.payload) === item.payload_json &&
+            (!item.explicit_occurred_at || existing.occurred_at === normalized.occurred_at);
+          if (!sameContent) {
             throw new EventConflict(
               `event_id ${pyRepr(item.event_id)} reused with different content`,
             );
@@ -271,7 +290,10 @@ export class EventLog {
       const payloadJson = canonicalJson(normalized.payload);
       const recomputed = contentHashForPayload(normalized, event.event_id, payloadJson);
       if (event.content_hash !== recomputed) {
-        throw new EventCorruption(`content hash mismatch at seq ${event.seq}`);
+        const legacy = legacyContentHashForPayload(normalized, event.event_id, payloadJson);
+        if (event.content_hash !== legacy) {
+          throw new EventCorruption(`content hash mismatch at seq ${event.seq}`);
+        }
       }
       const expectedHash = recordHash(previous, event.content_hash);
       if (event.record_hash !== expectedHash) {

@@ -112,14 +112,20 @@ class Orchestrator:
             return self._run(**args)  # noqa: E701
         previous_handlers: dict[int, object] = {}
         received_signal = False  # noqa: E702
+        self._allow_signal_interrupt = False
+        self._pending_signal_message: str | None = None
 
         def interrupt(signum, _frame) -> None:
             nonlocal received_signal
+            message = f"received {signal.Signals(signum).name}"
+            if not getattr(self, "_allow_signal_interrupt", False):
+                if self._pending_signal_message is None:
+                    self._pending_signal_message = message
+                return
             already = received_signal
             received_signal = True
-            already or (_ for _ in ()).throw(
-                RunInterrupted(f"received {signal.Signals(signum).name}")
-            )  # noqa: E702, E704
+            if not already:
+                raise RunInterrupted(message)
 
         for signum in (signal.SIGINT, signal.SIGTERM):
             previous_handlers[signum] = signal.signal(signum, interrupt)  # noqa: E701
@@ -128,6 +134,8 @@ class Orchestrator:
         finally:
             for signum, handler in previous_handlers.items():
                 signal.signal(signum, handler)  # noqa: E701
+            self._allow_signal_interrupt = False
+            self._pending_signal_message = None
 
     def _run(
         self,
@@ -336,7 +344,11 @@ class Orchestrator:
                 settle_with_trace(lifecycle, trace, status)  # noqa: E701
             trace.emit("run.error", data=outcome["trace"])
 
+        self._allow_signal_interrupt = True
         try:
+            if self._pending_signal_message is not None:
+                pending_message, self._pending_signal_message = self._pending_signal_message, None
+                raise RunInterrupted(pending_message)
             handle = environment.start()
             run_phase = "gateway_startup"
             gateway_plan = _call(
@@ -526,6 +538,7 @@ class Orchestrator:
             record_failure(exc, "error")
             raise  # noqa: BLE001, E701, E702
         finally:
+            self._allow_signal_interrupt = False
             cleanup_failures: list[tuple[str, Exception]] = []
             if gateway_runtime is not None:
                 try:
