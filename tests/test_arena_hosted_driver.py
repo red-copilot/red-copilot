@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import socket
 import subprocess
 import sys
@@ -23,6 +24,7 @@ DIRECTIONS = (
     "ai",
     "general",
 )
+NODE = shutil.which("node") or "node"
 
 
 def test_worker_protocol_reserves_attempt_lifecycle_for_driver():
@@ -301,7 +303,7 @@ def test_cli_init_credentials_is_protected_and_status_redacts_keys(tmp_path) -> 
         "ARENA_STATE_DIR": str(state_dir),
     }
     init = subprocess.run(
-        ["node", str(SOURCE / "agent.mjs"), "init-credentials"],
+        [NODE, str(SOURCE / "agent.mjs"), "init-credentials"],
         capture_output=True, text=True, timeout=30, check=False, env=env,
     )
     assert init.returncode == 0, init.stderr
@@ -311,7 +313,7 @@ def test_cli_init_credentials_is_protected_and_status_redacts_keys(tmp_path) -> 
     assert (credentials.stat().st_mode & 0o777) == 0o600
     assert (state_dir.stat().st_mode & 0o777) == 0o700
     status = subprocess.run(
-        ["node", str(SOURCE / "agent.mjs"), "status"],
+        [NODE, str(SOURCE / "agent.mjs"), "status"],
         capture_output=True, text=True, timeout=30, check=False, env=env,
     )
     assert status.returncode == 0, status.stderr
@@ -357,7 +359,7 @@ def test_prompt_documents_blackboard_hierarchy_and_subagents() -> None:
 
 def _run_subagent(*args: str, env: dict[str, str], timeout: int = 30):
     return subprocess.run(
-        ["node", str(SOURCE / "agent.mjs"), "subagent", *args],
+        [NODE, str(SOURCE / "agent.mjs"), "subagent", *args],
         capture_output=True,
         timeout=timeout,
         check=False,
