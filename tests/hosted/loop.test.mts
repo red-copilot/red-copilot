@@ -53,6 +53,54 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
+const FAKE_PI_MODEL_ERRORS = `
+import fs from "node:fs";
+const [logPath, delayText, limitText, messagesPath] = process.argv.slice(2);
+const delay = Number(delayText);
+const failFirst = Number(process.env.FAKE_PI_FAIL_FIRST ?? "0");
+let seen = 0;
+let buffer = "";
+let chain = Promise.resolve();
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let index;
+  while ((index = buffer.indexOf("\\n")) !== -1) {
+    const line = buffer.slice(0, index);
+    buffer = buffer.slice(index + 1);
+    let command;
+    try { command = JSON.parse(line); } catch { continue; }
+    if (!command || (command.type !== "prompt" && command.type !== "steer")) continue;
+    chain = chain.then(async () => {
+      seen += 1;
+      fs.appendFileSync(messagesPath, JSON.stringify(command.message ?? "") + "\\n");
+      fs.appendFileSync(logPath, String(Number(process.hrtime.bigint()) / 1e9) + "\\n");
+      await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+      const failed = seen <= failFirst;
+      process.stdout.write(JSON.stringify({type: "message_end", message: null}) + "\\n");
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: {role: "toolResult"},
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: {role: "assistant"},
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({
+        type: "message_end",
+        message: {
+          role: "assistant",
+          content: [],
+          stopReason: failed ? "error" : "stop",
+          errorMessage: failed ? "402 payment required" : "",
+        },
+      }) + "\\n");
+      process.stdout.write(JSON.stringify({type: "agent_settled"}) + "\\n");
+    });
+  }
+});
+`;
+
 interface SolverCall {
   kind: string;
   detail: string;
@@ -183,6 +231,7 @@ interface DriveOptions {
       real: (slot: number, wake: () => void) => Promise<PiRpc>,
     ) => Promise<PiRpc> | PiRpc)
     | undefined;
+  piScript?: string | undefined;
 }
 
 interface DriveResult {
@@ -199,7 +248,7 @@ async function drive(options: DriveOptions): Promise<DriveResult> {
   const logPath = join(tmp, "prompts.log");
   const messagesPath = join(tmp, "messages.jsonl");
   const script = join(tmp, "fake-pi.mjs");
-  writeFileSync(script, FAKE_PI);
+  writeFileSync(script, options.piScript ?? FAKE_PI);
   const solver = new FakeSolver(entries, {
     delays: options.delays,
     failStart: options.failStart,
@@ -807,7 +856,7 @@ test("solved worker slot is released when commander fails", async (t) => {
     result.calls.some((call) => call.kind === "start" && call.detail === "c2"),
   );
   const output = result.logs.join("\n");
-  assert.ok(output.includes("commander failed"));
+  assert.ok(output.includes("commander failed: model unavailable"));
   assert.ok(output.includes("worker 0 -> c2"));
 });
 
@@ -997,6 +1046,80 @@ test("driver consumes structured model markers and persists key-rotation budget"
   assert.equal(readModelMarker(env).pending, false);
   assert.equal(verifyRuntimeEvents(env).valid, true);
   assert.ok(result.logs.join("\n").includes("model credential event"));
+});
+
+test("transient model errors back off, preserve turns and recover", async (t) => {
+  const tmp = tempDir(t);
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 1,
+    delay: 0.02,
+    env: {
+      ARENA_PARALLEL: "1",
+      FAKE_PI_FAIL_FIRST: "2",
+    },
+    config: {
+      modelErrorBackoffBaseSeconds: 0.05,
+      modelErrorBackoffMaxSeconds: 0.2,
+    },
+    piScript: FAKE_PI_MODEL_ERRORS,
+  });
+  assert.equal(result.code, 0);
+  const logs = result.logs.join("\n");
+  assert.ok(logs.includes("model error; retry in"), logs);
+  assert.ok(logs.includes("attempt 2"), logs);
+  assert.equal(
+    result.calls.filter((call) => call.kind === "start").length,
+    1,
+    "a transient model error should not rotate the challenge",
+  );
+  assert.ok(!logs.includes("turn cap"), logs);
+  assert.ok(!logs.includes("concluding ("), logs);
+  assert.ok(result.arrivals.length >= 3, `prompts: ${result.arrivals.length}`);
+  const firstGap = (result.arrivals[1] ?? 0) - (result.arrivals[0] ?? 0);
+  const secondGap = (result.arrivals[2] ?? 0) - (result.arrivals[1] ?? 0);
+  assert.ok(firstGap >= 0.025, `first retry gap ${firstGap}`);
+  assert.ok(secondGap >= 0.05, `second retry gap ${secondGap}`);
+  const messages = readFileSync(join(tmp, "messages.jsonl"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as string);
+  assert.match(messages[1] ?? "", /^Continue turn 1 /);
+  assert.equal(
+    logs.match(/model error; retry in/g)?.length,
+    2,
+    "successful calls must stop the error streak",
+  );
+});
+
+test("persistent model errors never burn turns or rotate environments", async (t) => {
+  const tmp = tempDir(t);
+  const result = await drive({
+    tmp,
+    entries: [challenge("c1")],
+    wall: 1,
+    delay: 0.001,
+    env: {
+      ARENA_PARALLEL: "1",
+      FAKE_PI_FAIL_FIRST: "999999",
+    },
+    config: {
+      modelErrorBackoffBaseSeconds: 0.05,
+      modelErrorBackoffMaxSeconds: 0.1,
+    },
+    piScript: FAKE_PI_MODEL_ERRORS,
+  });
+  assert.equal(result.code, 0);
+  const logs = result.logs.join("\n");
+  assert.ok(logs.includes("model error; retry in"), logs);
+  assert.ok(!logs.includes("turn cap"), logs);
+  assert.ok(!logs.includes("concluding ("), logs);
+  assert.ok(!logs.includes("exceeded"), logs);
+  assert.ok(result.arrivals.length <= 30, `too many retries: ${result.arrivals.length}`);
+  assert.equal(result.calls.filter((call) => call.kind === "start").length, 1);
+  assert.equal(result.calls.filter((call) => call.kind === "close").length, 0);
+  assert.equal(result.calls.at(-1)?.kind, "finish");
 });
 
 test("persisted task-failure budget prevents retrying an exhausted challenge", async (t) => {

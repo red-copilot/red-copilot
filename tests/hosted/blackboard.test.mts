@@ -6,6 +6,7 @@ import {
   priorSummaryFor,
   renderBlackboard,
   renderRetrospective,
+  retrospectiveAuditFailureLine,
   similarIntel,
   summaryQuality,
 } from "../../src/harness/hosted/blackboard.mts";
@@ -240,4 +241,97 @@ test("auditRetrospective independently verifies summaries against source notes",
   });
   assert.equal(markerStripped.passed, false);
   assert.equal(markerStripped.blocksWithoutContent, 1);
+});
+
+test("long notes keep every retrospective block inside the budget and pass audit", () => {
+  const entries = Array.from({length: 10}, (_, index) => ({
+    unique_code: `c${index}`,
+    name: `Challenge ${index}`,
+    flag_count: 1,
+    correct_flag_count: index < 5 ? 1 : 0,
+  }));
+  const notes = new Map(entries.map((entry, index) => [
+    entry.unique_code,
+    `## Confirmed Facts\n${`fact-${index} `.repeat(220)}\n` +
+      `## Ruled Out\n${`ruled-${index} `.repeat(220)}\n` +
+      `## Current Hypothesis\n${`hyp-${index} `.repeat(150)}\n` +
+      `## Next Concrete Step\n${`next-${index} `.repeat(150)}`,
+  ]));
+  const text = renderRetrospective({
+    entries,
+    directions: new Map(entries.map((entry) => [entry.unique_code, "web"])),
+    notes,
+  });
+  assert.ok(text.length <= 8000, `retrospective is ${text.length} chars`);
+  for (const entry of entries) {
+    assert.ok(text.includes(`### ${entry.unique_code} —`), entry.unique_code);
+  }
+  const report = auditRetrospective({
+    text,
+    entries,
+    directions: new Map(entries.map((entry) => [entry.unique_code, "web"])),
+    notes,
+  });
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.equal(report.missingBlocks, 0);
+  assert.equal(report.presentBlocks, entries.length);
+  assert.equal(report.missingFields, 0);
+  assert.equal(report.untraceableFields, 0);
+  assert.equal(report.blocksWithoutContent, 0);
+});
+
+test("family notes yield to required blocks when the retrospective limit is tight", () => {
+  const entries = [
+    {unique_code: "u1", name: "Unsolved", flag_count: 1, correct_flag_count: 0},
+    {unique_code: "s1", name: "Solved", flag_count: 1, correct_flag_count: 1},
+  ];
+  const notes = new Map<string, string>();
+  const text = renderRetrospective({
+    entries,
+    directions: new Map([["u1", "web"], ["s1", "web"]]),
+    notes,
+    families: "family-tactic ".repeat(100),
+    maxChars: 1000,
+  });
+  assert.ok(text.length <= 1000, `retrospective is ${text.length} chars`);
+  assert.ok(text.includes("### u1 —"));
+  assert.ok(text.includes("### s1 —"));
+  const report = auditRetrospective({text, entries, notes});
+  assert.equal(report.passed, true, JSON.stringify(report));
+});
+
+test("retrospective audit failure line reports every counter", () => {
+  const line = retrospectiveAuditFailureLine({
+    schemaPresent: true,
+    driverVersionPresent: true,
+    expectedBlocks: 10,
+    presentBlocks: 4,
+    missingBlocks: 6,
+    blocksWithSourceRef: 4,
+    missingSourceRefs: 0,
+    blocksWithContent: 4,
+    blocksWithoutContent: 0,
+    fieldsChecked: 16,
+    expectedFields: 16,
+    missingFields: 0,
+    untraceableFields: 0,
+    contradictions: 0,
+    qualityClaimsConsistent: true,
+    distinctSourceNotes: 4,
+    distinctFactStatements: 4,
+    passed: false,
+  });
+  for (const token of [
+    "missing_blocks=6",
+    "missing_source_refs=0",
+    "missing_fields=0",
+    "blocks_without_content=0",
+    "untraceable=0",
+    "contradictions=0",
+    "schema=true",
+    "version=true",
+    "quality_claims=true",
+  ]) {
+    assert.ok(line.includes(token), token);
+  }
 });

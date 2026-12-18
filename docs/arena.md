@@ -348,9 +348,12 @@ commander result (or failure/timeout) before building its brief. Knobs:
 `ARENA_COMMANDER_TIMEOUT_SECONDS` (default 45). If the driver reaches the
 advisory deadline, it discards the result and disables further calls for this
 attempt. A blocked network read may continue in a daemon thread until it
-returns or the process exits. It spends model tokens outside
-the Pi session, so the call is capped at `max_tokens=900`. This is the one
-scoped exception to "cognition belongs to the Agent"; the package under
+returns or the process exits. It spends model tokens outside the Pi session,
+so the call is capped at `max_tokens=4096`; for DeepSeek models the request
+sets `thinking: {type: "disabled"}` so reasoning tokens cannot consume the
+whole output budget and leave `content` empty. A truncated response
+(`finish_reason=length`) is rejected explicitly. This is the one scoped
+exception to "cognition belongs to the Agent"; the package under
 `src/harness` is unchanged.
 
 Queue discipline (2026-12-09). Rotation is scheduling, not failure: a rotated
@@ -364,6 +367,18 @@ is closed and requeued instead of only logging a warning. In the 2026-12-09
 pre-test, a burst of start failures after a close dropped every queued
 challenge and left one of three slots running; these rules keep the other two
 slots fed.
+
+Model-error backoff (2026-12-18). The driver inspects Pi `message_end` events:
+an assistant message with `stopReason=error` marks the turn as failed. A
+failed `agent_settled` does not increment worker/session turns, does not
+trigger a 200-turn session restart or a 2000-turn rotation, and does not send
+another continuation immediately. The worker waits an exponential backoff
+(`ARENA_MODEL_ERROR_BACKOFF_BASE_SECONDS`, default 5 s, capped by
+`ARENA_MODEL_ERROR_BACKOFF_MAX_SECONDS`, default 300 s) and retries the same
+logical turn; the streak resets only after a successful assistant message. In
+the 2026-12-18 attempt, a 30 s transient 402 burst caused ~455 failed turns
+per worker, two session restarts and five environment rotations after quota
+exhaustion; this rule keeps failed calls bounded and preserves context.
 
 Solver calls never run on the driver loop (2026-12-05). Every solver call
 blocks for up to 30 s, and the loop is what drains the workers and answers

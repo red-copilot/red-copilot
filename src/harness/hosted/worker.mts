@@ -357,6 +357,9 @@ export class Worker<A extends WorkerAgent = PiRpc> {
   settled = false;
   pending: HandoffAction | null = null;
   pendingDeadline = 0.0;
+  retryAt: number | null = null;
+  modelErrorAttempt = 0;
+  lastTurnError = false;
 
   constructor(slot: number, entry: Entry, agent: A) {
     this.slot = slot;
@@ -379,6 +382,9 @@ export class Worker<A extends WorkerAgent = PiRpc> {
     this.pending = null;
     this.pendingDeadline = 0.0;
     this.settled = false;
+    this.retryAt = null;
+    this.modelErrorAttempt = 0;
+    this.lastTurnError = false;
   }
 }
 
@@ -434,6 +440,7 @@ export function beginHandoff<A extends WorkerAgent>(
 ): void {
   worker.pending = action;
   worker.pendingDeadline = now + concludeSeconds;
+  worker.retryAt = null;
   const message = concludePrompt(worker.code, {
     keepEnvironment: action === "restart",
     env: options.env,

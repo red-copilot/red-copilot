@@ -152,13 +152,35 @@ test("callModel parses a chat completion", async (t) => {
     model?: string;
     temperature?: number;
     max_tokens?: number;
+    thinking?: unknown;
     messages?: Array<{role: string; content: string}>;
   };
   assert.equal(body.model, "model");
   assert.equal(body.temperature, 0);
-  assert.equal(body.max_tokens, 900);
+  assert.equal(body.max_tokens, 4096);
+  assert.equal(body.thinking, undefined);
   assert.equal(body.messages?.[0]?.role, "system");
   assert.equal(body.messages?.[1]?.content, "prompt");
+});
+
+test("callModel disables DeepSeek reasoning for the commander plan", async (t) => {
+  const server = await startServer((_request, response) => {
+    response.writeHead(200, {"content-type": "application/json"});
+    response.end(JSON.stringify({
+      choices: [{
+        finish_reason: "stop",
+        message: {content: '{"families": [], "priority": ["c1"]}'},
+      }],
+    }));
+  });
+  t.after(() => server.close());
+  await callModel("prompt", `${server.url}/v1`, "key", "deepseek-flash", 5);
+  const body = JSON.parse(server.requests[0]?.body ?? "{}") as {
+    max_tokens?: number;
+    thinking?: unknown;
+  };
+  assert.equal(body.max_tokens, 4096);
+  assert.deepEqual(body.thinking, {type: "disabled"});
 });
 
 test("callModel normalizes the base URL to v1", async (t) => {
@@ -260,6 +282,20 @@ test("callModel rejects malformed and empty completions", async (t) => {
   await assert.rejects(
     () => callModel("prompt", `${empty.url}/v1`, "key", "model", 5),
     (error: unknown) => error instanceof CommanderError && error.message.includes("no content"),
+  );
+  const truncated = await startServer((_request, response) => {
+    response.writeHead(200, {"content-type": "application/json"});
+    response.end(JSON.stringify({
+      choices: [{
+        finish_reason: "length",
+        message: {content: '{"families": [], "priority": ["c1"]'},
+      }],
+    }));
+  });
+  t.after(() => truncated.close());
+  await assert.rejects(
+    () => callModel("prompt", `${truncated.url}/v1`, "key", "deepseek-flash", 5),
+    (error: unknown) => error instanceof CommanderError && error.message.includes("truncated"),
   );
 });
 

@@ -990,10 +990,14 @@ test("invalid timing environment falls back instead of crashing", () => {
     ARENA_STALL_WARN_SECONDS: "not-a-number",
     ARENA_STALL_RESTART_SECONDS: "",
     ARENA_POLL_SECONDS: "abc",
+    ARENA_MODEL_ERROR_BACKOFF_BASE_SECONDS: "bad",
+    ARENA_MODEL_ERROR_BACKOFF_MAX_SECONDS: "-1",
   });
   assert.equal(config.stallWarnSeconds, 180.0);
   assert.equal(config.stallRestartSeconds, 600.0);
   assert.equal(config.pollSeconds, 30.0);
+  assert.equal(config.modelErrorBackoffBaseSeconds, 5.0);
+  assert.equal(config.modelErrorBackoffMaxSeconds, 300.0);
 });
 
 test("valid timing environment is still honoured", () => {
@@ -1001,10 +1005,14 @@ test("valid timing environment is still honoured", () => {
     ARENA_STALL_WARN_SECONDS: "90",
     ARENA_STALL_RESTART_SECONDS: "300",
     ARENA_POLL_SECONDS: "10",
+    ARENA_MODEL_ERROR_BACKOFF_BASE_SECONDS: "2",
+    ARENA_MODEL_ERROR_BACKOFF_MAX_SECONDS: "60",
   });
   assert.equal(config.stallWarnSeconds, 90.0);
   assert.equal(config.stallRestartSeconds, 300.0);
   assert.equal(config.pollSeconds, 10.0);
+  assert.equal(config.modelErrorBackoffBaseSeconds, 2.0);
+  assert.equal(config.modelErrorBackoffMaxSeconds, 60.0);
 });
 
 test("worker commands are json line delimited", () => {

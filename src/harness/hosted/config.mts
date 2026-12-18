@@ -31,6 +31,8 @@ export const START_RETRY_SECONDS = 5.0;
 export const POLL_SECONDS = 30.0;
 export const STALL_WARN_SECONDS = 180.0;
 export const STALL_RESTART_SECONDS = 600.0;
+export const MODEL_ERROR_BACKOFF_BASE_SECONDS = 5.0;
+export const MODEL_ERROR_BACKOFF_MAX_SECONDS = 300.0;
 export const COMMANDER_INTERVAL_SECONDS = 600.0;
 export const COMMANDER_TIMEOUT_SECONDS = 45.0;
 export const COMMANDER_NOTE_CHARS = 600;
@@ -187,6 +189,8 @@ export interface DriverConfig {
   pollSeconds: number;
   stallWarnSeconds: number;
   stallRestartSeconds: number;
+  modelErrorBackoffBaseSeconds: number;
+  modelErrorBackoffMaxSeconds: number;
   maxRpcLineBytes: number;
   commanderEnabled: boolean;
   commanderIntervalSeconds: number;
@@ -226,6 +230,16 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DriverConfig {
     pollSeconds: floatEnv(env, "ARENA_POLL_SECONDS", POLL_SECONDS),
     stallWarnSeconds: floatEnv(env, "ARENA_STALL_WARN_SECONDS", STALL_WARN_SECONDS),
     stallRestartSeconds: floatEnv(env, "ARENA_STALL_RESTART_SECONDS", STALL_RESTART_SECONDS),
+    modelErrorBackoffBaseSeconds: floatEnv(
+      env,
+      "ARENA_MODEL_ERROR_BACKOFF_BASE_SECONDS",
+      MODEL_ERROR_BACKOFF_BASE_SECONDS,
+    ),
+    modelErrorBackoffMaxSeconds: floatEnv(
+      env,
+      "ARENA_MODEL_ERROR_BACKOFF_MAX_SECONDS",
+      MODEL_ERROR_BACKOFF_MAX_SECONDS,
+    ),
     maxRpcLineBytes: MAX_RPC_LINE_BYTES,
     commanderEnabled: commander.enabled,
     commanderIntervalSeconds: commander.intervalSeconds,

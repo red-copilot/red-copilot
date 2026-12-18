@@ -18,6 +18,7 @@ export const MAX_PROMPT_CHALLENGES = 20;
 export const MAX_PROMPT_NOTES = 12;
 export const MAX_PROMPT_NOTE_CHARS = 600;
 export const MAX_MODEL_RESPONSE_BYTES = 256 * 1024;
+export const COMMANDER_MAX_TOKENS = 4096;
 export const MAX_DISPATCH_ITEMS = 8;
 export const MAX_SUBAGENTS_PER_CODE = 2;
 export const MAX_FOCUS_CHARS = 400;
@@ -335,6 +336,12 @@ export interface CallModelOptions {
   maxResponseBytes?: number;
 }
 
+function isDeepSeekModel(model: string, baseUrl: string): boolean {
+  const loweredModel = model.toLowerCase();
+  const loweredBase = baseUrl.toLowerCase();
+  return loweredModel.includes("deepseek") || loweredBase.includes("deepseek");
+}
+
 /** One bounded OpenAI-compatible chat request; reject on any failure. */
 export async function callModel(
   prompt: string,
@@ -345,15 +352,20 @@ export async function callModel(
   options: CallModelOptions = {},
 ): Promise<string> {
   const url = chatUrl(baseUrl);
-  const payload = {
+  const payload: Record<string, unknown> = {
     model,
     temperature: 0,
-    max_tokens: 900,
+    max_tokens: COMMANDER_MAX_TOKENS,
     messages: [
       {role: "system", content: SYSTEM_PROMPT},
       {role: "user", content: prompt},
     ],
   };
+  if (isDeepSeekModel(model, baseUrl)) {
+    // DeepSeek defaults reasoning on for some models; if commander spends all
+    // output tokens on reasoning the JSON plan is never emitted.
+    payload["thinking"] = {type: "disabled"};
+  }
   const maxBytes = options.maxResponseBytes ?? MAX_MODEL_RESPONSE_BYTES;
   let response: HttpResponse;
   try {
@@ -389,14 +401,21 @@ export async function callModel(
     throw new CommanderError("commander response exceeded the byte limit");
   }
   let content: unknown;
+  let finishReason = "unknown";
   try {
     const data = JSON.parse(response.body.toString("utf8")) as unknown;
     if (!isRecord(data) || !Array.isArray(data["choices"])) throw new Error("shape");
     const firstChoice: unknown = data["choices"][0];
     if (!isRecord(firstChoice) || !isRecord(firstChoice["message"])) throw new Error("shape");
     content = firstChoice["message"]["content"];
+    if (typeof firstChoice["finish_reason"] === "string") {
+      finishReason = firstChoice["finish_reason"];
+    }
   } catch {
     throw new CommanderError("commander response is not a chat completion");
+  }
+  if (finishReason === "length") {
+    throw new CommanderError("commander response was truncated (finish_reason=length)");
   }
   if (typeof content !== "string" || !content.trim()) {
     throw new CommanderError("commander returned no content");

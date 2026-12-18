@@ -93,10 +93,13 @@ package.
 
 - The commander spends model tokens outside the Pi session. It is limited to
   one request at a time, a bounded prompt (20 challenges, 12 notes of 600
-  characters), `max_tokens=900`, a 45 s default socket timeout and a 600 s
+  characters), `max_tokens=4096`, a 45 s default socket timeout and a 600 s
   default interval. Responses are limited to 256 KiB and redirects are
-  rejected. `ARENA_COMMANDER=0` disables requests and digest injection, and
-  invalid timing settings disable the commander.
+  rejected; a truncated response (`finish_reason=length`) is an error. For
+  DeepSeek models the request disables reasoning (`thinking: {type: "disabled"}`)
+  so the plan content is not starved by reasoning tokens. `ARENA_COMMANDER=0`
+  disables requests and digest injection, and invalid timing settings disable
+  the commander.
 - Redaction filters known injected credential values and recognizable secret
   formats. Worker note text remains untrusted and may contain other sensitive
   data.

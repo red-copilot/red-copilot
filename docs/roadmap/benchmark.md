@@ -248,7 +248,8 @@ deterministic queue unchanged; the commander never submits, verifies, closes or
 stops anything; the exception is recorded in ADR 0004 and tested.
 State: implemented in `src/harness/hosted/commander.mts` plus the driver in `src/harness/hosted/driver.mts`
 integration. Limits: 20 challenges and 12 notes of 600 characters per prompt,
-`max_tokens=900`, one call in flight, 600 s default interval, 45 s default
+`max_tokens=4096` (DeepSeek reasoning disabled; truncated `length` responses
+rejected), one call in flight, 600 s default interval, 45 s default
 timeout, `ARENA_COMMANDER=0` disables. The plan reorders only the pending
 queue and writes `_commander.md`, which the brief labels as untrusted model
 output. Evidence: `tests/hosted/commander.test.mts` (redaction, plan

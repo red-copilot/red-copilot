@@ -282,7 +282,29 @@ export interface RetrospectiveInput {
   maxChars?: number;
 }
 
-/** Compile an end-of-attempt summary so the next attempt starts informed. */
+/** Field caps used when the retrospective fits inside the character budget. */
+const DEFAULT_RETROSPECTIVE_FIELD_CAPS = {
+  facts: 500,
+  ruledOut: 500,
+  hypothesis: 400,
+  nextStep: 400,
+} as const;
+
+interface RetrospectiveFieldCaps {
+  facts: number;
+  ruledOut: number;
+  hypothesis: number;
+  nextStep: number;
+}
+
+/**
+ * Compile an end-of-attempt summary so the next attempt starts informed.
+ *
+ * The public budget is a hard-ish limit, but dropping whole challenge blocks
+ * from the tail would make the retrospective incomplete and the independent
+ * audit fail. When the notes are long, clip field values uniformly across
+ * every block instead so all entries stay present and traceable.
+ */
 export function renderRetrospective(input: RetrospectiveInput): string {
   const limit = input.maxChars ?? MAX_RETROSPECTIVE_CHARS;
   const secrets = input.secretValues ?? [];
@@ -296,7 +318,7 @@ export function renderRetrospective(input: RetrospectiveInput): string {
   const solved = entries.filter((entry) => completed(entry));
   const unsolved = entries.filter((entry) => !completed(entry));
   const quality = summaryQuality(entries, input.notes);
-  const lines = [
+  const header = [
     "# Attempt retrospective (driver-compiled from untrusted worker notes; claims to verify)",
     `- schema: ${RETROSPECTIVE_SCHEMA}; driver: ${HOSTED_DRIVER_VERSION}`,
     "",
@@ -312,7 +334,11 @@ export function renderRetrospective(input: RetrospectiveInput): string {
     "",
     "## Next-run plan (unsolved first)",
   ];
-  const describe = (entry: Entry, includeHypothesis: boolean): string[] => {
+  const describe = (
+    entry: Entry,
+    includeHypothesis: boolean,
+    caps: RetrospectiveFieldCaps,
+  ): string[] => {
     const code = codeOf(entry);
     const direction = input.directions.get(code) ?? "general";
     const parsed = parseNoteSections(input.notes.get(code) ?? "");
@@ -323,12 +349,12 @@ export function renderRetrospective(input: RetrospectiveInput): string {
         `attempts ${input.attempts?.get(code) ?? 0})`,
       `- source: \`notes/${code}.md\`${lineRef ? `#L${lineRef}` : ""}`,
     ];
-    if (parsed.facts) rows.push(`- confirmed facts: ${clip(redact(parsed.facts, secrets), 500)}`);
-    if (parsed.ruledOut) rows.push(`- ruled out: ${clip(redact(parsed.ruledOut, secrets), 500)}`);
+    if (parsed.facts) rows.push(`- confirmed facts: ${clip(redact(parsed.facts, secrets), caps.facts)}`);
+    if (parsed.ruledOut) rows.push(`- ruled out: ${clip(redact(parsed.ruledOut, secrets), caps.ruledOut)}`);
     if (includeHypothesis && parsed.hypothesis) {
-      rows.push(`- current hypothesis: ${clip(redact(parsed.hypothesis, secrets), 400)}`);
+      rows.push(`- current hypothesis: ${clip(redact(parsed.hypothesis, secrets), caps.hypothesis)}`);
     }
-    if (parsed.nextStep) rows.push(`- next concrete step: ${clip(redact(parsed.nextStep, secrets), 400)}`);
+    if (parsed.nextStep) rows.push(`- next concrete step: ${clip(redact(parsed.nextStep, secrets), caps.nextStep)}`);
     if (!parsed.facts && !parsed.ruledOut && !parsed.hypothesis && !parsed.nextStep) {
       rows.push(
         direction === "general"
@@ -339,19 +365,53 @@ export function renderRetrospective(input: RetrospectiveInput): string {
     rows.push("");
     return rows;
   };
-  for (const entry of unsolved) lines.push(...describe(entry, true));
-  lines.push("## Solved and reusable", "");
-  for (const entry of solved) lines.push(...describe(entry, false));
-  if (input.families) {
-    lines.push(
-      "## Shared family notes",
-      clip(redact(input.families, secrets), 1_200),
-      "",
-    );
+
+  const assemble = (maxCap: number, familyText: string): string => {
+    const caps: RetrospectiveFieldCaps = {
+      facts: Math.min(DEFAULT_RETROSPECTIVE_FIELD_CAPS.facts, maxCap),
+      ruledOut: Math.min(DEFAULT_RETROSPECTIVE_FIELD_CAPS.ruledOut, maxCap),
+      hypothesis: Math.min(DEFAULT_RETROSPECTIVE_FIELD_CAPS.hypothesis, maxCap),
+      nextStep: Math.min(DEFAULT_RETROSPECTIVE_FIELD_CAPS.nextStep, maxCap),
+    };
+    const lines = [...header];
+    for (const entry of unsolved) lines.push(...describe(entry, true, caps));
+    lines.push("## Solved and reusable", "");
+    for (const entry of solved) lines.push(...describe(entry, false, caps));
+    if (familyText) {
+      lines.push("## Shared family notes", familyText, "");
+    }
+    return lines.join("\n").trim() + "\n";
+  };
+
+  const familySource = input.families ? redact(input.families, secrets) : "";
+  let familyText = familySource ? clip(familySource, 1_200) : "";
+  const full = assemble(500, familyText);
+  if (codePointLength(full) <= limit) return full;
+
+  // All blocks must stay present; shrink field values uniformly first.
+  const fits = (text: string): boolean => codePointLength(text) <= limit;
+  let low = 1;
+  let high = 500;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(assemble(mid, familyText))) low = mid;
+    else high = mid - 1;
   }
-  const text = lines.join("\n").trim() + "\n";
-  if (codePointLength(text) <= limit) return text;
-  return sliceCodePoints(text, limit - 1).trimEnd() + "…";
+  let text = assemble(low, familyText);
+  if (fits(text)) return text;
+
+  // Extreme cases (many challenges or a very small limit): trim optional
+  // family notes rather than dropping required challenge blocks.
+  if (familySource) {
+    let familyLimit = Math.min(1_200, codePointLength(familySource));
+    while (familyLimit > 0 && !fits(text)) {
+      const over = codePointLength(text) - limit;
+      familyLimit = Math.max(0, familyLimit - over - 1);
+      familyText = familyLimit > 0 ? clip(familySource, familyLimit) : "";
+      text = assemble(low, familyText);
+    }
+  }
+  return text;
 }
 
 /** Pick the retrospective block for one challenge, falling back to a bounded head. */
@@ -599,4 +659,18 @@ export function auditRetrospective(
       contradictions === 0 &&
       qualityClaimsConsistent,
   };
+}
+
+/** Stable one-line audit failure summary containing every failing field. */
+export function retrospectiveAuditFailureLine(audit: RetrospectiveAuditReport): string {
+  return (
+    `retrospective audit failed: missing_blocks=${audit.missingBlocks} ` +
+    `missing_source_refs=${audit.missingSourceRefs} ` +
+    `missing_fields=${audit.missingFields} ` +
+    `blocks_without_content=${audit.blocksWithoutContent} ` +
+    `untraceable=${audit.untraceableFields} ` +
+    `contradictions=${audit.contradictions} ` +
+    `schema=${audit.schemaPresent} version=${audit.driverVersionPresent} ` +
+    `quality_claims=${audit.qualityClaimsConsistent}`
+  );
 }
