@@ -37,8 +37,13 @@ export function writeModelConfigFiles(
   log: (line: string) => void = () => undefined,
 ): void {
   const base = normalizeModelBaseUrl(env.MODEL_BASE_URL ?? "");
-  const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 1_000_000);
+  const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 200_000);
   const maxTokens = positiveInt(env, "MODEL_MAX_TOKENS", 65_536);
+  // Compaction triggers at contextWindow - reserveTokens. Keeping the reserve
+  // independent from maxTokens (rather than at 65536 against a 1M window)
+  // prevents hundreds of thousands of tokens accumulating before a summary.
+  const requestedReserve = positiveInt(env, "MODEL_COMPACTION_RESERVE_TOKENS", 32_000);
+  const reserveTokens = Math.min(requestedReserve, Math.max(1, Math.floor(contextWindow / 2)));
   const modelName = (env.MODEL_NAME ?? "").trim();
   const modelConfig: Record<string, unknown> = {
     id: modelName,
@@ -87,7 +92,7 @@ export function writeModelConfigFiles(
     JSON.stringify(
       {
         defaultThinkingLevel: thinking,
-        compaction: {enabled: true, reserveTokens: maxTokens},
+        compaction: {enabled: true, reserveTokens},
       },
       null,
       2,
@@ -95,7 +100,10 @@ export function writeModelConfigFiles(
     {encoding: "utf8", mode: 0o640},
   );
   chmodSync(settingsPath, 0o640);
-  log(`[arena] model provider configured: ${modelName} (context ${contextWindow})`);
+  log(
+    `[arena] model provider configured: ${modelName} ` +
+      `(context ${contextWindow}, compact reserve ${reserveTokens})`,
+  );
 }
 
 function probeLoopback(port: number, timeoutMs = 3000): Promise<boolean> {

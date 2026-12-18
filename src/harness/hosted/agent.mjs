@@ -171,8 +171,10 @@ function modelChatCompletionsUrl(raw) {
 }
 function writeModelConfigFiles(env, log = () => void 0) {
   const base = normalizeModelBaseUrl(env.MODEL_BASE_URL ?? "");
-  const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 1e6);
+  const contextWindow = positiveInt(env, "MODEL_CONTEXT_WINDOW", 2e5);
   const maxTokens = positiveInt(env, "MODEL_MAX_TOKENS", 65536);
+  const requestedReserve = positiveInt(env, "MODEL_COMPACTION_RESERVE_TOKENS", 32e3);
+  const reserveTokens = Math.min(requestedReserve, Math.max(1, Math.floor(contextWindow / 2)));
   const modelName = (env.MODEL_NAME ?? "").trim();
   const modelConfig = {
     id: modelName,
@@ -222,7 +224,7 @@ function writeModelConfigFiles(env, log = () => void 0) {
     JSON.stringify(
       {
         defaultThinkingLevel: thinking,
-        compaction: { enabled: true, reserveTokens: maxTokens }
+        compaction: { enabled: true, reserveTokens }
       },
       null,
       2
@@ -230,7 +232,9 @@ function writeModelConfigFiles(env, log = () => void 0) {
     { encoding: "utf8", mode: 416 }
   );
   chmodSync(settingsPath, 416);
-  log(`[arena] model provider configured: ${modelName} (context ${contextWindow})`);
+  log(
+    `[arena] model provider configured: ${modelName} (context ${contextWindow}, compact reserve ${reserveTokens})`
+  );
 }
 function probeLoopback(port, timeoutMs = 3e3) {
   return new Promise((resolve2) => {
@@ -3726,6 +3730,7 @@ function buildChildEnv(env) {
     "MODEL_NAME",
     "MODEL_CONTEXT_WINDOW",
     "MODEL_MAX_TOKENS",
+    "MODEL_COMPACTION_RESERVE_TOKENS",
     "ARENA_THINKING",
     "PI_THINKING",
     "PI_CODING_AGENT_DIR",
@@ -3773,6 +3778,7 @@ var SUBAGENT_CONFIG_KEYS = [
   "MODEL_NAME",
   "MODEL_CONTEXT_WINDOW",
   "MODEL_MAX_TOKENS",
+  "MODEL_COMPACTION_RESERVE_TOKENS",
   "ARENA_THINKING",
   "PI_THINKING",
   "PI_CODING_AGENT_DIR",

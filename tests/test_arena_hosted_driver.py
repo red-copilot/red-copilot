@@ -271,9 +271,10 @@ def test_entrypoint_configures_reasoning_and_the_context_window() -> None:
     assert "reasoning: true" in source
     assert "contextWindow" in source
     assert "maxTokens" in source
-    assert 'MODEL_CONTEXT_WINDOW", 1_000_000' in source
+    assert 'MODEL_CONTEXT_WINDOW", 200_000' in source
     assert 'defaultThinkingLevel' in source
-    assert "reserveTokens: maxTokens" in source
+    assert 'MODEL_COMPACTION_RESERVE_TOKENS", 32_000' in source
+    assert "compaction: {enabled: true, reserveTokens}" in source
     assert 'thinkingFormat: "deepseek"' in source
     assert "requiresReasoningContentOnAssistantMessages: true" in source
 

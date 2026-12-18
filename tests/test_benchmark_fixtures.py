@@ -175,6 +175,16 @@ def test_chain_keeps_the_second_hop_out_of_the_entry_log() -> None:
     assert key not in visible
 
 
+def test_dimension_drill_covers_crypto_and_other_offline_drills() -> None:
+    script = Path("scripts/dimension-drill.sh").read_text(encoding="utf-8")
+    for case in (
+        "web", "source-audit", "reverse", "pwn-control",
+        "crypto", "chain", "ai-agent", "social",
+    ):
+        assert f"{case}:" in script, case
+        assert (EXAMPLES / case / "task.yaml").is_file(), case
+
+
 def test_source_audit_fixture_has_safe_decoys() -> None:
     """The decoys must stay safe, or the precision check would be unfair."""
     handlers = (EXAMPLES / "source-audit" / "app" / "handlers.py").read_text(

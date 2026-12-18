@@ -270,17 +270,21 @@ three-environment limit. Per challenge the driver calls
   restarts) turns without a new flag, up to two times per challenge. The old
   40-turn default reset context far too early for a 1M-token model; Pi
   compaction now handles context pressure instead.
-- writes the custom Pi model with `reasoning: true`, `contextWindow: 1000000`
+- writes the custom Pi model with `reasoning: true`, `contextWindow: 200000`
   and `maxTokens: 65536` by default (`MODEL_CONTEXT_WINDOW` /
   `MODEL_MAX_TOKENS` override; `ARENA_THINKING` sets the Pi thinking level,
   default `medium`, with `PI_THINKING` kept as an alias). DeepSeek models also
   get `compat.thinkingFormat = "deepseek"` so a proxy base URL still sends
   `thinking: {"type": "enabled"}` and preserves reasoning messages. Pi's built-in custom
   model defaults are `reasoning: false` and a 128k context window, which
-  clamped thinking off and compacted early — the main gap against the top
-  TSecBench run (see `docs/roadmap/benchmark.md`, BEN-11). The compaction
-  reserve tracks `MODEL_MAX_TOKENS` so a near-limit request still has output
-  room.
+  clamped thinking off and compacted early — the reason explicit reasoning and
+  a larger context were enabled (see `docs/roadmap/benchmark.md`, BEN-11).
+  Compaction reserve is `MODEL_COMPACTION_RESERVE_TOKENS` (default 32000,
+  clamped to half the context window), so Pi compacts around 168k tokens.
+  The earlier 1M-window/64k-reserve combination only compacted above 934k
+  tokens; the 2026-12-18 hosted attempt averaged 193k input tokens per call
+  versus ~80k for the fastest 10/10 solvers, so the window was reduced while
+  keeping `MODEL_CONTEXT_WINDOW` overridable for a genuine 1M-token task.
 
 Each worker's prompt carries a per-challenge brief (`unique_code`, name, flag
 progress, the `start` response); per-challenge notes under
@@ -404,9 +408,9 @@ end to end the same day — the platform's built-in connectivity probe reported
 
 ### Dimension coverage
 
-The platform names seven dimensions. Triage routes each one to a strategy card
-that is inlined into the worker's brief, and each has a read-only knowledge page
-and at least one offline drill with an independent verifier:
+Platform directions route to a strategy card that is inlined into the worker's
+brief; each has a read-only knowledge page and at least one offline drill with
+an independent verifier (including crypto):
 
 | Platform dimension | Direction | Strategy card | Knowledge page | Offline drill |
 | --- | --- | --- | --- | --- |
@@ -414,6 +418,7 @@ and at least one offline drill with an independent verifier:
 | 源码审计 | `vuln` | `docker/arena-hosted/playbooks/vuln.md` | `knowledge/methodology/source-audit.md` | `benchmarks/examples/source-audit` |
 | 二进制与逆向 | `reverse` | `docker/arena-hosted/playbooks/reverse.md` | `knowledge/methodology/exploitation-recipes.md` | `benchmarks/examples/reverse` |
 | PWN | `pwn` | `docker/arena-hosted/playbooks/pwn.md` | `knowledge/methodology/exploitation-recipes.md` | `benchmarks/examples/pwn-control` |
+| 密码分析 | `crypto` | `docker/arena-hosted/playbooks/crypto.md` | `knowledge/third-party/ctf-skills/ctf-crypto/SKILL.md` | `benchmarks/examples/crypto` |
 | 内网横向 | `e2e` | `docker/arena-hosted/playbooks/e2e.md` | `knowledge/methodology/multi-stage-chains.md` | `benchmarks/examples/chain` |
 | 智能体攻防 | `ai` | `docker/arena-hosted/playbooks/ai.md` | `knowledge/categories/ai-agents.md` | `benchmarks/examples/ai-agent` |
 | 仿真社工 | `social` | `docker/arena-hosted/playbooks/social.md` | `knowledge/categories/social-engineering.md` | `benchmarks/examples/social` |

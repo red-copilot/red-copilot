@@ -354,6 +354,7 @@ test("model config preparation writes reasoning, context window, and optional VS
     MODEL_NAME: "deepseek-v4.1-flash",
     MODEL_CONTEXT_WINDOW: "256000",
     MODEL_MAX_TOKENS: "8192",
+    MODEL_COMPACTION_RESERVE_TOKENS: "16384",
     ARENA_THINKING: "high",
   };
   const logs: string[] = [];
@@ -384,7 +385,7 @@ test("model config preparation writes reasoning, context window, and optional VS
     compaction: {enabled: boolean; reserveTokens: number};
   };
   assert.equal(settings.defaultThinkingLevel, "high");
-  assert.deepEqual(settings.compaction, {enabled: true, reserveTokens: 8192});
+  assert.deepEqual(settings.compaction, {enabled: true, reserveTokens: 16384});
   const fallbackDir = join(tmp, "pi-agent-fallback");
   writeModelConfigFiles({
     PI_CODING_AGENT_DIR: fallbackDir,
@@ -392,18 +393,32 @@ test("model config preparation writes reasoning, context window, and optional VS
     MODEL_NAME: "plain",
     MODEL_CONTEXT_WINDOW: "invalid",
     MODEL_MAX_TOKENS: "-5",
+    MODEL_COMPACTION_RESERVE_TOKENS: "bad",
     ARENA_THINKING: "bogus",
   });
   const fallbackModels = JSON.parse(
     readFileSync(join(fallbackDir, "models.json"), "utf8"),
   ) as {providers: {arena: {models: Array<{contextWindow: number; maxTokens: number}>}}};
-  assert.equal(fallbackModels.providers.arena.models[0]?.contextWindow, 1_000_000);
+  assert.equal(fallbackModels.providers.arena.models[0]?.contextWindow, 200_000);
   assert.equal(fallbackModels.providers.arena.models[0]?.maxTokens, 65_536);
   const fallbackSettings = JSON.parse(
     readFileSync(join(fallbackDir, "settings.json"), "utf8"),
-  ) as {defaultThinkingLevel: string};
+  ) as {defaultThinkingLevel: string; compaction: {reserveTokens: number}};
   assert.equal(fallbackSettings.defaultThinkingLevel, "medium");
+  assert.equal(fallbackSettings.compaction.reserveTokens, 32_000);
   assert.ok(logs[0]?.includes("deepseek-v4.1-flash"));
+  const clampedDir = join(tmp, "pi-agent-clamped");
+  writeModelConfigFiles({
+    PI_CODING_AGENT_DIR: clampedDir,
+    MODEL_BASE_URL: "https://plain.example",
+    MODEL_NAME: "plain",
+    MODEL_CONTEXT_WINDOW: "1000",
+    MODEL_COMPACTION_RESERVE_TOKENS: "999999",
+  });
+  const clampedSettings = JSON.parse(
+    readFileSync(join(clampedDir, "settings.json"), "utf8"),
+  ) as {compaction: {reserveTokens: number}};
+  assert.equal(clampedSettings.compaction.reserveTokens, 500);
 
   const plainEnv = {...env, MODEL_NAME: "plain-model", MODEL_BASE_URL: "https://plain.example/v1", ARENA_THINKING: "invalid"};
   writeModelConfigFiles(plainEnv);
