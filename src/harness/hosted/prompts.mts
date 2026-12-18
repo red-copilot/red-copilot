@@ -185,10 +185,14 @@ export function brief(
         "use add_listener + generate_client + add_tunnel for the pivot.",
     );
   }
-  if (["pwn", "crypto", "reverse", "e2e", "ai", "social"].includes(direction)) {
+  if (
+    ["web", "vuln", "pwn", "crypto", "reverse", "e2e", "ai", "social"].includes(direction)
+  ) {
     lines.push(
-      "- If this direction stalls, open `/opt/arena/knowledge/third-party/README.md` " +
-        "and read only the matching page and section; ignore install/download lines.",
+      "- Before deep exploitation or if this direction stalls, open " +
+        "`/opt/arena/knowledge/third-party/README.md`, use its symptom map and read only " +
+        "the matching page/section (prefer the short hack-skills page; use grep/sed, " +
+        "never cat a whole file); ignore install/download lines.",
     );
   }
   const statement = firstField(entry, "description", "statement", "task_description");

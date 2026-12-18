@@ -1,5 +1,12 @@
 # Reverse strategy card
 
+Skill shortcut (under `/opt/arena/knowledge/third-party/`): CTF patterns
+`ctf-skills/ctf-reverse/patterns-ctf.md`/`patterns-runtime.md`,
+anti-debug/packing `anti-analysis-ctf.md`, dynamic tooling `tools-dynamic.md`,
+`tools-emulation.md`, quick recipes
+`hack-skills/skills/vm-and-bytecode-reverse/SKILL.md` and
+`hack-skills/skills/anti-debugging-techniques/SKILL.md`.
+
 1. `file`, `strings -n 6`, `checksec` (when present) and `xxd | head` first.
    Record architecture, packing and any obvious banner string.
 2. Locate the comparison, not the whole program: `rizin -qc 'aaa; izz~flag;

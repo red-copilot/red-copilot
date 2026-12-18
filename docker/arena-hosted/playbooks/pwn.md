@@ -1,5 +1,15 @@
 # Pwn strategy card
 
+Skill shortcut (under `/opt/arena/knowledge/third-party/`; grep one section):
+stack/ROP `ctf-skills/ctf-pwn/rop-advanced.md`, heap
+`ctf-skills/ctf-pwn/heap-techniques-2.md` and `heap-fsop.md`, kernel
+`ctf-skills/ctf-pwn/kernel-techniques.md`/`kernel-bypass.md`, sandbox
+`ctf-skills/ctf-pwn/sandbox-escape.md`, quick recipes
+`hack-skills/skills/stack-overflow-and-rop/SKILL.md`,
+`hack-skills/skills/heap-exploitation/SKILL.md`,
+`hack-skills/skills/format-string-exploitation/SKILL.md`,
+`hack-skills/skills/arbitrary-write-to-rce/SKILL.md`.
+
 1. `checksec ./bin` and `ldd ./bin` first: record canary, NX, PIE, RELRO and the
    libc version. Never guess an offset before this step.
 2. Find the bug statically (`rizin`, or read the provided source), then confirm

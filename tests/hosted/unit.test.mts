@@ -666,7 +666,7 @@ test("brief inlines only the matching strategy card", (t) => {
   assert.ok(!text.includes("CARD-web"));
 });
 
-test("brief points stalled directions at the third-party index", (t) => {
+test("brief points directions at the third-party index", (t) => {
   const dir = tempDir(t);
   const env = hostedEnv(dir);
   for (const name of [
@@ -676,12 +676,14 @@ test("brief points stalled directions at the third-party index", (t) => {
     "综合渗透 01",
     "智能体攻防 01",
     "仿真社工 01",
+    "Web 渗透 01",
+    "源码审计 01",
   ]) {
     const text = brief({unique_code: "c1", name}, {}, {env});
     assert.ok(text.includes("third-party/README.md"), name);
   }
-  const web = brief({unique_code: "c2", name: "Web 渗透 01"}, {}, {env});
-  assert.ok(!web.includes("third-party/README.md"));
+  const general = brief({unique_code: "c2", name: "未知方向 01"}, {}, {env});
+  assert.ok(!general.includes("third-party/README.md"));
 });
 
 test("brief lists other workers notes without reading them", (t) => {

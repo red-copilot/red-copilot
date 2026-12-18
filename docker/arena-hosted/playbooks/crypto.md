@@ -1,5 +1,12 @@
 # Crypto strategy card
 
+Skill shortcut (under `/opt/arena/knowledge/third-party/`): RSA
+`ctf-skills/ctf-crypto/rsa-attacks.md`, lattice `lattice-and-lwe.md`, ECC
+`ecc-attacks.md`, DH `dh-attacks.md`, PRNG `prng-attacks.md`, stream
+`stream-ciphers.md`, ZKP `zkp-and-advanced.md`; classical/hash
+`hack-skills/skills/classical-cipher-analysis/SKILL.md` and
+`hack-skills/skills/hash-attack-techniques/SKILL.md`.
+
 1. Identify the primitive before writing code: read the statement, then check
    `file`, the handout names and any constants. RSA / ECC / lattice / stream
    cipher / custom block cipher each have a different first move.

@@ -1,5 +1,18 @@
 # Web strategy card
 
+Skill shortcut (under `/opt/arena/knowledge/third-party/`; read the matching short page first, 10-25 KiB):
+`hack-skills/skills/sqli-sql-injection/SKILL.md`, `hack-skills/skills/ssti-server-side-template-injection/SKILL.md`,
+`hack-skills/skills/ssrf-server-side-request-forgery/SKILL.md`, `hack-skills/skills/deserialization-insecure/SKILL.md`,
+`hack-skills/skills/upload-insecure-files/SKILL.md`, `hack-skills/skills/path-traversal-lfi/SKILL.md`,
+`hack-skills/skills/cmdi-command-injection/SKILL.md`, `hack-skills/skills/xxe-xml-external-entity/SKILL.md`,
+`hack-skills/skills/xss-cross-site-scripting/SKILL.md`, `hack-skills/skills/request-smuggling/SKILL.md`,
+`hack-skills/skills/race-condition/SKILL.md`, `hack-skills/skills/prototype-pollution/SKILL.md`,
+`hack-skills/skills/jwt-oauth-token-attacks/SKILL.md`, `hack-skills/skills/authbypass-authentication-flaws/SKILL.md`,
+`hack-skills/skills/401-403-bypass-techniques/SKILL.md`, `hack-skills/skills/type-juggling/SKILL.md`,
+`hack-skills/skills/waf-bypass-techniques/SKILL.md`.
+Deep dives: `ctf-skills/ctf-web/server-side*.md`, `ctf-skills/ctf-web/auth-and-access.md`, `ctf-skills/ctf-web/auth-jwt.md`,
+`ctf-skills/ctf-web/node-and-prototype.md`, `ctf-skills/ctf-web/client-side.md`.
+
 1. Fingerprint first: `curl -sS -i --max-time 20 <url>` plus `/robots.txt`,
    `/sitemap.xml` and any JS bundle names. Note server, framework, cookies and
    redirect behaviour.

@@ -12,9 +12,10 @@ first two commands, then follow the matching card.
    - `host:port` service → web or pwn;
    - several internal hosts → end-to-end.
 3. Read the matching card from `/opt/arena/playbooks/` before acting:
-   `cat /opt/arena/playbooks/<direction>.md`.
+   `cat /opt/arena/playbooks/<direction>.md`, then grep one matching section of
+   `/opt/arena/knowledge/third-party/README.md` when the bug class is clear.
 4. Keep the four-section note current; it is the only memory that survives a
-   rotation.
+   rotation. Bound tool output and avoid dumping whole files into context.
 
 Common traps: spending the whole window on reconnaissance; assuming this is a
 web challenge because the first handout mentions HTTP; not reading the

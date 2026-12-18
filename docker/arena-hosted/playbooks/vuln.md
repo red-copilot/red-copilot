@@ -1,5 +1,11 @@
 # Vulnerability discovery and source-audit strategy card
 
+Skill shortcut (under `/opt/arena/knowledge/third-party/`): map the suspected
+bug class to `hack-skills/skills/<class>/SKILL.md` (SQLi, SSTI, SSRF, upload,
+path traversal, deserialization, cmdi, XXE, auth/JWT, prototype pollution,
+race, request smuggling, type juggling) or the long form in
+`ctf-skills/ctf-web/server-side*.md`; read only the matching section.
+
 This card answers both 源码审计 (source audit) and bug-class discovery. An
 audit answer is a location plus a proof: the file, the line of the dangerous
 call, and the input that reaches it. Reporting a safe look-alike counts

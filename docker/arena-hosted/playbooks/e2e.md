@@ -7,7 +7,12 @@ chain from entry to objective, not whether you can re-find the entry point.
 1. **First action: load the C2 tools.** Call
    `tool_search("vshell listener tunnel execute")` and read
    `/opt/arena/knowledge/methodology/vshell-workflow.md`. Do this before any
-   long bash-only scan; the C2 path is the intended way to pivot.
+   long bash-only scan; the C2 path is the intended way to pivot. For the web
+   entry stage, use the matching short page under
+   `/opt/arena/knowledge/third-party/hack-skills/skills/`; for post-exploitation
+   use `ctf-skills/ctf-misc/linux-privesc.md`,
+   `hack-skills/skills/linux-privilege-escalation/SKILL.md` and
+   `hack-skills/skills/linux-lateral-movement/SKILL.md`.
 2. Keep an explicit asset ledger in `/work/notes/<code>.md`: every host,
    service, credential and network segment goes under `## Confirmed Facts`
    with the command that proved it. Update it the moment you gain access.

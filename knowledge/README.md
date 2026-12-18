@@ -39,12 +39,15 @@ category pages list which families to consider and where the bulk corpora live.
 
 ## Third-party curated skills
 
-- [third-party/README.md](third-party/README.md) — 54 MIT-licensed markdown
-  pages (about 1 MiB) from `ljagiello/ctf-skills` and `yaklang/hack-skills`,
-  pinned by commit and committed here. Covers PWN, crypto, reverse, web,
-  internal pivoting, AI-agent attacks and OSINT. Read the index, then one
-  page's relevant section; never install or download from these pages, and use
-  only the challenge's simulated data for social engineering.
+- [third-party/README.md](third-party/README.md) — 109 MIT-licensed markdown
+  pages (about 2 MiB) from `ljagiello/ctf-skills` and `yaklang/hack-skills`,
+  pinned by commit and committed here. Covers PWN (including heap FSOP and
+  advanced ROP), crypto (RSA/lattice/ECC/DH/PRNG/stream), reverse,
+  web exploitation (SQLi/SSTI/SSRF/upload/deserialization/JWT/auth/race/
+  request smuggling), source audit, internal pivoting, AI-agent attacks and
+  OSINT. Read the index's symptom map, then one page's relevant section; never
+  install or download from these pages, and use only the challenge's simulated
+  data for social engineering.
 
 ## Bulk corpora (not stored in this repository)
 

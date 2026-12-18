@@ -405,12 +405,15 @@ and at least one offline drill with an independent verifier:
 | 仿真全链路 | `e2e` | `docker/arena-hosted/playbooks/e2e.md` | `knowledge/methodology/multi-stage-chains.md` | `benchmarks/examples/chain` |
 
 A curated third-party reference bundle ships at
-`knowledge/third-party/` (2026-12-09): 54 MIT-licensed markdown pages, about
-1 MiB, from `ljagiello/ctf-skills` and `yaklang/hack-skills`, pinned by commit
-with both license texts and a `manifest.json`. It covers PWN, crypto, reverse,
-web, internal pivoting, AI-agent attacks and OSINT. The Agent reads
-`third-party/README.md` on demand and one section at a time; the pages are
-reference, never install or download instructions, and the image stays fixed.
+`knowledge/third-party/` (2026-12-09, expanded 2026-12-18): 109 MIT-licensed
+markdown pages, about 2 MiB, from `ljagiello/ctf-skills` and
+`yaklang/hack-skills`, pinned by commit with both license texts and a
+`manifest.json`. It covers PWN (heap/FSOP/advanced ROP/kernel/sandbox), crypto
+(RSA/lattice/ECC/DH/PRNG/stream), reverse, web exploitation (SQLi/SSTI/SSRF/
+upload/deserialization/JWT/auth/race/request smuggling), source audit, internal
+pivoting, AI-agent attacks and OSINT. The Agent reads `third-party/README.md`'s
+symptom map on demand and one section at a time; the pages are reference, never
+install or download instructions, and the image stays fixed.
 
 The drills are judge contracts, not performance evidence: each verifier accepts
 a solution derived from the fixture's own data and rejects a decoy, and the
