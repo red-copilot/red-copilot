@@ -4,6 +4,7 @@ import {priorSummaryFor} from "./blackboard.mts";
 import {
   commanderSecrets,
   commanderSettings,
+  intEnv,
   knowledgeDir,
   materialsDir,
   MAX_BLACKBOARD_CHARS,
@@ -81,6 +82,11 @@ export function initialPrompt(env: NodeJS.ProcessEnv = process.env): string {
   const protocol = readFileSync(promptFile(env), "utf8");
   const helpText = readHelpText(env, MAX_PROMPT_CHARS);
   const notes = notesDir(env);
+  const maxSubagents = Math.max(1, Math.min(4, intEnv(env, "ARENA_SUBAGENT_MAX", 2)));
+  const subagentsPerParent = Math.max(
+    1,
+    Math.min(maxSubagents, intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 1)),
+  );
   const sections = [
     protocol,
     "",
@@ -108,7 +114,11 @@ export function initialPrompt(env: NodeJS.ProcessEnv = process.env): string {
       "so similar-challenge intel is shared automatically. A main worker may dispatch " +
       "focused sub-agents with `arena_subagent --role <role> -o \"<objective>\" --code <code> " +
       "--timeout 240`; sub-agents are isolated from the solver credential and cannot " +
-      "submit flags. Never finish the attempt, start or close challenges, or switch " +
+      "submit flags. " +
+      `- Sub-agent concurrency for this run: up to ${subagentsPerParent} concurrent ` +
+      `child(ren) per parent worker and ${maxSubagents} container-wide (enforced by code; ` +
+      "multiple children from one assistant message may run in parallel when your quota allows it). " +
+      "Never finish the attempt, start or close challenges, or switch " +
       "challenges on your own. When the driver wants you elsewhere it stops this worker.",
     "",
     "Begin now: work the challenge assigned below. Do not ask questions; no human " +
@@ -314,7 +324,8 @@ export function continuationPrompt(turn: number, entry: Entry): string {
     "challenge is solved or when it rotates you to another one. Check " +
     "`/work/notes/_blackboard.md` for similar-challenge intel and the commander's " +
     "dispatch advice; dispatch focused `arena_subagent` children only when a " +
-    "subtask genuinely branches (one at a time per worker, two container-wide; " +
+    "subtask genuinely branches, and respect the per-worker and container quotas " +
+    "enforced by the driver (parallel children are allowed when quota permits; " +
     "never let them submit). " +
     "After an accepted flag, add the reusable technique to " +
     "`/work/notes/_families.md` when it generalizes; keep flags and submission " +
