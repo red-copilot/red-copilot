@@ -5,7 +5,7 @@
 - License: MIT (see `LICENSE` in this directory)
 - Retrieved: 2026-12-09; expanded 2026-12-18
 - Sanitized: install/download commands neutralized; relative links rewritten to the upstream commit; content otherwise unchanged.
-- Files: 54, 1288.2 KiB
+- Files: 65, 1593.2 KiB
 
 Selected files:
 
@@ -13,11 +13,22 @@ Selected files:
 - `ctf-ai-ml/SKILL.md` (8929 bytes)
 - `ctf-ai-ml/llm-attacks.md` (20681 bytes)
 - `ctf-crypto/SKILL.md` (52803 bytes)
+- `ctf-crypto/advanced-math.md` (41348 bytes)
+- `ctf-crypto/classic-ciphers.md` (29257 bytes)
 - `ctf-crypto/dh-attacks.md` (6760 bytes)
 - `ctf-crypto/ecc-attacks.md` (41872 bytes)
+- `ctf-crypto/exotic-crypto-2.md` (20210 bytes)
+- `ctf-crypto/exotic-crypto.md` (37825 bytes)
+- `ctf-crypto/historical.md` (4613 bytes)
 - `ctf-crypto/lattice-and-lwe.md` (33920 bytes)
+- `ctf-crypto/modern-ciphers-2.md` (30462 bytes)
+- `ctf-crypto/modern-ciphers-3.md` (28096 bytes)
+- `ctf-crypto/modern-ciphers-4.md` (25103 bytes)
 - `ctf-crypto/modern-ciphers.md` (36880 bytes)
+- `ctf-crypto/post-quantum.md` (4333 bytes)
 - `ctf-crypto/prng-attacks.md` (12559 bytes)
+- `ctf-crypto/prng.md` (43706 bytes)
+- `ctf-crypto/rsa-attacks-2.md` (47435 bytes)
 - `ctf-crypto/rsa-attacks.md` (60171 bytes)
 - `ctf-crypto/stream-ciphers.md` (34103 bytes)
 - `ctf-crypto/zkp-and-advanced.md` (21179 bytes)

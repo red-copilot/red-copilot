@@ -223,6 +223,12 @@ dump the whole directory into the conversation.
   Read `knowledge/README.md` first, then the methodology file matching the
   challenge type: `vshell-workflow.md`, `multi-stage-chains.md`,
   `discovery-coverage.md`, `exploitation-recipes.md`.
+- For crypto (密码分析), use the inlined crypto card first, then read
+  `/opt/arena/knowledge/third-party/ctf-skills/ctf-crypto/SKILL.md` and the
+  matching RSA/ECC/DH/lattice/block/stream/PRNG/classic/ZKP page section.
+  Preinstalled: `Crypto` (PyCryptodome), `z3`, `sympy`, `gmpy2`, `fpylll`,
+  `openssl`, `hashcat`; `RsaCtfTool`/`padbuster`/`py_ecc`/`hashpumpy`/Sage are
+  not installed — use the pure-Python snippets or implement the primitive.
 - For an end-to-end (综合渗透/内网横向) challenge this is not optional: your
   **first action** is `tool_search("vshell listener tunnel execute")` to load
   the deferred `mcp__vshell__*` tools, then `cat

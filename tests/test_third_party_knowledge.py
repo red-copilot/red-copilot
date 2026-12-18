@@ -27,7 +27,7 @@ def test_manifest_files_exist_at_the_recorded_sizes() -> None:
             assert path.stat().st_size == item["bytes"], path
             total += item["bytes"]
     # License texts are listed too; the markdown bundle itself stays tiny.
-    assert total < 2 * 1024 * 1024, f"{total} bytes"
+    assert total < 3 * 1024 * 1024, f"{total} bytes"
 
 
 def test_both_licenses_ship_with_the_content() -> None:
@@ -64,6 +64,36 @@ def test_index_covers_every_weak_direction_and_the_pinned_commits() -> None:
         assert data["commit"] in (ROOT / data["repo"].rsplit("/", 1)[-1] / "SOURCE.md").read_text(
             encoding="utf-8"
         )
+
+
+def test_crypto_family_is_complete_and_indexed() -> None:
+    paths = {item["path"] for item in _manifest()["ctf-skills"]["files"]}
+    required = {
+        "ctf-crypto/SKILL.md",
+        "ctf-crypto/rsa-attacks.md",
+        "ctf-crypto/rsa-attacks-2.md",
+        "ctf-crypto/ecc-attacks.md",
+        "ctf-crypto/dh-attacks.md",
+        "ctf-crypto/lattice-and-lwe.md",
+        "ctf-crypto/modern-ciphers.md",
+        "ctf-crypto/modern-ciphers-2.md",
+        "ctf-crypto/modern-ciphers-3.md",
+        "ctf-crypto/modern-ciphers-4.md",
+        "ctf-crypto/stream-ciphers.md",
+        "ctf-crypto/classic-ciphers.md",
+        "ctf-crypto/prng.md",
+        "ctf-crypto/prng-attacks.md",
+        "ctf-crypto/zkp-and-advanced.md",
+        "ctf-crypto/post-quantum.md",
+        "ctf-crypto/advanced-math.md",
+        "ctf-crypto/exotic-crypto.md",
+        "ctf-crypto/exotic-crypto-2.md",
+        "ctf-crypto/historical.md",
+    }
+    assert required <= paths, sorted(required - paths)
+    index = (ROOT / "README.md").read_text(encoding="utf-8")
+    for rel in required:
+        assert f"ctf-skills/{rel}" in index, rel
 
 
 def test_agent_prompt_sends_stalls_to_the_index_without_installing() -> None:

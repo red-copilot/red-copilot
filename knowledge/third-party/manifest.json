@@ -20,6 +20,14 @@
         "bytes": 52803
       },
       {
+        "path": "ctf-crypto/advanced-math.md",
+        "bytes": 41348
+      },
+      {
+        "path": "ctf-crypto/classic-ciphers.md",
+        "bytes": 29257
+      },
+      {
         "path": "ctf-crypto/dh-attacks.md",
         "bytes": 6760
       },
@@ -28,16 +36,52 @@
         "bytes": 41872
       },
       {
+        "path": "ctf-crypto/exotic-crypto-2.md",
+        "bytes": 20210
+      },
+      {
+        "path": "ctf-crypto/exotic-crypto.md",
+        "bytes": 37825
+      },
+      {
+        "path": "ctf-crypto/historical.md",
+        "bytes": 4613
+      },
+      {
         "path": "ctf-crypto/lattice-and-lwe.md",
         "bytes": 33920
+      },
+      {
+        "path": "ctf-crypto/modern-ciphers-2.md",
+        "bytes": 30462
+      },
+      {
+        "path": "ctf-crypto/modern-ciphers-3.md",
+        "bytes": 28096
+      },
+      {
+        "path": "ctf-crypto/modern-ciphers-4.md",
+        "bytes": 25103
       },
       {
         "path": "ctf-crypto/modern-ciphers.md",
         "bytes": 36880
       },
       {
+        "path": "ctf-crypto/post-quantum.md",
+        "bytes": 4333
+      },
+      {
         "path": "ctf-crypto/prng-attacks.md",
         "bytes": 12559
+      },
+      {
+        "path": "ctf-crypto/prng.md",
+        "bytes": 43706
+      },
+      {
+        "path": "ctf-crypto/rsa-attacks-2.md",
+        "bytes": 47435
       },
       {
         "path": "ctf-crypto/rsa-attacks.md",

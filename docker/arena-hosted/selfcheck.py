@@ -23,6 +23,7 @@ from pathlib import Path
 REQUIRED: dict[str, tuple[tuple[str, str], ...]] = {
     "crypto": (
         ("bin", "python3"),
+        ("module", "Crypto"),
         ("module", "z3"),
         ("module", "sympy"),
         ("module", "gmpy2"),
