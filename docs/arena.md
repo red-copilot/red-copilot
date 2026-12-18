@@ -314,7 +314,8 @@ three-level bounded hierarchy: an overall commander (ADR 0004) advises families,
 priority, per-challenge focus and up to two focused sub-agent roles per
 challenge; main workers own one challenge and may call `arena_subagent` to
 dispatch isolated focused children (no solver token, no start/close/submit, no
-nesting, container-wide slot cap, timeout process-group kill, report under
+nesting, default 3 container-wide slots with 2 per parent, 100 launches per
+challenge and 500 per attempt, timeout process-group kill, report under
 `/work/notes/_subagents/`). The driver deterministically merges structured
 four-section worker notes and `_families.md` into a redacted bounded
 `_blackboard.md` for cross-worker experience sharing (similar-direction facts,

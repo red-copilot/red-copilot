@@ -129,9 +129,10 @@ arena_subagent --role reverse --code <unique_code> \
    cannot start/close challenges or submit flags, cannot write the parent's
    notes/board, and cannot spawn further sub-agents. Quotas are enforced in
    code, not just here: up to 4 concurrent sub-agents container-wide
-   (`ARENA_SUBAGENT_MAX`, default 2), up to 4 concurrent children per parent
-   worker (`ARENA_SUBAGENT_PER_PARENT`, default 1), 8 launches per challenge
-   (`ARENA_SUBAGENTS_PER_CHALLENGE`), max timeout 600s, and only the parent's
+   (`ARENA_SUBAGENT_MAX`, default 3), up to 4 concurrent children per parent
+   worker (`ARENA_SUBAGENT_PER_PARENT`, default 2), 100 launches per challenge
+   (`ARENA_SUBAGENTS_PER_CHALLENGE`, default 100), 500 total launches
+   (`ARENA_SUBAGENTS_MAX_TOTAL`), max timeout 600s, and only the parent's
    assigned challenge code is allowed. The driver's initial prompt states the
    exact effective quota for this run; when quota allows, a parent may dispatch
    multiple focused children in parallel (e.g. from parallel tool calls). A denied/busy call exits with a clear

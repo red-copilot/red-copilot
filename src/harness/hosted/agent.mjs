@@ -2530,10 +2530,10 @@ function initialPrompt(env = process.env) {
   const protocol = readFileSync4(promptFile(env), "utf8");
   const helpText = readHelpText(env, MAX_PROMPT_CHARS);
   const notes = notesDir(env);
-  const maxSubagents = Math.max(1, Math.min(4, intEnv(env, "ARENA_SUBAGENT_MAX", 2)));
+  const maxSubagents = Math.max(1, Math.min(4, intEnv(env, "ARENA_SUBAGENT_MAX", 3)));
   const subagentsPerParent = Math.max(
     1,
-    Math.min(maxSubagents, intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 1))
+    Math.min(maxSubagents, intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 2))
   );
   const sections = [
     protocol,
@@ -3586,8 +3586,11 @@ import { randomUUID as randomUUID6 } from "node:crypto";
 import { dirname as dirname2, join as join6 } from "node:path";
 var INLINE_LIMIT = 12e3;
 var DEFAULT_TIMEOUT = 240;
-var DEFAULT_SLOTS = 2;
-var DEFAULT_WAIT_SECONDS = 30;
+var DEFAULT_SLOTS = 3;
+var DEFAULT_PER_PARENT = 2;
+var DEFAULT_PER_CHALLENGE = 100;
+var DEFAULT_MAX_TOTAL = 500;
+var DEFAULT_WAIT_SECONDS = 60;
 var EXIT_TIMEOUT = 124;
 var EXIT_BUSY = 75;
 var EXIT_QUOTA = 77;
@@ -3999,9 +4002,21 @@ function writeQuotaState(dir, state) {
 async function acquireSlot(env, parent, code) {
   const dir = quotaDir(env);
   const maxSlots = intEnv2(env, "ARENA_SUBAGENT_MAX", DEFAULT_SLOTS, 1, 4);
-  const perParent = intEnv2(env, "ARENA_SUBAGENT_PER_PARENT", 1, 1, maxSlots);
-  const maxPerChallenge = intEnv2(env, "ARENA_SUBAGENTS_PER_CHALLENGE", 8, 1, 100);
-  const maxTotal = intEnv2(env, "ARENA_SUBAGENTS_MAX_TOTAL", 24, 1, 500);
+  const perParent = intEnv2(
+    env,
+    "ARENA_SUBAGENT_PER_PARENT",
+    DEFAULT_PER_PARENT,
+    1,
+    maxSlots
+  );
+  const maxPerChallenge = intEnv2(
+    env,
+    "ARENA_SUBAGENTS_PER_CHALLENGE",
+    DEFAULT_PER_CHALLENGE,
+    1,
+    100
+  );
+  const maxTotal = intEnv2(env, "ARENA_SUBAGENTS_MAX_TOTAL", DEFAULT_MAX_TOTAL, 1, 500);
   const waitSeconds = floatEnv2(env, "ARENA_SUBAGENT_WAIT_SECONDS", DEFAULT_WAIT_SECONDS);
   const deadline = Date.now() + waitSeconds * 1e3;
   while (true) {

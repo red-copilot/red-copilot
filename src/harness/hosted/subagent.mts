@@ -30,8 +30,11 @@ import {errorName, isRecord, isSystemError, sleepSeconds} from "./util.mts";
 
 export const INLINE_LIMIT = 12_000;
 export const DEFAULT_TIMEOUT = 240.0;
-export const DEFAULT_SLOTS = 2;
-export const DEFAULT_WAIT_SECONDS = 30.0;
+export const DEFAULT_SLOTS = 3;
+export const DEFAULT_PER_PARENT = 2;
+export const DEFAULT_PER_CHALLENGE = 100;
+export const DEFAULT_MAX_TOTAL = 500;
+export const DEFAULT_WAIT_SECONDS = 60.0;
 export const EXIT_TIMEOUT = 124;
 export const EXIT_BUSY = 75;
 export const EXIT_QUOTA = 77;
@@ -494,9 +497,21 @@ async function acquireSlot(
 ): Promise<QuotaResult> {
   const dir = quotaDir(env);
   const maxSlots = intEnv(env, "ARENA_SUBAGENT_MAX", DEFAULT_SLOTS, 1, 4);
-  const perParent = intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 1, 1, maxSlots);
-  const maxPerChallenge = intEnv(env, "ARENA_SUBAGENTS_PER_CHALLENGE", 8, 1, 100);
-  const maxTotal = intEnv(env, "ARENA_SUBAGENTS_MAX_TOTAL", 24, 1, 500);
+  const perParent = intEnv(
+    env,
+    "ARENA_SUBAGENT_PER_PARENT",
+    DEFAULT_PER_PARENT,
+    1,
+    maxSlots,
+  );
+  const maxPerChallenge = intEnv(
+    env,
+    "ARENA_SUBAGENTS_PER_CHALLENGE",
+    DEFAULT_PER_CHALLENGE,
+    1,
+    100,
+  );
+  const maxTotal = intEnv(env, "ARENA_SUBAGENTS_MAX_TOTAL", DEFAULT_MAX_TOTAL, 1, 500);
   const waitSeconds = floatEnv(env, "ARENA_SUBAGENT_WAIT_SECONDS", DEFAULT_WAIT_SECONDS);
   const deadline = Date.now() + waitSeconds * 1000;
   while (true) {

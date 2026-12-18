@@ -82,10 +82,10 @@ export function initialPrompt(env: NodeJS.ProcessEnv = process.env): string {
   const protocol = readFileSync(promptFile(env), "utf8");
   const helpText = readHelpText(env, MAX_PROMPT_CHARS);
   const notes = notesDir(env);
-  const maxSubagents = Math.max(1, Math.min(4, intEnv(env, "ARENA_SUBAGENT_MAX", 2)));
+  const maxSubagents = Math.max(1, Math.min(4, intEnv(env, "ARENA_SUBAGENT_MAX", 3)));
   const subagentsPerParent = Math.max(
     1,
-    Math.min(maxSubagents, intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 1)),
+    Math.min(maxSubagents, intEnv(env, "ARENA_SUBAGENT_PER_PARENT", 2)),
   );
   const sections = [
     protocol,
